@@ -17376,6 +17376,31 @@ mod tests {
                 .is_empty(),
             "(1) in chunk 0 must clear once closing quote is typed in a later chunk"
         );
+
+        // Removing the outer closer changes the last boundary to code. The
+        // first boundary remains inside the nested comment in both trees.
+        let body = "    let x = 1;\n".repeat(300);
+        let doc = format!("/* (1) /* inner\n{body}*/\n{body}*/");
+        let inner = doc.find("/* inner").unwrap()..doc.find("*/").unwrap() + 2;
+        let closer = doc.len() - 2;
+        *tree.borrow_mut() = vec![(0..doc.len(), SyntaxContext::Comment)];
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_value(doc, window, cx);
+        });
+        assert!(colored_brackets(input, &mut cx).is_empty());
+
+        *tree.borrow_mut() = vec![(inner, SyntaxContext::Comment)];
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_selected_range(closer..closer + 2, cx);
+            state.replace_text_in_range(None, "", window, cx);
+        });
+        assert_eq!(
+            colored_brackets(input, &mut cx),
+            vec![
+                (3..4, BracketColor::Nested(0)),
+                (5..6, BracketColor::Nested(0)),
+            ]
+        );
     }
 
     #[gpui::test]

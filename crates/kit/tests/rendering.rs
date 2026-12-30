@@ -1704,10 +1704,9 @@ mod rendering {
         }
     }
 
-    /// Closing or reopening a multi-chunk Rust block comment at EOF updates
-    /// bracket pair colors in earlier chunks (real `tree-sitter-rust` + WGPU).
+    /// Editing either end of a Rust block comment updates colors across chunks.
     #[cfg(feature = "tree-sitter-rust")]
-    fn bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof() {
+    fn bracket_pair_colors_follow_multichunk_comment_edits() {
         use gpui_kit::EntityInputHandler as _;
 
         let mut cx = context(Arc::new(Assets));
@@ -1830,6 +1829,40 @@ mod rendering {
             ),
             "deleting `*/` at EOF must restore depth-1 magenta on `call(123)`"
         );
+
+        // The first chunk boundary leaves the outer comment, but the second
+        // stays inside the inner one. The call after it becomes code again.
+        let body = "    let x = 1;\n".repeat(300);
+        let sample =
+            format!("fn main() {{\n    /*\n{body}/* inner\n{body}*/\n    call(123);\n// */\n}}\n");
+        let outer = sample.find("/*").unwrap();
+        let call = sample.find("(123)").unwrap();
+        let caret = call + "(123);".len();
+        cx.update_window(handle, |_, window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value(sample, window, cx);
+                state.set_selected_range(caret..caret, cx);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        for (opener, colored) in [("//", true), ("/*", false)] {
+            cx.update_window(handle, |_, window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_selected_range(outer..outer + 2, cx);
+                    state.replace_text_in_range(None, opener, window, cx);
+                    state.set_selected_range(caret..caret, cx);
+                });
+            })
+            .unwrap();
+            settle(&mut cx);
+            let capture = Capture::take(&mut cx, handle);
+            assert_eq!(
+                has_color_in_bounds(&capture, bounds_of(&mut cx, call), Rgba::from(depth1)),
+                colored,
+                "call after the inner block comment with outer opener {opener}"
+            );
+        }
     }
 
     pub fn run() {
@@ -1899,13 +1932,9 @@ mod rendering {
         }
         #[cfg(feature = "tree-sitter-rust")]
         {
-            println!(
-                "running bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof"
-            );
-            bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof();
-            println!(
-                "passed bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof"
-            );
+            println!("running bracket_pair_colors_follow_multichunk_comment_edits");
+            bracket_pair_colors_follow_multichunk_comment_edits();
+            println!("passed bracket_pair_colors_follow_multichunk_comment_edits");
         }
         let passed = if cfg!(feature = "tree-sitter-rust") {
             19

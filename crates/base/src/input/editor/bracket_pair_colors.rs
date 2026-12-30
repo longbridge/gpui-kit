@@ -496,6 +496,53 @@ impl BracketPairColors {
         self.version = self.version.wrapping_add(1);
     }
 
+    /// Install a chunk and return the next index to visit, stepping back if
+    /// the new parse changed the context of earlier text.
+    fn apply_lexed_chunk(&mut self, ix: usize, leading_skip: u16, lexed: LexedChunk) -> usize {
+        let chunk = &mut self.chunks[ix];
+        let forward = chunk.propagate_forward;
+        let backward = chunk.propagate_backward;
+        chunk.tokens = lexed.tokens;
+        chunk.summary = lexed.summary;
+        chunk.prev_end_context = lexed.prev_end_context;
+        chunk.start_context = lexed.start_context;
+        chunk.end_context = lexed.end_context;
+        chunk.next_start_context = lexed.next_start_context;
+        chunk.leading_skip = leading_skip;
+        chunk.spill_bytes = lexed.spill_bytes;
+        chunk.from_highlighter = lexed.from_highlighter;
+        chunk.dirty = false;
+        chunk.propagate_forward = false;
+        chunk.propagate_backward = false;
+
+        // A changed boundary starts a one-way scan even when it became code.
+        // The next boundary may still read Comment in both trees because it
+        // lies inside a nested comment, while the code beyond it changed.
+        if let Some(next) = self.chunks.get_mut(ix + 1) {
+            if next.start_context != lexed.next_start_context
+                || next.prev_end_context != lexed.end_context
+                || (forward && lexed.end_context != SyntaxContext::Code)
+            {
+                next.dirty = true;
+                next.propagate_forward = true;
+            } else if next.leading_skip != lexed.spill_bytes {
+                next.dirty = true;
+            }
+        }
+        if ix > 0 {
+            let prev = &mut self.chunks[ix - 1];
+            if prev.end_context != lexed.prev_end_context
+                || prev.next_start_context != lexed.start_context
+                || (backward && lexed.prev_end_context != SyntaxContext::Code)
+            {
+                prev.dirty = true;
+                prev.propagate_backward = true;
+                return ix - 1;
+            }
+        }
+        ix + 1
+    }
+
     fn has_dirty_chunks(&self) -> bool {
         self.chunks.iter().any(|chunk| chunk.dirty)
     }
@@ -876,8 +923,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             } else {
                 0
             };
-            let propagate_forward = state.chunks[ix].propagate_forward;
-            let propagate_backward = state.chunks[ix].propagate_backward;
             let Some(lexed) = lex_chunk(
                 &self.text,
                 &chunk_range,
@@ -891,64 +936,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                 break;
             };
 
-            let chunk = &mut state.chunks[ix];
-            chunk.tokens = lexed.tokens;
-            chunk.summary = lexed.summary;
-            chunk.prev_end_context = lexed.prev_end_context;
-            chunk.start_context = lexed.start_context;
-            chunk.end_context = lexed.end_context;
-            chunk.next_start_context = lexed.next_start_context;
-            chunk.leading_skip = leading_skip;
-            chunk.spill_bytes = lexed.spill_bytes;
-            chunk.from_highlighter = lexed.from_highlighter;
-            chunk.dirty = false;
-            chunk.propagate_forward = false;
-            chunk.propagate_backward = false;
+            ix = state.apply_lexed_chunk(ix, leading_skip, lexed);
             chunks_lexed += 1;
-
-            // Propagate syntax-context or delimiter-spill mismatches forward.
-            // If an edit occurred inside an ongoing multi-chunk comment/string
-            // (for example Rust nested `/* /* */`), propagate forward one-way
-            // until the comment/string closes.
-            if ix + 1 < state.chunks.len() {
-                let next = &mut state.chunks[ix + 1];
-                let boundary_mismatch = !next.dirty
-                    && (next.start_context != lexed.next_start_context
-                        || next.prev_end_context != lexed.end_context
-                        || next.leading_skip != lexed.spill_bytes);
-                let nested_forward =
-                    propagate_forward && !next.dirty && lexed.end_context != SyntaxContext::Code;
-                if boundary_mismatch || nested_forward {
-                    next.dirty = true;
-                    if nested_forward {
-                        next.propagate_forward = true;
-                    }
-                }
-            }
-
-            // Propagate syntax-context mismatches backward (for example typing or
-            // deleting `*/` or a multi-line string delimiter in a later chunk
-            // changes the syntax context of earlier chunks). Also propagate
-            // one-way backward while inside a multi-chunk comment/string so
-            // nested block-comment edits reach the outer opener chunk.
-            if ix > 0 {
-                let prev = &mut state.chunks[ix - 1];
-                let boundary_mismatch = !prev.dirty
-                    && (prev.end_context != lexed.prev_end_context
-                        || prev.next_start_context != lexed.start_context);
-                let nested_backward = propagate_backward
-                    && !prev.dirty
-                    && lexed.prev_end_context != SyntaxContext::Code;
-                if boundary_mismatch || nested_backward {
-                    prev.dirty = true;
-                    if nested_backward {
-                        prev.propagate_backward = true;
-                    }
-                    ix -= 1;
-                    continue;
-                }
-            }
-            ix += 1;
         }
         drop(highlighter_ref);
 
@@ -1827,6 +1816,71 @@ mod tests {
         }
     }
 
+    fn relex_dirty_chunks(
+        state: &mut BracketPairColors,
+        rope: &Rope,
+        contexts: &[(Range<usize>, SyntaxContext)],
+    ) {
+        let mut ix = 0;
+        let mut iterations = 0usize;
+        while ix < state.chunks.len() {
+            iterations += 1;
+            assert!(
+                iterations < state.chunks.len() * 8 + 32,
+                "propagation failed to terminate"
+            );
+            if !state.chunks[ix].dirty {
+                ix += 1;
+                continue;
+            }
+            let r = state.chunks[ix].range.clone();
+            let leading_skip = if ix > 0 {
+                state.chunks[ix - 1].spill_bytes
+            } else {
+                0
+            };
+            let (tokens, spill_bytes) = lex_tokens_with_contexts(
+                rope,
+                &r,
+                leading_skip as usize,
+                &state.rules,
+                contexts,
+                &|| false,
+            )
+            .unwrap();
+            let summary = ChunkSummary::from_tokens(&tokens, &state.rules);
+            let prev_end_ctx = if r.start > 0 {
+                context_in_slice(contexts, prev_char_boundary(rope, r.start))
+            } else {
+                SyntaxContext::Code
+            };
+            let start_ctx = context_in_slice(contexts, r.start);
+            let last_in = prev_char_boundary(rope, r.end).max(r.start);
+            let end_ctx = context_in_slice(contexts, last_in);
+            let next_ctx = if r.end < rope.len() {
+                context_in_slice(contexts, r.end)
+            } else {
+                SyntaxContext::Code
+            };
+            ix = state.apply_lexed_chunk(
+                ix,
+                leading_skip,
+                LexedChunk {
+                    tokens,
+                    summary,
+                    prev_end_context: prev_end_ctx,
+                    start_context: start_ctx,
+                    end_context: end_ctx,
+                    next_start_context: next_ctx,
+                    spill_bytes,
+                    from_highlighter: true,
+                },
+            );
+        }
+        state.version = state.version.wrapping_add(1);
+        state.visible_cache.borrow_mut().chunk_spans = None;
+    }
+
     #[test]
     fn incremental_edits_match_oracle_across_random_mutations() {
         let pairs = vec![
@@ -1923,91 +1977,7 @@ mod tests {
                 }
             }
 
-            let mut ix = 0;
-            while ix < state.chunks.len() {
-                if !state.chunks[ix].dirty {
-                    ix += 1;
-                    continue;
-                }
-                let r = state.chunks[ix].range.clone();
-                let leading_skip = if ix > 0 {
-                    state.chunks[ix - 1].spill_bytes
-                } else {
-                    0
-                };
-                let propagate_forward = state.chunks[ix].propagate_forward;
-                let propagate_backward = state.chunks[ix].propagate_backward;
-                let (tokens, spill_bytes) = lex_tokens_with_contexts(
-                    &rope,
-                    &r,
-                    leading_skip as usize,
-                    &rules,
-                    &contexts,
-                    &|| false,
-                )
-                .unwrap();
-                let summary = ChunkSummary::from_tokens(&tokens, &rules);
-                let prev_end_ctx = if r.start > 0 {
-                    context_in_slice(&contexts, prev_char_boundary(&rope, r.start))
-                } else {
-                    SyntaxContext::Code
-                };
-                let start_ctx = context_in_slice(&contexts, r.start);
-                let last_in = prev_char_boundary(&rope, r.end).max(r.start);
-                let end_ctx = context_in_slice(&contexts, last_in);
-                let next_ctx = if r.end < text.len() {
-                    context_in_slice(&contexts, r.end)
-                } else {
-                    SyntaxContext::Code
-                };
-                let chunk = &mut state.chunks[ix];
-                chunk.tokens = tokens;
-                chunk.summary = summary;
-                chunk.prev_end_context = prev_end_ctx;
-                chunk.start_context = start_ctx;
-                chunk.end_context = end_ctx;
-                chunk.next_start_context = next_ctx;
-                chunk.leading_skip = leading_skip;
-                chunk.spill_bytes = spill_bytes;
-                chunk.dirty = false;
-                chunk.propagate_forward = false;
-                chunk.propagate_backward = false;
-
-                if ix + 1 < state.chunks.len() {
-                    let next = &mut state.chunks[ix + 1];
-                    let boundary_mismatch = !next.dirty
-                        && (next.start_context != next_ctx
-                            || next.prev_end_context != end_ctx
-                            || next.leading_skip != spill_bytes);
-                    let nested_forward =
-                        propagate_forward && !next.dirty && end_ctx != SyntaxContext::Code;
-                    if boundary_mismatch || nested_forward {
-                        next.dirty = true;
-                        if nested_forward {
-                            next.propagate_forward = true;
-                        }
-                    }
-                }
-                if ix > 0 {
-                    let prev = &mut state.chunks[ix - 1];
-                    let boundary_mismatch = !prev.dirty
-                        && (prev.end_context != prev_end_ctx
-                            || prev.next_start_context != start_ctx);
-                    let nested_backward =
-                        propagate_backward && !prev.dirty && prev_end_ctx != SyntaxContext::Code;
-                    if boundary_mismatch || nested_backward {
-                        prev.dirty = true;
-                        if nested_backward {
-                            prev.propagate_backward = true;
-                        }
-                        ix -= 1;
-                        continue;
-                    }
-                }
-                ix += 1;
-            }
-            state.version = state.version.wrapping_add(1);
-            state.visible_cache.borrow_mut().chunk_spans = None;
+            relex_dirty_chunks(&mut state, &rope, &contexts);
 
             let got: Vec<(Range<usize>, BracketColor)> = state
                 .colored_brackets_in_ranges(&[0..text.len()])
@@ -2342,97 +2312,7 @@ mod tests {
                 }
             }
 
-            let mut ix = 0;
-            let mut iterations = 0usize;
-            while ix < state.chunks.len() {
-                iterations += 1;
-                assert!(
-                    iterations < state.chunks.len() * 8 + 32,
-                    "propagation failed to terminate at step {step}"
-                );
-                if !state.chunks[ix].dirty {
-                    ix += 1;
-                    continue;
-                }
-                let r = state.chunks[ix].range.clone();
-                let leading_skip = if ix > 0 {
-                    state.chunks[ix - 1].spill_bytes
-                } else {
-                    0
-                };
-                let propagate_forward = state.chunks[ix].propagate_forward;
-                let propagate_backward = state.chunks[ix].propagate_backward;
-                let (tokens, spill_bytes) = lex_tokens_with_contexts(
-                    &rope,
-                    &r,
-                    leading_skip as usize,
-                    &rules,
-                    &contexts,
-                    &|| false,
-                )
-                .unwrap();
-                let summary = ChunkSummary::from_tokens(&tokens, &rules);
-                let prev_end_ctx = if r.start > 0 {
-                    context_in_slice(&contexts, prev_char_boundary(&rope, r.start))
-                } else {
-                    SyntaxContext::Code
-                };
-                let start_ctx = context_in_slice(&contexts, r.start);
-                let last_in = prev_char_boundary(&rope, r.end).max(r.start);
-                let end_ctx = context_in_slice(&contexts, last_in);
-                let next_ctx = if r.end < text.len() {
-                    context_in_slice(&contexts, r.end)
-                } else {
-                    SyntaxContext::Code
-                };
-                let chunk = &mut state.chunks[ix];
-                chunk.tokens = tokens;
-                chunk.summary = summary;
-                chunk.prev_end_context = prev_end_ctx;
-                chunk.start_context = start_ctx;
-                chunk.end_context = end_ctx;
-                chunk.next_start_context = next_ctx;
-                chunk.leading_skip = leading_skip;
-                chunk.spill_bytes = spill_bytes;
-                chunk.dirty = false;
-                chunk.propagate_forward = false;
-                chunk.propagate_backward = false;
-
-                if ix + 1 < state.chunks.len() {
-                    let next = &mut state.chunks[ix + 1];
-                    let boundary_mismatch = !next.dirty
-                        && (next.start_context != next_ctx
-                            || next.prev_end_context != end_ctx
-                            || next.leading_skip != spill_bytes);
-                    let nested_forward =
-                        propagate_forward && !next.dirty && end_ctx != SyntaxContext::Code;
-                    if boundary_mismatch || nested_forward {
-                        next.dirty = true;
-                        if nested_forward {
-                            next.propagate_forward = true;
-                        }
-                    }
-                }
-                if ix > 0 {
-                    let prev = &mut state.chunks[ix - 1];
-                    let boundary_mismatch = !prev.dirty
-                        && (prev.end_context != prev_end_ctx
-                            || prev.next_start_context != start_ctx);
-                    let nested_backward =
-                        propagate_backward && !prev.dirty && prev_end_ctx != SyntaxContext::Code;
-                    if boundary_mismatch || nested_backward {
-                        prev.dirty = true;
-                        if nested_backward {
-                            prev.propagate_backward = true;
-                        }
-                        ix -= 1;
-                        continue;
-                    }
-                }
-                ix += 1;
-            }
-            state.version = state.version.wrapping_add(1);
-            state.visible_cache.borrow_mut().chunk_spans = None;
+            relex_dirty_chunks(&mut state, &rope, &contexts);
 
             let got: Vec<(Range<usize>, BracketColor)> = state
                 .colored_brackets_in_ranges(&[0..text.len()])
