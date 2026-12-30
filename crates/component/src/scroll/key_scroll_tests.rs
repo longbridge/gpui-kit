@@ -4,20 +4,21 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, ScrollStrategy, Styled as _, TestAppContext,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, TestAppContext,
     VisualTestContext, Window, div, point, px,
 };
 use gpui_base::TreeItem;
 
-use super::{ScrollbarHandle as _, ScrollbarMode};
+use super::{ScrollableElement as _, ScrollbarHandle as _, ScrollbarMode};
 use crate::{
     IndexPath, Root, Theme,
+    button::Button,
     command::{Command, CommandItem, CommandState},
     input::{Editor, EditorState, Textarea, TextareaState},
     list::{List, ListDelegate, ListItem, ListState},
     table::{Column, DataTable, TableDelegate, TableState},
-    text::{TextView, TextViewState},
     tree::{Tree, TreeState},
 };
 
@@ -109,7 +110,7 @@ fn assert_application_scroll_stays_hidden(
     let (case, cx) = open(cx, build);
     let before = cx.update(|_, cx| (case.offset)(cx));
     // A key was the last input, but it scrolled nothing.
-    cx.simulate_keystrokes("shift");
+    cx.simulate_keystrokes("f7");
     cx.update(|window, cx| (case.scroll)(window, cx));
     draw(cx);
     assert_ne!(
@@ -256,7 +257,7 @@ impl TableDelegate for Cells {
     }
 }
 
-fn table_of(state: Entity<TableState<Cells>>, sideways: bool, cx: &mut App) -> Case {
+fn table_of<D: TableDelegate>(state: Entity<TableState<D>>, sideways: bool, cx: &mut App) -> Case {
     Case {
         focus: state.focus_handle(cx),
         render: Box::new({
@@ -293,6 +294,47 @@ fn table_rows(window: &mut Window, cx: &mut App) -> Case {
 
 fn table_columns(window: &mut Window, cx: &mut App) -> Case {
     let state = cx.new(|cx| TableState::new(Cells, window, cx));
+    table_of(state, true, cx)
+}
+
+/// A button in the header of the third column, whose right part is clipped.
+struct HeaderButton;
+
+impl TableDelegate for HeaderButton {
+    fn columns_count(&self, _: &App) -> usize {
+        12
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        60
+    }
+
+    fn column(&self, ix: usize, _: &App) -> Column {
+        Column::new(format!("{ix}"), format!("{ix}")).width(px(100.))
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().children((col_ix == 2).then(|| Button::new("filter").label("Filter").w(px(80.))))
+    }
+
+    fn render_td(
+        &mut self,
+        row: usize,
+        _: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().child(row.to_string())
+    }
+}
+
+fn table_with_header_button(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| TableState::new(HeaderButton, window, cx));
     table_of(state, true, cx)
 }
 
@@ -340,30 +382,37 @@ fn editor(window: &mut Window, cx: &mut App) -> Case {
     }
 }
 
-fn text_view(_: &mut Window, cx: &mut App) -> Case {
-    let text: String = (0..TEXT_LINES)
-        .map(|ix| match ix {
-            0 | 15 => format!("[Link {ix}](https://example.com/{ix})\n\n"),
-            _ => format!("Paragraph {ix}\n\n"),
-        })
-        .collect();
-    let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+/// Two buttons in a scroll area, the second one out of view.
+fn scroll_area(_: &mut Window, cx: &mut App) -> Case {
+    let handle = ScrollHandle::new();
     Case {
-        focus: state.read(cx).focus_handle().clone(),
+        focus: cx.focus_handle(),
         render: Box::new({
-            let state = state.clone();
-            move || TextView::new(&state).scrollable(true).into_any_element()
+            let handle = handle.clone();
+            move || {
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("area")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .child(Button::new("first").label("First"))
+                            .child(div().h(px(400.)))
+                            .child(Button::new("second").label("Second"))
+                            .child(div().h(px(400.))),
+                    )
+                    .vertical_scrollbar(&handle)
+                    .into_any_element()
+            }
         }),
         offset: Box::new({
-            let state = state.clone();
-            move |cx| super::ScrollbarHandle::offset(state.read(cx).list_state())
+            let handle = handle.clone();
+            move |_| handle.offset()
         }),
-        scroll: Box::new(move |_, cx| {
-            state.update(cx, |state, cx| {
-                state.list_state().scroll_by(px(200.));
-                cx.notify();
-            })
-        }),
+        scroll: Box::new(move |_, _| handle.set_offset(point(px(0.), px(-200.)))),
     }
 }
 
@@ -422,8 +471,21 @@ fn keys_show_the_scrollbar_of_an_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn tabbing_to_a_link_shows_the_scrollbar_of_a_text_view(cx: &mut TestAppContext) {
-    assert_keys_show(cx, text_view, "tab tab", RIGHT_EDGE);
+fn tabbing_to_a_control_shows_the_scrollbar_of_the_area_around_it(cx: &mut TestAppContext) {
+    assert_keys_show(cx, scroll_area, "tab tab", RIGHT_EDGE);
+}
+
+/// The header scrolls sideways with the rows, so a control it clips comes into
+/// view too, and the rows stay where they are.
+#[gpui::test]
+fn tabbing_to_a_clipped_header_control_scrolls_the_table_sideways(cx: &mut TestAppContext) {
+    let (case, cx) = open(cx, table_with_header_button);
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    let offset = cx.update(|_, cx| (case.offset)(cx));
+    assert!(offset.x < px(0.), "the table scrolls sideways");
+    assert_eq!(offset.y, px(0.));
+    assert!(is_shown(BOTTOM_EDGE, &case, cx));
 }
 
 #[gpui::test]
@@ -436,7 +498,7 @@ fn scrolls_the_application_makes_show_no_scrollbar(cx: &mut TestAppContext) {
         table_rows,
         textarea,
         editor,
-        text_view,
+        scroll_area,
     ] as [Build; 8]
     {
         assert_application_scroll_stays_hidden(cx, build, RIGHT_EDGE);
