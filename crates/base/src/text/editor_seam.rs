@@ -16,7 +16,7 @@ use gpui::{Bounds, Hsla, Pixels, TextLayout};
 
 pub(crate) trait EditorSink {
     /// The leaf `key` was laid out this frame as one `TextLayout`.
-    fn report(&self, key: u64, layout: &TextLayout);
+    fn report(&self, key: u64, layout: &TextLayout, alignment: gpui::TextAlign);
     /// The leaf `key` is laid out in pieces this frame (a mixed text /
     /// image / custom-inline paragraph rendered by `InlineFlow`); drops
     /// pieces reported for it earlier in the frame.
@@ -62,7 +62,7 @@ mod tests {
 
     struct Nop;
     impl EditorSink for Nop {
-        fn report(&self, _: u64, _: &TextLayout) {}
+        fn report(&self, _: u64, _: &TextLayout, _: gpui::TextAlign) {}
         fn begin_pieces(&self, _: u64) {}
         fn report_text_piece(&self, _: u64, _: usize, _: &TextLayout) {}
         fn report_box_piece(&self, _: u64, _: Range<usize>, _: Bounds<Pixels>) {}

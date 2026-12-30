@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, Point, WrappedLineLayout, point, px};
+use gpui::{Bounds, Pixels, Point, TextAlign, WrappedLineLayout, point, px};
 
 use super::editor_host::{Caret, CaretAffinity};
 
@@ -17,10 +17,27 @@ pub(super) trait PaintedLines {
     fn text_len(&self) -> usize;
     /// One layout per hard line, each wrapped into rows.
     fn lines(&self) -> &[Arc<WrappedLineLayout>];
+    fn alignment(&self) -> TextAlign;
+
+    /// The horizontal offset of a visual row, as in `glyph_boxes` at paint.
+    fn row_left(&self, line: &WrappedLineLayout, row: usize) -> Pixels {
+        let align = self.alignment();
+        if align == TextAlign::Left {
+            return Pixels::ZERO;
+        }
+        let unwrapped = &line.unwrapped_layout;
+        let boundary = |i: usize| {
+            line.wrap_boundaries.get(i).map_or(unwrapped.width, |b| {
+                unwrapped.runs[b.run_ix].glyphs[b.glyph_ix].position.x
+            })
+        };
+        let start = row.checked_sub(1).map_or(Pixels::ZERO, boundary);
+        super::inline::aligned_row_left(align, self.bounds().size.width, boundary(row) - start)
+    }
 }
 
-/// The closest index in a whole-leaf layout for a window point.
-pub(super) fn whole_index_at(layout: &impl PaintedLines, at: Point<Pixels>) -> usize {
+/// The nearest caret, including which side of a soft wrap was hit.
+pub(super) fn whole_caret_at(layout: &impl PaintedLines, at: Point<Pixels>) -> Caret {
     let bounds = layout.bounds();
     let line_height = layout.line_height();
     let mut top = bounds.top();
@@ -30,19 +47,25 @@ pub(super) fn whole_index_at(layout: &impl PaintedLines, at: Point<Pixels>) -> u
         let height = line.size(line_height).height.max(line_height);
         let is_last = ix + 1 == lines.len();
         if at.y < top + height || is_last {
-            let local = point(
-                (at.x - bounds.left()).max(px(0.)),
-                (at.y - top).clamp(px(0.), (height - px(1.)).max(px(0.))),
-            );
+            let y = (at.y - top).clamp(px(0.), (height - px(1.)).max(px(0.)));
+            let row = (y / line_height) as usize;
+            let left = layout.row_left(line, row);
+            let local = point((at.x - bounds.left() - left).max(px(0.)), y);
             let index = match line.closest_index_for_position(local, line_height) {
                 Ok(ix) | Err(ix) => ix,
             };
-            return start + nearer_side_of_last_glyph(line, local, line_height, index);
+            let index = nearer_side_of_last_glyph(line, local, row, index);
+            // At the next row's start the click was on this row's end.
+            return if wrap_starts(line).nth(row) == Some(index) {
+                Caret::upstream(start + index)
+            } else {
+                Caret::new(start + index)
+            };
         }
         top += height;
         start += line.len() + 1;
     }
-    0
+    Caret::new(0)
 }
 
 /// `index`, unless it is the end of `line` and `local`, a point in the line,
@@ -54,15 +77,17 @@ pub(super) fn whole_index_at(layout: &impl PaintedLines, at: Point<Pixels>) -> u
 fn nearer_side_of_last_glyph(
     line: &WrappedLineLayout,
     local: Point<Pixels>,
-    line_height: Pixels,
+    row: usize,
     index: usize,
 ) -> usize {
     let layout = &line.unwrapped_layout;
+    if index != layout.len {
+        return index;
+    }
     let Some(last) = layout.runs.iter().flat_map(|run| &run.glyphs).last() else {
         return index;
     };
     // `local` is measured from the left of its row.
-    let row = (local.y / line_height) as usize;
     let row_start = match row.checked_sub(1) {
         None => 0,
         Some(wrap) => match line.wrap_boundaries.get(wrap) {
@@ -70,7 +95,7 @@ fn nearer_side_of_last_glyph(
             None => return index,
         },
     };
-    if index != layout.len || last.index < row_start {
+    if last.index < row_start {
         return index;
     }
     let x = local.x + layout.x_for_index(row_start);
@@ -86,33 +111,6 @@ fn wrap_starts(line: &WrappedLineLayout) -> impl Iterator<Item = usize> + '_ {
     line.wrap_boundaries
         .iter()
         .map(|b| line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
-}
-
-/// [`whole_index_at`] plus the affinity of the visual row that was hit.
-pub(super) fn whole_caret_at(layout: &impl PaintedLines, at: Point<Pixels>) -> Caret {
-    let index = whole_index_at(layout, at);
-    let bounds = layout.bounds();
-    let line_height = layout.line_height();
-    let mut top = bounds.top();
-    let mut start = 0;
-    let lines = layout.lines();
-    for (ix, line) in lines.iter().enumerate() {
-        let height = line.size(line_height).height.max(line_height);
-        if at.y < top + height || ix + 1 == lines.len() {
-            let row = ((at.y - top).max(px(0.)) / line_height) as usize;
-            // The hit row ends where the next row starts: an index there is
-            // the end of the hit row.
-            let row_end = wrap_starts(line).nth(row).map(|i| start + i);
-            return if row_end == Some(index) {
-                Caret::upstream(index)
-            } else {
-                Caret::new(index)
-            };
-        }
-        top += height;
-        start += line.len() + 1;
-    }
-    Caret::new(index)
 }
 
 /// The top of `caret` in a whole-leaf layout, on the row its affinity names.
@@ -141,7 +139,7 @@ pub(super) fn whole_position_for_caret(
                 }
             }
             let x = unwrapped.x_for_index(local) - unwrapped.x_for_index(row_start);
-            return Some(origin + point(x, line_height * row as f32));
+            return Some(origin + point(x + layout.row_left(line, row), line_height * row as f32));
         }
         start += line.len() + 1;
         origin.y += line.size(line_height).height;

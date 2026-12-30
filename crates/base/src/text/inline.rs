@@ -680,6 +680,7 @@ impl InlineState {
 /// The native lines and placement of a completed paint. `TextLayout::clone`
 /// shares mutable measurement state; these immutable shaped lines do not.
 struct PaintedSelectionLayout {
+    alignment: TextAlign,
     lines: smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
@@ -689,6 +690,7 @@ struct PaintedSelectionLayout {
 impl PaintedSelectionLayout {
     fn new(layout: &TextLayout) -> Self {
         Self {
+            alignment: TextAlign::Left,
             lines: layout.line_layouts(),
             bounds: layout.bounds(),
             line_height: layout.line_height(),
@@ -707,6 +709,9 @@ impl PaintedSelectionLayout {
 }
 
 impl caret::PaintedLines for PaintedSelectionLayout {
+    fn alignment(&self) -> TextAlign {
+        self.alignment
+    }
     fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
     }
@@ -823,7 +828,7 @@ impl Inline {
     /// Editor seam (design D3): report this leaf's layout and take the
     /// editor's backgrounds. Inert unless the state carries an editor key
     /// and an editor sink is installed.
-    fn report_to_editor(&mut self) {
+    fn report_to_editor(&mut self, window: &Window) {
         // The sink (a thread-local read) is checked first: outside an
         // editor's prepaint no lock is taken.
         let Some(sink) = super::editor_seam::current() else {
@@ -848,7 +853,11 @@ impl Inline {
         let Some(key) = self.state.lock().ok().and_then(|state| state.editor_key) else {
             return;
         };
-        sink.report(key, self.styled_text.layout());
+        sink.report(
+            key,
+            self.styled_text.layout(),
+            window.text_style().text_align,
+        );
         self.range_backgrounds.extend(
             sink.backgrounds(key)
                 .into_iter()
@@ -1535,7 +1544,7 @@ impl Element for Inline {
         let bounds = Bounds::new(self.paint_origin.unwrap_or(bounds.origin), bounds.size);
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
-        self.report_to_editor();
+        self.report_to_editor(window);
 
         // Report this element's laid-out extent so an ancestor TextView with
         // `max_lines` can snap its clip to a whole-line boundary. The state
@@ -1786,8 +1795,12 @@ impl Element for Inline {
                     .selection_adapter
                     .records_hit_test())
         {
-            let copy_layout = PaintedSelectionLayout::new(&text_layout);
             let adapter = &text_view_state.read(cx).selection_adapter;
+            let mut copy_layout = PaintedSelectionLayout::new(&text_layout);
+            // InlineFlow has already placed each fragment within its row.
+            if self.selection_bounds.is_none() && adapter.records_hit_test() {
+                copy_layout.alignment = window.text_style().text_align;
+            }
             if is_selectable {
                 let mask_bounds = window.content_mask().bounds;
                 let mut text_bounds =
