@@ -391,7 +391,7 @@ Beyond the capability grants, the runtime trims the language itself. All of it a
 
 **Module resolution is confined to the application root.** `import "./ui.js"` resolves relative to the importing file; anything that resolves outside the application directory is refused. Dynamic `import()` stays callable on purpose — it is how lazy loading will work — and is confined by the same resolver.
 
-**A WebView page is the browser's.** A `WebView` opens a page only with the network grant a `fetch` of it would need, and drops messages from pages without one. The images, scripts and requests the page loads itself are not checked and can reach other hosts. On Linux a message carries the address of the top page even when a frame inside it sent the message. Show only pages you trust, and check a message before acting on it.
+**A WebView page is the browser's.** A `WebView` opens a page only with the network grant a `fetch` of it would need, and drops messages from pages without one. The images, scripts and requests the page loads itself are not checked and can reach other hosts, so granting a page means trusting every request it sends. On Linux the engine reports the address of the top page for every message; messages from frames of another origin are dropped where the engine lets the runtime tell them apart. Show only pages you trust, and check a message before acting on it.
 
 **Resource limits**, so a runaway script reports rather than taking the window with it:
 

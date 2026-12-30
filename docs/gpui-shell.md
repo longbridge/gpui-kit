@@ -2352,6 +2352,19 @@ than handed to the system browser, because a page can navigate without a
 gesture. On macOS the handler also sees frame navigations, so an iframe from an
 ungranted host does not load either.
 
+**Granting a page trusts the requests it sends.** The page's own images,
+scripts, `fetch` calls and other subresources go wherever the browser lets them,
+because wry offers no hook to refuse one.
+
+**On Linux a frame's message is dropped by a mark, not by its address.** wry adds
+`window.ipc` to the main frame only, but WebKitGTK gives every frame the message
+handler behind it and reports the top document for all of them. A script that
+runs in the main frame only wraps that handler and puts a per-WebView secret in
+front of each message; once it has reported itself, a message without the secret
+is dropped. If the engine refuses the wrapping, messages are delivered as before
+and a frame's cannot be told apart. A frame of the page's own origin can reach
+the page's objects and is treated as the page.
+
 **Platform limits come from `gpui-webview`.** GPUI overlays render above the
 page only with GPUI Fast, so the feature selects GPUI Fast for the whole runtime. On Linux the page needs an X11
 window; on a Wayland window `WebViewState` throws with that reason, and the

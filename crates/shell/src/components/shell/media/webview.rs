@@ -19,7 +19,8 @@
 //! services the application's own `fetch` is refused. The grant is the one
 //! the creating script holds, checked on every load, every navigation, every
 //! script evaluation and every page message. What a page loads itself, such as
-//! images, scripts and `fetch`, is the browser's and is not checked.
+//! images, scripts and `fetch`, is the browser's and is not checked: wry has no
+//! hook for it, so granting a page trusts the requests it sends.
 
 use std::{
     cell::{Cell, RefCell},
@@ -100,6 +101,67 @@ impl PageTheme {
     }
 }
 
+/// Tells the main frame's messages from those of the frames inside it.
+///
+/// For WebKitGTK, which gives every frame the message handler behind wry's
+/// `window.ipc` and reports the top document for all of them. A script that runs
+/// in the main frame only, before the page's own, puts a secret in front of each
+/// message. A frame of another origin can read neither the secret nor the
+/// wrapped handler.
+struct MainFrameMark {
+    secret: String,
+    /// Set by the script's first message. Until then nothing is dropped, so an
+    /// engine that refuses the wrapping keeps delivering unmarked messages.
+    installed: Cell<bool>,
+}
+
+impl MainFrameMark {
+    fn new() -> Self {
+        use std::hash::{BuildHasher as _, RandomState};
+
+        // OS-seeded keys: a page must not be able to work the secret out.
+        let secret = (0..2u64)
+            .map(|round| format!("{:016x}", RandomState::new().hash_one(round)))
+            .collect();
+        Self {
+            secret,
+            installed: Cell::new(false),
+        }
+    }
+
+    /// `messageHandlers` is replaced on the prototype because `window.webkit`
+    /// itself cannot be redefined.
+    fn script(&self) -> String {
+        const SCRIPT: &str = r#"(() => {
+  const ipc = window.webkit.messageHandlers.ipc;
+  const post = ipc.postMessage.bind(ipc);
+  const marked = Object.freeze({ postMessage: (message) => post("SECRETm" + message) });
+  Object.defineProperty(Object.getPrototypeOf(window.webkit), "messageHandlers", {
+    value: Object.freeze({ ipc: marked }),
+  });
+  if (window.webkit.messageHandlers.ipc === marked) post("SECRETi");
+})();"#;
+        SCRIPT.replace("SECRET", &self.secret)
+    }
+
+    /// The message to deliver, or `None` for one that is not from the main
+    /// frame's page.
+    fn accept(&self, body: String) -> Option<String> {
+        match body.strip_prefix(&self.secret) {
+            Some("i") => {
+                self.installed.set(true);
+                None
+            }
+            Some(marked) => marked.strip_prefix('m').map(str::to_owned),
+            None if self.installed.get() => {
+                tracing::warn!("dropped a WebView message from a frame inside the page");
+                None
+            }
+            None => Some(body),
+        }
+    }
+}
+
 /// The retained value behind a script `WebViewState`.
 #[derive(Clone)]
 struct WebViewHandle {
@@ -128,7 +190,12 @@ impl WebViewHandle {
                 tracing::warn!("dropped a WebView event; the script is not keeping up");
             }
         };
+        let mark = cfg!(target_os = "linux").then(MainFrameMark::new);
         let builder = wry::WebViewBuilder::new()
+            // wry skips an empty script.
+            .with_initialization_script(
+                mark.as_ref().map(MainFrameMark::script).unwrap_or_default(),
+            )
             .with_url(url)
             .with_navigation_handler({
                 let capabilities = capabilities.clone();
@@ -158,7 +225,7 @@ impl WebViewHandle {
                 move |request| {
                     // The URI is the sending document's, so a page reached
                     // past the navigation check still cannot answer. WebKitGTK
-                    // only knows the top document, also for a frame's message.
+                    // only knows the top document; see `MainFrameMark`.
                     let sender = request.uri().to_string();
                     if !capabilities.may_get(&sender) {
                         tracing::warn!(
@@ -166,7 +233,14 @@ impl WebViewHandle {
                         );
                         return;
                     }
-                    let message = request.into_body();
+                    let body = request.into_body();
+                    let message = match &mark {
+                        Some(mark) => mark.accept(body),
+                        None => Some(body),
+                    };
+                    let Some(message) = message else {
+                        return;
+                    };
                     if message.len() > MESSAGE_LIMIT {
                         tracing::warn!(
                             "dropped a {} byte WebView message; the limit is {MESSAGE_LIMIT}",
@@ -500,6 +574,24 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marked_page_is_told_from_the_frames_inside_it() {
+        let mark = MainFrameMark::new();
+        let other = MainFrameMark::new();
+        assert_ne!(mark.secret, other.secret);
+        assert!(!mark.script().contains("SECRET"));
+
+        let sent = |text: &str| format!("{}{text}", mark.secret);
+        // An engine the script did not work on keeps its messages.
+        assert_eq!(mark.accept("plain".into()).as_deref(), Some("plain"));
+
+        assert_eq!(mark.accept(sent("i")), None);
+        assert_eq!(mark.accept(sent("mhello")).as_deref(), Some("hello"));
+        assert_eq!(mark.accept(sent("m")).as_deref(), Some(""));
+        assert_eq!(mark.accept("mhello".into()), None);
+        assert_eq!(mark.accept(format!("{}mhello", other.secret)), None);
+    }
 
     #[test]
     fn only_granted_web_documents_load() {
