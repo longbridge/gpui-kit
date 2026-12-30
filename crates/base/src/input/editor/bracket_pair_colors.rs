@@ -102,8 +102,6 @@ struct BracketRules {
     opener_count: usize,
     /// Longest delimiter length in UTF-8 bytes.
     max_delimiter_len: usize,
-    /// Whether any configured delimiter starts or ends with a word character.
-    has_word_delimiter: bool,
     /// Whether any configured delimiter contains a newline.
     has_newline_delimiter: bool,
 }
@@ -182,7 +180,6 @@ impl BracketRules {
         });
 
         let max_delimiter_len = delimiters.iter().map(|d| d.text.len()).max().unwrap_or(0);
-        let has_word_delimiter = delimiters.iter().any(Delimiter::is_word);
         let has_newline_delimiter = delimiters.iter().any(|d| d.text.contains('\n'));
 
         Self {
@@ -190,7 +187,6 @@ impl BracketRules {
             ascii_table,
             opener_count: openers.len(),
             max_delimiter_len,
-            has_word_delimiter,
             has_newline_delimiter,
         }
     }
@@ -274,16 +270,34 @@ impl ChunkSummary {
 struct BracketChunk {
     /// Byte range in the current document. Chunks contiguously partition `0..text.len()`.
     range: Range<usize>,
-    /// Code-context bracket tokens within `range`, in ascending byte order.
+    /// Code-context bracket tokens whose start lies in `range`, in ascending byte order.
+    /// A multi-character delimiter starting near `range.end` may extend past `range.end`
+    /// by `spill_bytes`; the following chunk skips those bytes via `leading_skip`.
     tokens: Vec<BracketToken>,
     /// Net stack summary of `tokens`.
     summary: ChunkSummary,
+    /// `SyntaxContext` at the last character immediately before `range.start`.
+    prev_end_context: SyntaxContext,
     /// `SyntaxContext` at `range.start` when last lexed.
     start_context: SyntaxContext,
-    /// `SyntaxContext` at `range.end` (first byte of the next chunk) when last lexed.
+    /// `SyntaxContext` at the last character inside `range` when last lexed.
+    end_context: SyntaxContext,
+    /// `SyntaxContext` at `range.end` (first character of the next chunk) when last lexed.
     next_start_context: SyntaxContext,
+    /// Bytes at `range.start` skipped because they belong to a multi-character
+    /// delimiter spilling from the previous chunk.
+    leading_skip: u16,
+    /// Bytes extending past `range.end` consumed by a multi-character delimiter
+    /// owned by this chunk.
+    spill_bytes: u16,
     /// Needs re-lexing before it can be trusted.
     dirty: bool,
+    /// Propagate re-lexing forward while this chunk ends inside a non-code
+    /// context (for example editing inside a nested block comment `/* /* */`).
+    propagate_forward: bool,
+    /// Propagate re-lexing backward while this chunk starts inside a non-code
+    /// context (for example closing or reopening an outer block comment).
+    propagate_backward: bool,
     /// Edited since the last background highlighter tree arrived.
     tree_stale: bool,
     /// Lexed using `InputHighlighter::syntax_contexts` rather than the fallback provider.
@@ -296,9 +310,15 @@ impl BracketChunk {
             range,
             tokens: Vec::new(),
             summary: ChunkSummary::default(),
+            prev_end_context: SyntaxContext::Code,
             start_context: SyntaxContext::Code,
+            end_context: SyntaxContext::Code,
             next_start_context: SyntaxContext::Code,
+            leading_skip: 0,
+            spill_bytes: 0,
             dirty: true,
+            propagate_forward: false,
+            propagate_backward: false,
             tree_stale: false,
             from_highlighter: false,
         }
@@ -368,6 +388,12 @@ pub(crate) struct BracketPairColors {
 }
 
 impl BracketPairColors {
+    /// Whether chunks have not been partitioned yet, for tests.
+    #[cfg(test)]
+    pub(super) fn chunks_is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
     fn reset_chunks(&mut self) {
         self.chunks.clear();
         self.version = self.version.wrapping_add(1);
@@ -418,8 +444,12 @@ impl BracketPairColors {
             .end
             .saturating_sub(edit.len())
             .saturating_add(new_len);
+        let old_prev_end_context = self.chunks[first].prev_end_context;
         let old_start_context = self.chunks[first].start_context;
+        let old_end_context = self.chunks[last].end_context;
         let old_next_start_context = self.chunks[last].next_start_context;
+        let old_leading_skip = self.chunks[first].leading_skip;
+        let old_spill_bytes = self.chunks[last].spill_bytes;
 
         if last > first {
             self.chunks.drain(first + 1..=last);
@@ -430,10 +460,14 @@ impl BracketPairColors {
             self.chunks.remove(first);
             if let Some(prev) = first.checked_sub(1).and_then(|ix| self.chunks.get_mut(ix)) {
                 prev.dirty = true;
+                prev.propagate_forward = true;
+                prev.propagate_backward = true;
                 prev.tree_stale = true;
             }
             if let Some(next) = self.chunks.get_mut(first) {
                 next.dirty = true;
+                next.propagate_forward = true;
+                next.propagate_backward = true;
                 next.tree_stale = true;
             }
             first
@@ -442,9 +476,15 @@ impl BracketPairColors {
             chunk.range = merged_start..merged_end;
             chunk.tokens.clear();
             chunk.summary = ChunkSummary::default();
+            chunk.prev_end_context = old_prev_end_context;
             chunk.start_context = old_start_context;
+            chunk.end_context = old_end_context;
             chunk.next_start_context = old_next_start_context;
+            chunk.leading_skip = old_leading_skip;
+            chunk.spill_bytes = old_spill_bytes;
             chunk.dirty = true;
+            chunk.propagate_forward = true;
+            chunk.propagate_backward = true;
             chunk.tree_stale = true;
             first + 1
         };
@@ -478,11 +518,19 @@ impl BracketPairColors {
             if range.is_empty() {
                 continue;
             }
-            let first = self
+            let mut first = self
                 .chunks
                 .partition_point(|chunk| chunk.range.end <= range.start);
             if first >= self.chunks.len() {
                 continue;
+            }
+            // Include preceding chunks whose multi-character token spills into `range`.
+            while first > 0
+                && self.chunks[first - 1].spill_bytes > 0
+                && self.chunks[first - 1].range.end + self.chunks[first - 1].spill_bytes as usize
+                    > range.start
+            {
+                first -= 1;
             }
             let last = self
                 .chunks
@@ -666,19 +714,22 @@ impl<M: InputModeKind> InputBaseState<M> {
             state.reset_chunks();
         }
 
-        let is_initial = !state.initialized || state.chunks.is_empty();
-        if is_initial {
-            state.chunks = partition_chunks(&self.text, 0..self.text.len(), &state.rules);
-            state.version = state.version.wrapping_add(1);
-            state.aborted_for_revision = None;
-        }
-
         let revision_changed = state.revision != self.document_revision;
-        if !is_initial && !revision_changed {
+        if !revision_changed && state.aborted_for_revision == Some(self.document_revision) {
             return;
         }
 
-        let delay = if is_initial { None } else { Some(UPDATE_DELAY) };
+        // Partitioning runs inside the async task (never synchronously in prepaint).
+        let needs_initial = !state.initialized || (state.chunks.is_empty() && state.task.is_none());
+        if !needs_initial && !revision_changed {
+            return;
+        }
+
+        let delay = if !state.initialized || state.chunks.is_empty() {
+            None
+        } else {
+            Some(UPDATE_DELAY)
+        };
         state.revision = self.document_revision;
         state.initialized = true;
         state.aborted_for_revision = None;
@@ -716,6 +767,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         for chunk in &mut state.chunks {
             if chunk.tree_stale || !chunk.from_highlighter {
                 chunk.dirty = true;
+                if chunk.tree_stale {
+                    chunk.propagate_forward = true;
+                    chunk.propagate_backward = true;
+                }
                 chunk.tree_stale = false;
                 marked_any = true;
             }
@@ -756,6 +811,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        if state.chunks.is_empty() {
+            state.chunks = partition_chunks(&self.text, 0..self.text.len(), &state.rules);
+            state.version = state.version.wrapping_add(1);
+        }
+
         let highlighter_ref = highlighter.borrow();
         let executor = cx.background_executor();
         let start = executor.now();
@@ -779,16 +839,28 @@ impl<M: InputModeKind> InputBaseState<M> {
             // Split an oversized dirty chunk (for example after a large paste)
             // before lexing so no single chunk stalls a frame.
             if state.chunks[ix].range.len() > MAX_CHUNK_BYTES {
+                let old_prev_end_ctx = state.chunks[ix].prev_end_context;
                 let old_start_ctx = state.chunks[ix].start_context;
+                let old_end_ctx = state.chunks[ix].end_context;
                 let old_next_ctx = state.chunks[ix].next_start_context;
+                let old_leading_skip = state.chunks[ix].leading_skip;
+                let old_spill = state.chunks[ix].spill_bytes;
                 let tree_stale = state.chunks[ix].tree_stale;
+                let propagate_forward = state.chunks[ix].propagate_forward;
+                let propagate_backward = state.chunks[ix].propagate_backward;
                 let range = state.chunks[ix].range.clone();
                 let mut split = partition_chunks(&self.text, range, &state.rules);
                 if let Some(first) = split.first_mut() {
+                    first.prev_end_context = old_prev_end_ctx;
                     first.start_context = old_start_ctx;
+                    first.leading_skip = old_leading_skip;
+                    first.propagate_backward = propagate_backward;
                 }
                 if let Some(last) = split.last_mut() {
+                    last.end_context = old_end_ctx;
                     last.next_start_context = old_next_ctx;
+                    last.spill_bytes = old_spill;
+                    last.propagate_forward = propagate_forward;
                 }
                 for chunk in &mut split {
                     chunk.tree_stale = tree_stale;
@@ -799,10 +871,17 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
 
             let chunk_range = state.chunks[ix].range.clone();
-            let old_next_start = state.chunks[ix].next_start_context;
+            let leading_skip = if ix > 0 {
+                state.chunks[ix - 1].spill_bytes
+            } else {
+                0
+            };
+            let propagate_forward = state.chunks[ix].propagate_forward;
+            let propagate_backward = state.chunks[ix].propagate_backward;
             let Some(lexed) = lex_chunk(
                 &self.text,
                 &chunk_range,
+                leading_skip as usize,
                 &state.rules,
                 highlighter_ref.as_deref(),
                 language,
@@ -815,19 +894,59 @@ impl<M: InputModeKind> InputBaseState<M> {
             let chunk = &mut state.chunks[ix];
             chunk.tokens = lexed.tokens;
             chunk.summary = lexed.summary;
+            chunk.prev_end_context = lexed.prev_end_context;
             chunk.start_context = lexed.start_context;
+            chunk.end_context = lexed.end_context;
             chunk.next_start_context = lexed.next_start_context;
+            chunk.leading_skip = leading_skip;
+            chunk.spill_bytes = lexed.spill_bytes;
             chunk.from_highlighter = lexed.from_highlighter;
             chunk.dirty = false;
+            chunk.propagate_forward = false;
+            chunk.propagate_backward = false;
             chunks_lexed += 1;
 
-            // Propagate syntax-context changes (e.g. typing `/*` or `"`) to downstream chunks.
-            if ix + 1 < state.chunks.len()
-                && (old_next_start != lexed.next_start_context
-                    || state.chunks[ix + 1].start_context != lexed.next_start_context
-                    || lexed.next_start_context != SyntaxContext::Code)
-            {
-                state.chunks[ix + 1].dirty = true;
+            // Propagate syntax-context or delimiter-spill mismatches forward.
+            // If an edit occurred inside an ongoing multi-chunk comment/string
+            // (for example Rust nested `/* /* */`), propagate forward one-way
+            // until the comment/string closes.
+            if ix + 1 < state.chunks.len() {
+                let next = &mut state.chunks[ix + 1];
+                let boundary_mismatch = !next.dirty
+                    && (next.start_context != lexed.next_start_context
+                        || next.prev_end_context != lexed.end_context
+                        || next.leading_skip != lexed.spill_bytes);
+                let nested_forward =
+                    propagate_forward && !next.dirty && lexed.end_context != SyntaxContext::Code;
+                if boundary_mismatch || nested_forward {
+                    next.dirty = true;
+                    if nested_forward {
+                        next.propagate_forward = true;
+                    }
+                }
+            }
+
+            // Propagate syntax-context mismatches backward (for example typing or
+            // deleting `*/` or a multi-line string delimiter in a later chunk
+            // changes the syntax context of earlier chunks). Also propagate
+            // one-way backward while inside a multi-chunk comment/string so
+            // nested block-comment edits reach the outer opener chunk.
+            if ix > 0 {
+                let prev = &mut state.chunks[ix - 1];
+                let boundary_mismatch = !prev.dirty
+                    && (prev.end_context != lexed.prev_end_context
+                        || prev.next_start_context != lexed.start_context);
+                let nested_backward = propagate_backward
+                    && !prev.dirty
+                    && lexed.prev_end_context != SyntaxContext::Code;
+                if boundary_mismatch || nested_backward {
+                    prev.dirty = true;
+                    if nested_backward {
+                        prev.propagate_backward = true;
+                    }
+                    ix -= 1;
+                    continue;
+                }
             }
             ix += 1;
         }
@@ -921,14 +1040,16 @@ impl<M: InputModeKind> InputBaseState<M> {
 struct LexedChunk {
     tokens: Vec<BracketToken>,
     summary: ChunkSummary,
+    prev_end_context: SyntaxContext,
     start_context: SyntaxContext,
+    end_context: SyntaxContext,
     next_start_context: SyntaxContext,
+    spill_bytes: u16,
     from_highlighter: bool,
 }
 
 /// Partition `range` of `text` into contiguous chunks of roughly `TARGET_CHUNK_BYTES`
-/// (capped at `MAX_CHUNK_BYTES` modulo one UTF-8 character), preferring line boundaries
-/// and avoiding splits inside words or multi-character delimiters.
+/// (capped at `MAX_CHUNK_BYTES` modulo one UTF-8 character), preferring line boundaries.
 fn partition_chunks(text: &Rope, range: Range<usize>, rules: &BracketRules) -> Vec<BracketChunk> {
     if range.is_empty() {
         return Vec::new();
@@ -962,66 +1083,11 @@ fn find_chunk_split(text: &Rope, start: usize, limit: usize, rules: &BracketRule
         }
     }
 
-    // No newline nearby (e.g. a very long single line). For single-byte ASCII
-    // punctuation delimiters any char boundary is safe.
-    if rules.ascii_table.is_some() {
-        return target;
-    }
-
-    // For multi-character or word delimiters, advance up to `max_scan` until
-    // a split point neither cuts inside a word nor straddles any delimiter
-    // (including delimiters containing spaces, such as `end if`).
-    let mut pos = target;
-    let mut chars = text.chars_at(pos);
-    while pos < max_scan {
-        if is_safe_split_offset(text, pos, rules) {
-            return pos;
-        }
-        let Some(c) = chars.next() else {
-            break;
-        };
-        pos += c.len_utf8();
-    }
-    max_scan
-}
-
-/// Whether splitting a chunk at UTF-8 char boundary `pos` avoids cutting across
-/// a word boundary or any configured multi-character delimiter.
-fn is_safe_split_offset(text: &Rope, pos: usize, rules: &BracketRules) -> bool {
-    if pos == 0 || pos >= text.len() {
-        return true;
-    }
-    if rules.has_word_delimiter
-        && text
-            .chars_at(pos)
-            .reversed()
-            .next()
-            .is_some_and(is_word_char)
-        && text.chars_at(pos).next().is_some_and(is_word_char)
-    {
-        return false;
-    }
-    if rules.max_delimiter_len > 1 {
-        let min_start = pos.saturating_sub(rules.max_delimiter_len - 1);
-        let mut back = pos;
-        let mut rev = text.chars_at(pos).reversed();
-        while let Some(c) = rev.next() {
-            back -= c.len_utf8();
-            let lower = c.to_ascii_lowercase();
-            for delim in &rules.delimiters {
-                if delim.text.len() > pos - back
-                    && delim.first_char == lower
-                    && is_delimiter_at(text, &delim.text, back)
-                {
-                    return false;
-                }
-            }
-            if back <= min_start {
-                break;
-            }
-        }
-    }
-    true
+    // No newline nearby (e.g. a very long single line). Splitting at any UTF-8
+    // char boundary is exact because `lex_tokens_general` reads multi-character
+    // delimiters across chunk boundaries and records `spill_bytes` for the next
+    // chunk to skip.
+    target
 }
 
 fn align_char_boundary_forward(text: &Rope, mut offset: usize, limit: usize) -> usize {
@@ -1030,6 +1096,17 @@ fn align_char_boundary_forward(text: &Rope, mut offset: usize, limit: usize) -> 
         offset += 1;
     }
     offset
+}
+
+fn prev_char_boundary(text: &Rope, offset: usize) -> usize {
+    if offset == 0 {
+        return 0;
+    }
+    let offset = offset.min(text.len());
+    text.chars_at(offset)
+        .reversed()
+        .next()
+        .map_or(0, |c| offset - c.len_utf8())
 }
 
 fn next_char_boundary(text: &Rope, offset: usize) -> usize {
@@ -1045,31 +1122,48 @@ fn next_char_boundary(text: &Rope, offset: usize) -> usize {
 fn lex_chunk(
     text: &Rope,
     range: &Range<usize>,
+    leading_skip: usize,
     rules: &BracketRules,
     highlighter: Option<&dyn super::InputHighlighter>,
     language: &super::language::EditorLanguage,
     is_late: &dyn Fn() -> bool,
 ) -> Option<LexedChunk> {
+    let query_start = if range.start > 0 {
+        prev_char_boundary(text, range.start)
+    } else {
+        0
+    };
+    let last_in_chunk = prev_char_boundary(text, range.end).max(range.start);
     let query_end = if range.end < text.len() {
         next_char_boundary(text, range.end)
     } else {
         range.end
     };
 
-    if let Some(contexts) = highlighter.and_then(|h| h.syntax_contexts(&(range.start..query_end))) {
+    if let Some(contexts) = highlighter.and_then(|h| h.syntax_contexts(&(query_start..query_end))) {
+        let prev_end_context = if range.start > 0 {
+            context_in_slice(&contexts, query_start)
+        } else {
+            SyntaxContext::Code
+        };
         let start_context = context_in_slice(&contexts, range.start);
+        let end_context = context_in_slice(&contexts, last_in_chunk);
         let next_start_context = if range.end < text.len() {
             context_in_slice(&contexts, range.end)
         } else {
             SyntaxContext::Code
         };
-        let tokens = lex_tokens_with_contexts(text, range, rules, &contexts, is_late)?;
+        let (tokens, spill_bytes) =
+            lex_tokens_with_contexts(text, range, leading_skip, rules, &contexts, is_late)?;
         let summary = ChunkSummary::from_tokens(&tokens, rules);
         return Some(LexedChunk {
             tokens,
             summary,
+            prev_end_context,
             start_context,
+            end_context,
             next_start_context,
+            spill_bytes,
             from_highlighter: true,
         });
     }
@@ -1079,7 +1173,23 @@ fn lex_chunk(
     if is_late() {
         return None;
     }
+    let prev_end_context = if range.start > 0 {
+        language.context_at(text, query_start)
+    } else {
+        SyntaxContext::Code
+    };
+    if is_late() {
+        return None;
+    }
     let start_context = language.context_at(text, range.start);
+    if is_late() {
+        return None;
+    }
+    let end_context = if last_in_chunk == range.start {
+        start_context
+    } else {
+        language.context_at(text, last_in_chunk)
+    };
     if is_late() {
         return None;
     }
@@ -1088,9 +1198,10 @@ fn lex_chunk(
     } else {
         SyntaxContext::Code
     };
-    let tokens = lex_tokens_with_provider(
+    let (tokens, spill_bytes) = lex_tokens_with_provider(
         text,
         range,
+        leading_skip,
         rules,
         |offset| language.context_at(text, offset) == SyntaxContext::Code,
         is_late,
@@ -1099,8 +1210,11 @@ fn lex_chunk(
     Some(LexedChunk {
         tokens,
         summary,
+        prev_end_context,
         start_context,
+        end_context,
         next_start_context,
+        spill_bytes,
         from_highlighter: false,
     })
 }
@@ -1116,10 +1230,11 @@ fn context_in_slice(contexts: &[(Range<usize>, SyntaxContext)], offset: usize) -
 fn lex_tokens_with_contexts(
     text: &Rope,
     range: &Range<usize>,
+    leading_skip: usize,
     rules: &BracketRules,
     contexts: &[(Range<usize>, SyntaxContext)],
     is_late: &dyn Fn() -> bool,
-) -> Option<Vec<BracketToken>> {
+) -> Option<(Vec<BracketToken>, u16)> {
     let mut ctx_ix = 0usize;
     let mut is_code = |offset: usize| {
         while ctx_ix < contexts.len() && contexts[ctx_ix].0.end <= offset {
@@ -1151,19 +1266,20 @@ fn lex_tokens_with_contexts(
                 offset += 1;
             }
         }
-        return Some(tokens);
+        return Some((tokens, 0));
     }
 
-    lex_tokens_general(text, range, rules, &mut is_code, is_late)
+    lex_tokens_general(text, range, leading_skip, rules, &mut is_code, is_late)
 }
 
 fn lex_tokens_with_provider(
     text: &Rope,
     range: &Range<usize>,
+    leading_skip: usize,
     rules: &BracketRules,
     mut is_code: impl FnMut(usize) -> bool,
     is_late: &dyn Fn() -> bool,
-) -> Option<Vec<BracketToken>> {
+) -> Option<(Vec<BracketToken>, u16)> {
     if let Some(table) = &rules.ascii_table {
         let mut tokens = Vec::new();
         let mut offset = range.start;
@@ -1190,21 +1306,28 @@ fn lex_tokens_with_provider(
                 offset += 1;
             }
         }
-        return Some(tokens);
+        return Some((tokens, 0));
     }
 
-    lex_tokens_general(text, range, rules, &mut is_code, is_late)
+    lex_tokens_general(text, range, leading_skip, rules, &mut is_code, is_late)
 }
 
 fn lex_tokens_general(
     text: &Rope,
     range: &Range<usize>,
+    leading_skip: usize,
     rules: &BracketRules,
     is_code: &mut dyn FnMut(usize) -> bool,
     is_late: &dyn Fn() -> bool,
-) -> Option<Vec<BracketToken>> {
+) -> Option<(Vec<BracketToken>, u16)> {
+    let mut offset =
+        align_char_boundary_forward(text, range.start.saturating_add(leading_skip), text.len());
+    if offset >= range.end {
+        let spill = (offset - range.end).min(u16::MAX as usize) as u16;
+        return Some((Vec::new(), spill));
+    }
+
     let mut tokens = Vec::new();
-    let mut offset = range.start;
     let mut chars = text.chars_at(offset);
     let mut steps = 0usize;
 
@@ -1222,7 +1345,7 @@ fn lex_tokens_general(
             if delimiter.first_char != lower {
                 continue;
             }
-            if offset + delimiter.text.len() > range.end {
+            if offset + delimiter.text.len() > text.len() {
                 continue;
             }
             if is_delimiter_at(text, &delimiter.text, offset) {
@@ -1231,8 +1354,8 @@ fn lex_tokens_general(
                 }
                 if is_code(offset) {
                     matched = Some((ix, delimiter.text.len()));
-                    break;
                 }
+                break;
             }
         }
 
@@ -1251,7 +1374,8 @@ fn lex_tokens_general(
             offset += c.len_utf8();
         }
     }
-    Some(tokens)
+    let spill = offset.saturating_sub(range.end).min(u16::MAX as usize) as u16;
+    Some((tokens, spill))
 }
 
 /// Resolve all colored brackets inside the sorted, disjoint `chunk_spans` using
@@ -1495,8 +1619,9 @@ mod tests {
         if rules.is_empty() || text.is_empty() {
             return Vec::new();
         }
-        let tokens = lex_tokens_general(&rope, &(0..text.len()), &rules, &mut is_code, &|| false)
-            .unwrap_or_default();
+        let (tokens, _) =
+            lex_tokens_general(&rope, &(0..text.len()), 0, &rules, &mut is_code, &|| false)
+                .unwrap_or_default();
 
         let mut stack: Vec<(u16, usize)> = Vec::new();
         let mut open_counts = vec![0usize; rules.opener_count];
@@ -1575,33 +1700,42 @@ mod tests {
         let rules = BracketRules::from_pairs(&pairs);
         let rope = Rope::from_str(text);
         let contexts = double_quote_contexts(text);
-        let mut chunks = Vec::new();
+        let mut chunks: Vec<BracketChunk> = Vec::new();
         let mut start = 0;
+        let mut leading_skip = 0u16;
         while start < text.len() {
             let mut end = (start + chunk_size).min(text.len());
             while end < text.len() && !rope.is_char_boundary(end) {
                 end += 1;
             }
-            if rules.ascii_table.is_none() {
-                while end < text.len() && !text[end..].starts_with(char::is_whitespace) {
-                    end += text[end..].chars().next().map_or(1, char::len_utf8);
-                }
-            }
             let chunk_range = start..end;
-            let tokens =
-                lex_tokens_with_contexts(&rope, &chunk_range, &rules, &contexts, &|| false)
-                    .unwrap();
+            let (tokens, spill_bytes) = lex_tokens_with_contexts(
+                &rope,
+                &chunk_range,
+                leading_skip as usize,
+                &rules,
+                &contexts,
+                &|| false,
+            )
+            .unwrap();
             let summary = ChunkSummary::from_tokens(&tokens, &rules);
             chunks.push(BracketChunk {
                 range: chunk_range,
                 tokens,
                 summary,
+                prev_end_context: SyntaxContext::Code,
                 start_context: SyntaxContext::Code,
+                end_context: SyntaxContext::Code,
                 next_start_context: SyntaxContext::Code,
+                leading_skip,
+                spill_bytes,
                 dirty: false,
+                propagate_forward: false,
+                propagate_backward: false,
                 tree_stale: false,
                 from_highlighter: true,
             });
+            leading_skip = spill_bytes;
             start = end;
         }
 
@@ -1683,7 +1817,7 @@ mod tests {
             ("[[a [b] ]]", "<0:[[>a <1:[>b<1:]> <0:]]>"),
             ("[[a[b]]]", "<0:[[>a<x:[>b<0:]]><x:]>"),
         ] {
-            for chunk_size in [4, 8, 64] {
+            for chunk_size in [1, 2, 4, 8, 64] {
                 assert_eq!(
                     colorize_chunked(input, pairs, chunk_size),
                     expected,
@@ -1796,11 +1930,31 @@ mod tests {
                     continue;
                 }
                 let r = state.chunks[ix].range.clone();
-                let old_next = state.chunks[ix].next_start_context;
-                let tokens =
-                    lex_tokens_with_contexts(&rope, &r, &rules, &contexts, &|| false).unwrap();
+                let leading_skip = if ix > 0 {
+                    state.chunks[ix - 1].spill_bytes
+                } else {
+                    0
+                };
+                let propagate_forward = state.chunks[ix].propagate_forward;
+                let propagate_backward = state.chunks[ix].propagate_backward;
+                let (tokens, spill_bytes) = lex_tokens_with_contexts(
+                    &rope,
+                    &r,
+                    leading_skip as usize,
+                    &rules,
+                    &contexts,
+                    &|| false,
+                )
+                .unwrap();
                 let summary = ChunkSummary::from_tokens(&tokens, &rules);
+                let prev_end_ctx = if r.start > 0 {
+                    context_in_slice(&contexts, prev_char_boundary(&rope, r.start))
+                } else {
+                    SyntaxContext::Code
+                };
                 let start_ctx = context_in_slice(&contexts, r.start);
+                let last_in = prev_char_boundary(&rope, r.end).max(r.start);
+                let end_ctx = context_in_slice(&contexts, last_in);
                 let next_ctx = if r.end < text.len() {
                     context_in_slice(&contexts, r.end)
                 } else {
@@ -1809,15 +1963,46 @@ mod tests {
                 let chunk = &mut state.chunks[ix];
                 chunk.tokens = tokens;
                 chunk.summary = summary;
+                chunk.prev_end_context = prev_end_ctx;
                 chunk.start_context = start_ctx;
+                chunk.end_context = end_ctx;
                 chunk.next_start_context = next_ctx;
+                chunk.leading_skip = leading_skip;
+                chunk.spill_bytes = spill_bytes;
                 chunk.dirty = false;
-                if ix + 1 < state.chunks.len()
-                    && (old_next != next_ctx
-                        || state.chunks[ix + 1].start_context != next_ctx
-                        || next_ctx != SyntaxContext::Code)
-                {
-                    state.chunks[ix + 1].dirty = true;
+                chunk.propagate_forward = false;
+                chunk.propagate_backward = false;
+
+                if ix + 1 < state.chunks.len() {
+                    let next = &mut state.chunks[ix + 1];
+                    let boundary_mismatch = !next.dirty
+                        && (next.start_context != next_ctx
+                            || next.prev_end_context != end_ctx
+                            || next.leading_skip != spill_bytes);
+                    let nested_forward =
+                        propagate_forward && !next.dirty && end_ctx != SyntaxContext::Code;
+                    if boundary_mismatch || nested_forward {
+                        next.dirty = true;
+                        if nested_forward {
+                            next.propagate_forward = true;
+                        }
+                    }
+                }
+                if ix > 0 {
+                    let prev = &mut state.chunks[ix - 1];
+                    let boundary_mismatch = !prev.dirty
+                        && (prev.end_context != prev_end_ctx
+                            || prev.next_start_context != start_ctx);
+                    let nested_backward =
+                        propagate_backward && !prev.dirty && prev_end_ctx != SyntaxContext::Code;
+                    if boundary_mismatch || nested_backward {
+                        prev.dirty = true;
+                        if nested_backward {
+                            prev.propagate_backward = true;
+                        }
+                        ix -= 1;
+                        continue;
+                    }
                 }
                 ix += 1;
             }
@@ -1843,16 +2028,22 @@ mod tests {
         let text = "{ () \n }";
         let rope = Rope::from_str(text);
 
-        let chunk0_tokens =
-            lex_tokens_with_contexts(&rope, &(0..6), &rules, &[], &|| false).unwrap();
+        let (chunk0_tokens, chunk0_spill) =
+            lex_tokens_with_contexts(&rope, &(0..6), 0, &rules, &[], &|| false).unwrap();
         let chunk0_summary = ChunkSummary::from_tokens(&chunk0_tokens, &rules);
         let chunk0 = BracketChunk {
             range: 0..6,
             tokens: chunk0_tokens,
             summary: chunk0_summary,
+            prev_end_context: SyntaxContext::Code,
             start_context: SyntaxContext::Code,
+            end_context: SyntaxContext::Code,
             next_start_context: SyntaxContext::Code,
+            leading_skip: 0,
+            spill_bytes: chunk0_spill,
             dirty: false,
+            propagate_forward: false,
+            propagate_backward: false,
             tree_stale: false,
             from_highlighter: true,
         };
@@ -1873,10 +2064,11 @@ mod tests {
         );
 
         // Once chunk 1 finishes lexing, `{` resolves to depth 0.
-        let chunk1_tokens =
-            lex_tokens_with_contexts(&rope, &(6..text.len()), &rules, &[], &|| false).unwrap();
+        let (chunk1_tokens, chunk1_spill) =
+            lex_tokens_with_contexts(&rope, &(6..text.len()), 0, &rules, &[], &|| false).unwrap();
         chunk1.summary = ChunkSummary::from_tokens(&chunk1_tokens, &rules);
         chunk1.tokens = chunk1_tokens;
+        chunk1.spill_bytes = chunk1_spill;
         chunk1.dirty = false;
         let full = resolve_chunk_spans(&[chunk0, chunk1], &rules, &[0..1]);
         assert_eq!(
@@ -1927,6 +2119,32 @@ mod tests {
         }
     }
 
+    fn lex_all_chunks(
+        rope: &Rope,
+        chunks: &mut [BracketChunk],
+        rules: &BracketRules,
+        contexts: &[(Range<usize>, SyntaxContext)],
+    ) {
+        let mut leading_skip = 0u16;
+        for chunk in chunks {
+            let (tokens, spill_bytes) = lex_tokens_with_contexts(
+                rope,
+                &chunk.range,
+                leading_skip as usize,
+                rules,
+                contexts,
+                &|| false,
+            )
+            .unwrap();
+            chunk.summary = ChunkSummary::from_tokens(&tokens, rules);
+            chunk.tokens = tokens;
+            chunk.leading_skip = leading_skip;
+            chunk.spill_bytes = spill_bytes;
+            chunk.dirty = false;
+            leading_skip = spill_bytes;
+        }
+    }
+
     #[test]
     fn partition_chunks_keeps_space_containing_multichar_delimiters_intact() {
         let pairs = vec![BracketPair::new("if", "end if")];
@@ -1937,12 +2155,7 @@ mod tests {
             let text = format!("if {} end if{tail}", "a".repeat(4089));
             let rope = Rope::from_str(&text);
             let mut chunks = partition_chunks(&rope, 0..text.len(), &rules);
-            for chunk in &mut chunks {
-                chunk.tokens =
-                    lex_tokens_with_contexts(&rope, &chunk.range, &rules, &[], &|| false).unwrap();
-                chunk.summary = ChunkSummary::from_tokens(&chunk.tokens, &rules);
-                chunk.dirty = false;
-            }
+            lex_all_chunks(&rope, &mut chunks, &rules, &[]);
             let got: Vec<(Range<usize>, BracketColor)> =
                 resolve_chunk_spans(&chunks, &rules, &[0..chunks.len()])
                     .into_iter()
@@ -1953,6 +2166,283 @@ mod tests {
             assert_eq!(got.len(), 2);
             assert_eq!(got[0].1, BracketColor::Nested(0));
             assert_eq!(got[1].1, BracketColor::Nested(0));
+        }
+    }
+
+    #[test]
+    fn forced_chunk_split_preserves_multichar_delimiters_with_spill_bytes() {
+        let pairs = vec![BracketPair::new("[[", "]]")];
+        let rules = BracketRules::from_pairs(&pairs);
+        // `x` shifts every `[[` onto odd offsets so the forced 4 KiB split lands
+        // directly in the middle of a `[[` delimiter.
+        let text = format!("x{} {}", "[[".repeat(4096), "]] ".repeat(4096));
+        let rope = Rope::from_str(&text);
+
+        let mut chunks = partition_chunks(&rope, 0..text.len(), &rules);
+        assert!(chunks.len() >= 2);
+        lex_all_chunks(&rope, &mut chunks, &rules, &[]);
+        assert_eq!(
+            chunks[0].spill_bytes, 1,
+            "first chunk should spill the second `[` across the forced split"
+        );
+        assert_eq!(chunks[1].leading_skip, 1);
+
+        let state = BracketPairColors {
+            rules: rules.clone(),
+            chunks: chunks.clone(),
+            version: 1,
+            initialized: true,
+            ..Default::default()
+        };
+        let got: Vec<(Range<usize>, BracketColor)> = state
+            .colored_brackets_in_ranges(&[0..text.len()])
+            .into_iter()
+            .map(|b| (b.range, b.color))
+            .collect();
+        let expected = oracle_colorize(&text, &pairs, |_| true);
+        assert_eq!(got.len(), 8192);
+        assert!(
+            got.iter()
+                .all(|(_, color)| !matches!(color, BracketColor::Unmatched)),
+            "no delimiter may be misclassified as unmatched across a forced split"
+        );
+        assert_eq!(got, expected);
+
+        // Querying a visible range that starts right at chunk 1 (mid-`[[`) must
+        // still return the spilled delimiter owned by chunk 0.
+        let split_offset = chunks[1].range.start;
+        let visible = state.colored_brackets_in_ranges(&[split_offset..split_offset + 5]);
+        assert_eq!(visible[0].range, split_offset - 1..split_offset + 1);
+        assert_eq!(&text[visible[0].range.clone()], "[[");
+    }
+
+    #[test]
+    fn partition_chunks_handles_long_word_runs_without_whitespace() {
+        let pairs = vec![BracketPair::new("if", "end if")];
+        let rules = BracketRules::from_pairs(&pairs);
+        let text = format!("if {} end if", "a".repeat(256 * 1024));
+        let rope = Rope::from_str(&text);
+
+        let mut chunks = partition_chunks(&rope, 0..text.len(), &rules);
+        assert!(chunks.len() >= 64);
+        for chunk in &chunks {
+            assert!(chunk.range.len() <= MAX_CHUNK_BYTES + 4);
+        }
+        lex_all_chunks(&rope, &mut chunks, &rules, &[]);
+        let got: Vec<(Range<usize>, BracketColor)> =
+            resolve_chunk_spans(&chunks, &rules, &[0..chunks.len()])
+                .into_iter()
+                .map(|b| (b.range, b.color))
+                .collect();
+        assert_eq!(got, oracle_colorize(&text, &pairs, |_| true));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].1, BracketColor::Nested(0));
+        assert_eq!(got[1].1, BracketColor::Nested(0));
+    }
+
+    #[test]
+    fn incremental_edits_propagate_backward_for_block_comments_and_multichar_delimiters() {
+        // Simulates tree-sitter-rust nested block comments: an unclosed `/*`
+        // stays Code until its closing `*/` exists later in the document.
+        fn block_comment_contexts(text: &str) -> Vec<(Range<usize>, SyntaxContext)> {
+            let bytes = text.as_bytes();
+            let mut opens: Vec<usize> = Vec::new();
+            let mut closed: Vec<(Range<usize>, SyntaxContext)> = Vec::new();
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    opens.push(i);
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    if let Some(start) = opens.pop() {
+                        closed.push((start..i + 2, SyntaxContext::Comment));
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            // Keep outermost non-overlapping closed spans.
+            closed.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
+            let mut merged: Vec<(Range<usize>, SyntaxContext)> = Vec::new();
+            for (r, ctx) in closed {
+                if let Some((last, _)) = merged.last_mut()
+                    && r.start <= last.end
+                {
+                    last.end = last.end.max(r.end);
+                } else {
+                    merged.push((r, ctx));
+                }
+            }
+            merged
+        }
+
+        let pairs = vec![
+            BracketPair::new("(", ")"),
+            BracketPair::new("[[", "]]"),
+            BracketPair::new("if", "end if"),
+        ];
+        let rules = BracketRules::from_pairs(&pairs);
+        let alphabet: &[&str] = &[
+            "(", ")", "[[", "]]", "if ", " end if", "/*", "*/", "a", " ", "\n",
+        ];
+
+        let mut seed: u64 = 0x5320_dead_beef_9876;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        let mut text = String::new();
+        let mut state = BracketPairColors {
+            rules: rules.clone(),
+            ..Default::default()
+        };
+
+        for step in 0..1_200 {
+            let rope_before = Rope::from_str(&text);
+            let len = text.len();
+            let a = if len == 0 {
+                0
+            } else {
+                (next() as usize) % (len + 1)
+            };
+            let b = if len == 0 {
+                0
+            } else {
+                (next() as usize) % (len + 1)
+            };
+            let (raw_start, raw_end) = if a <= b { (a, b) } else { (b, a) };
+            let start = align_char_boundary_forward(&rope_before, raw_start, len);
+            let end = align_char_boundary_forward(&rope_before, raw_end, len).max(start);
+
+            let insert = if next() % 4 == 0 {
+                String::new()
+            } else {
+                let count = (next() % 4 + 1) as usize;
+                (0..count)
+                    .map(|_| alphabet[(next() as usize) % alphabet.len()])
+                    .collect::<String>()
+            };
+
+            text.replace_range(start..end, &insert);
+            state.adjust(&(start..end), insert.len());
+
+            let rope = Rope::from_str(&text);
+            let contexts = block_comment_contexts(&text);
+            if state.chunks.is_empty() && !text.is_empty() {
+                let mut pos = 0;
+                while pos < text.len() {
+                    let next_pos =
+                        align_char_boundary_forward(&rope, (pos + 12).min(text.len()), text.len());
+                    state.chunks.push(BracketChunk::new_dirty(pos..next_pos));
+                    pos = next_pos;
+                }
+            }
+
+            let mut ix = 0;
+            let mut iterations = 0usize;
+            while ix < state.chunks.len() {
+                iterations += 1;
+                assert!(
+                    iterations < state.chunks.len() * 8 + 32,
+                    "propagation failed to terminate at step {step}"
+                );
+                if !state.chunks[ix].dirty {
+                    ix += 1;
+                    continue;
+                }
+                let r = state.chunks[ix].range.clone();
+                let leading_skip = if ix > 0 {
+                    state.chunks[ix - 1].spill_bytes
+                } else {
+                    0
+                };
+                let propagate_forward = state.chunks[ix].propagate_forward;
+                let propagate_backward = state.chunks[ix].propagate_backward;
+                let (tokens, spill_bytes) = lex_tokens_with_contexts(
+                    &rope,
+                    &r,
+                    leading_skip as usize,
+                    &rules,
+                    &contexts,
+                    &|| false,
+                )
+                .unwrap();
+                let summary = ChunkSummary::from_tokens(&tokens, &rules);
+                let prev_end_ctx = if r.start > 0 {
+                    context_in_slice(&contexts, prev_char_boundary(&rope, r.start))
+                } else {
+                    SyntaxContext::Code
+                };
+                let start_ctx = context_in_slice(&contexts, r.start);
+                let last_in = prev_char_boundary(&rope, r.end).max(r.start);
+                let end_ctx = context_in_slice(&contexts, last_in);
+                let next_ctx = if r.end < text.len() {
+                    context_in_slice(&contexts, r.end)
+                } else {
+                    SyntaxContext::Code
+                };
+                let chunk = &mut state.chunks[ix];
+                chunk.tokens = tokens;
+                chunk.summary = summary;
+                chunk.prev_end_context = prev_end_ctx;
+                chunk.start_context = start_ctx;
+                chunk.end_context = end_ctx;
+                chunk.next_start_context = next_ctx;
+                chunk.leading_skip = leading_skip;
+                chunk.spill_bytes = spill_bytes;
+                chunk.dirty = false;
+                chunk.propagate_forward = false;
+                chunk.propagate_backward = false;
+
+                if ix + 1 < state.chunks.len() {
+                    let next = &mut state.chunks[ix + 1];
+                    let boundary_mismatch = !next.dirty
+                        && (next.start_context != next_ctx
+                            || next.prev_end_context != end_ctx
+                            || next.leading_skip != spill_bytes);
+                    let nested_forward =
+                        propagate_forward && !next.dirty && end_ctx != SyntaxContext::Code;
+                    if boundary_mismatch || nested_forward {
+                        next.dirty = true;
+                        if nested_forward {
+                            next.propagate_forward = true;
+                        }
+                    }
+                }
+                if ix > 0 {
+                    let prev = &mut state.chunks[ix - 1];
+                    let boundary_mismatch = !prev.dirty
+                        && (prev.end_context != prev_end_ctx
+                            || prev.next_start_context != start_ctx);
+                    let nested_backward =
+                        propagate_backward && !prev.dirty && prev_end_ctx != SyntaxContext::Code;
+                    if boundary_mismatch || nested_backward {
+                        prev.dirty = true;
+                        if nested_backward {
+                            prev.propagate_backward = true;
+                        }
+                        ix -= 1;
+                        continue;
+                    }
+                }
+                ix += 1;
+            }
+            state.version = state.version.wrapping_add(1);
+            state.visible_cache.borrow_mut().chunk_spans = None;
+
+            let got: Vec<(Range<usize>, BracketColor)> = state
+                .colored_brackets_in_ranges(&[0..text.len()])
+                .into_iter()
+                .map(|b| (b.range, b.color))
+                .collect();
+            let expected = oracle_colorize(&text, &pairs, |offset| {
+                context_in_slice(&contexts, offset) == SyntaxContext::Code
+            });
+            assert_eq!(got, expected, "step {step} text={text:?}");
         }
     }
 
@@ -1980,7 +2470,9 @@ mod tests {
         // Highlighter context path must also abort cleanly when `is_late` triggers.
         let checks = Cell::new(0);
         let is_late = || checks.replace(checks.get() + 1) >= 2;
-        assert!(lex_tokens_with_contexts(&rope, &chunks[0].range, &rules, &[], &is_late).is_none());
+        assert!(
+            lex_tokens_with_contexts(&rope, &chunks[0].range, 0, &rules, &[], &is_late).is_none()
+        );
     }
 
     #[test]
@@ -1993,12 +2485,7 @@ mod tests {
 
         let mut chunks = partition_chunks(&rope, 0..text.len(), &rules);
         assert!(chunks.len() > 20);
-        for chunk in &mut chunks {
-            chunk.tokens =
-                lex_tokens_with_contexts(&rope, &chunk.range, &rules, &[], &|| false).unwrap();
-            chunk.summary = ChunkSummary::from_tokens(&chunk.tokens, &rules);
-            chunk.dirty = false;
-        }
+        lex_all_chunks(&rope, &mut chunks, &rules, &[]);
         let state = BracketPairColors {
             rules: rules.clone(),
             chunks,

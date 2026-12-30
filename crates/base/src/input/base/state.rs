@@ -17199,6 +17199,238 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_bracket_pair_colors_closing_multiline_comment_in_later_chunk_invalidates_earlier_chunks(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::input::{
+            HighlightStyleResolver, InputEdit, InputHighlighter, SyntaxContext,
+            bracket_pair_colors::{BracketColor, UPDATE_DELAY},
+        };
+        use std::cell::RefCell;
+
+        struct DynamicTree(Rc<RefCell<Vec<(Range<usize>, SyntaxContext)>>>);
+        impl InputHighlighter for DynamicTree {
+            fn language(&self) -> SharedString {
+                "rust".into()
+            }
+
+            fn update(
+                &mut self,
+                _: Option<InputEdit>,
+                _: &Rope,
+                _: bool,
+                _: &mut Window,
+                _: &mut Context<EditorState>,
+            ) {
+            }
+
+            fn styles(
+                &self,
+                range: &Range<usize>,
+                _: &dyn HighlightStyleResolver,
+            ) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+                vec![(range.clone(), gpui::HighlightStyle::default())]
+            }
+
+            fn fold_ranges(&self, _: &Rope) -> Vec<crate::input::FoldRange> {
+                Vec::new()
+            }
+
+            fn syntax_contexts(
+                &self,
+                range: &Range<usize>,
+            ) -> Option<Vec<(Range<usize>, SyntaxContext)>> {
+                let contexts = self.0.borrow();
+                Some(
+                    contexts
+                        .iter()
+                        .filter_map(|(r, ctx)| {
+                            let clipped = r.start.max(range.start)..r.end.min(range.end);
+                            (!clipped.is_empty()).then_some((clipped, *ctx))
+                        })
+                        .collect(),
+                )
+            }
+        }
+
+        let view = InputView::<EditorMode>::new(cx);
+        let input = &view.input;
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let tree: Rc<RefCell<Vec<(Range<usize>, SyntaxContext)>>> = Rc::new(RefCell::new(vec![]));
+        let tree_for_factory = tree.clone();
+
+        // Multi-chunk document (> 8 KiB) matching tree-sitter-rust on an unclosed `/*`.
+        let header = "fn main() {\n    /*\n    call(123);\n";
+        let comment_start = header.find("/*").unwrap();
+        let call_open = header.find("(123)").unwrap();
+        let call_close = call_open + 4;
+        let body = "    let x = 1;\n".repeat(550);
+        let doc = format!("{header}{body}");
+
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_match_brackets(false, window, cx);
+            state.set_bracket_pair_colors(true, window, cx);
+            state.set_highlighter_factory(
+                Rc::new(move |_| Some(Box::new(DynamicTree(tree_for_factory.clone())))),
+                cx,
+            );
+            state.set_highlighter("rust", cx);
+            state.set_value(doc, window, cx);
+        });
+        cx.run_until_parked();
+
+        let header_brackets = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |state, _| {
+                state
+                    .colored_brackets(0..header.len())
+                    .into_iter()
+                    .map(|b| (b.range, b.color))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // Before `*/` is typed, `/*` is unclosed so `call(123)` is in Code and colored.
+        assert!(
+            header_brackets(&mut cx)
+                .iter()
+                .any(|(r, c)| *r == (call_open..call_open + 1) && *c == BracketColor::Nested(1)),
+            "call(123) should be colored before block comment is closed"
+        );
+
+        // Append `*/\n}\n` in the last chunk. Advance UPDATE_DELAY first so the
+        // edited chunk lexes against the stale tree (clearing `dirty` while
+        // keeping `tree_stale = true`), then deliver the background parse tree.
+        let eof = input.read_with(&cx, |state, _| state.text.len());
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_selected_range(eof..eof, cx);
+            state.replace_text_in_range(None, "*/\n}\n", window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(UPDATE_DELAY);
+        cx.run_until_parked();
+
+        // Background parse finishes: `comment_start..eof + 2` is now a block comment.
+        *tree.borrow_mut() = vec![(comment_start..eof + 2, SyntaxContext::Comment)];
+        input.update_in(&mut cx, |state, _, cx| {
+            state.apply_highlighter_fold_candidates(Vec::new(), cx);
+        });
+        cx.run_until_parked();
+
+        let after_close = header_brackets(&mut cx);
+        assert!(
+            !after_close.iter().any(
+                |(r, _)| *r == (call_open..call_open + 1) || *r == (call_close..call_close + 1)
+            ),
+            "call(123) in chunk 0 must not remain colored once `*/` closes the block comment in a later chunk: {after_close:?}"
+        );
+
+        // Deleting `*/` in the last chunk (with synchronous tree update) must
+        // propagate backward and restore coloring on `call(123)` in chunk 0.
+        *tree.borrow_mut() = Vec::new();
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_selected_range(eof..eof + 2, cx);
+            state.replace_text_in_range(None, "", window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(UPDATE_DELAY);
+        cx.run_until_parked();
+
+        let after_reopen = header_brackets(&mut cx);
+        assert!(
+            after_reopen
+                .iter()
+                .any(|(r, c)| *r == (call_open..call_open + 1) && *c == BracketColor::Nested(1)),
+            "call(123) in chunk 0 must regain color once `*/` is deleted in a later chunk: {after_reopen:?}"
+        );
+
+        // Multi-line string closing delimiter across chunks behaves symmetrically.
+        let str_header = "let s = \"hello (1)\n";
+        let str_start = str_header.find('"').unwrap();
+        let str_open = str_header.find("(1)").unwrap();
+        let str_doc = format!("{str_header}{body}");
+        *tree.borrow_mut() = Vec::new();
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_value(str_doc, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            input
+                .read_with(&cx, |state, _| state.colored_brackets(0..str_header.len()))
+                .iter()
+                .any(|b| b.range == (str_open..str_open + 1)),
+            "(1) should be colored while multi-line string is unclosed"
+        );
+
+        let str_eof = input.read_with(&cx, |state, _| state.text.len());
+        *tree.borrow_mut() = vec![(str_start..str_eof + 1, SyntaxContext::String)];
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_selected_range(str_eof..str_eof, cx);
+            state.replace_text_in_range(None, "\";\n", window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(UPDATE_DELAY);
+        cx.run_until_parked();
+        assert!(
+            input
+                .read_with(&cx, |state, _| state.colored_brackets(0..str_header.len()))
+                .is_empty(),
+            "(1) in chunk 0 must clear once closing quote is typed in a later chunk"
+        );
+    }
+
+    #[gpui::test]
+    fn test_bracket_pair_colors_defers_chunk_partitioning_out_of_prepaint(cx: &mut TestAppContext) {
+        use crate::input::bracket_pair_colors::BracketColor;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let input = &view.input;
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let doc = format!("({})\n", "a".repeat(20_000));
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_match_brackets(false, window, cx);
+            state.set_bracket_pair_colors(true, window, cx);
+            state.set_value(doc.clone(), window, cx);
+        });
+
+        // Draw once without draining spawned tasks: prepaint schedules the async
+        // task instead of partitioning chunks synchronously on the layout path.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        input.read_with(&cx, |state, _| {
+            assert!(matches!(
+                &state.mode,
+                LayoutMode::CodeEditor {
+                    bracket_pair_color_state: Some(bp),
+                    ..
+                } if bp.chunks_is_empty() && bp.task.is_some()
+            ));
+        });
+
+        // Draining the async task partitions chunks and resolves colors.
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            assert!(matches!(
+                &state.mode,
+                LayoutMode::CodeEditor {
+                    bracket_pair_color_state: Some(bp),
+                    ..
+                } if !bp.chunks_is_empty()
+            ));
+            let colored: Vec<(Range<usize>, BracketColor)> = state
+                .colored_brackets(0..state.text.len())
+                .into_iter()
+                .map(|b| (b.range, b.color))
+                .collect();
+            assert_eq!(
+                colored,
+                vec![
+                    (0..1, BracketColor::Nested(0)),
+                    (doc.len() - 2..doc.len() - 1, BracketColor::Nested(0)),
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
     fn test_auto_close_before_is_language_configurable(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);

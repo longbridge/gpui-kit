@@ -1704,6 +1704,134 @@ mod rendering {
         }
     }
 
+    /// Closing or reopening a multi-chunk Rust block comment at EOF updates
+    /// bracket pair colors in earlier chunks (real `tree-sitter-rust` + WGPU).
+    #[cfg(feature = "tree-sitter-rust")]
+    fn bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof() {
+        use gpui_kit::EntityInputHandler as _;
+
+        let mut cx = context(Arc::new(Assets));
+        let depth0 = hsla(0.14, 0.95, 0.45, 1.); // gold
+        let depth1 = hsla(0.83, 0.90, 0.50, 1.); // magenta
+        let depth2 = hsla(0.56, 0.95, 0.48, 1.); // cyan-blue
+        let error = hsla(0.0, 0.95, 0.50, 1.); // red
+        cx.update(|cx| {
+            Theme::change(ThemeMode::Light, None, cx);
+            Theme::update(cx, |theme| {
+                theme.yellow = depth0;
+                theme.magenta = depth1;
+                theme.blue = depth2;
+                theme.red = error;
+                theme.danger = error;
+            });
+            Theme::sync_base(cx);
+        });
+
+        let header = "fn main() {\n    /*\n    call(123);\n";
+        let body = "    let x = 1;\n".repeat(550);
+        let sample = format!("{header}{body}");
+        let call_open = header.find("(123)").unwrap();
+        let eof = sample.len();
+
+        let editor_slot: Rc<std::cell::RefCell<Option<Entity<EditorState>>>> = Default::default();
+        let slot_for_build = editor_slot.clone();
+        let handle = open_window(&mut cx, (520., 220.), move |window, cx| {
+            let state = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("rust")
+                    .match_brackets(false)
+                    .bracket_pair_colors(true)
+                    .default_value(sample)
+            });
+            *slot_for_build.borrow_mut() = Some(state.clone());
+            BracketColorHost { state }
+        });
+        let state = editor_slot.borrow().clone().unwrap();
+
+        let settle = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+            })
+            .unwrap();
+        };
+        let has_color_in_bounds =
+            |capture: &Capture, bounds: Bounds<Pixels>, color: Rgba| -> bool {
+                let target = [color.r, color.g, color.b].map(|c| (c * 255.).round() as i32);
+                let left = capture.device(bounds.left()).saturating_sub(1);
+                let right = (capture.device(bounds.right()) + 1).min(capture.width as i32 - 1);
+                let top = capture.device(bounds.top()).saturating_sub(1);
+                let bottom = (capture.device(bounds.bottom()) + 1).min(capture.height as i32 - 1);
+                (top..=bottom)
+                    .flat_map(|y| (left..=right).map(move |x| (x, y)))
+                    .any(|(x, y)| distance(capture.get_pixel(x, y), target) < 40)
+            };
+        let bounds_of = |cx: &mut HeadlessAppContext, offset: usize| -> Bounds<Pixels> {
+            cx.update_window(handle, |_, _, cx| {
+                state
+                    .read(cx)
+                    .range_to_bounds(&(offset..offset + 1))
+                    .unwrap_or_else(|| panic!("missing bounds for offset {offset}"))
+            })
+            .unwrap()
+        };
+
+        settle(&mut cx);
+        let before_close = Capture::take(&mut cx, handle);
+        let call_bounds = bounds_of(&mut cx, call_open);
+        assert!(
+            has_color_in_bounds(&before_close, call_bounds, Rgba::from(depth1)),
+            "unclosed `/*` leaves `call(123)` in code, so `(` must paint in depth-1 magenta"
+        );
+
+        // Append `*/` in a much later chunk (> 8 KiB downstream) while keeping
+        // the viewport at the top so `call(123)` stays visible.
+        cx.update_window(handle, |_, window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_range(eof..eof, cx);
+                state.replace_text_in_range(None, "*/\n}\n", window, cx);
+                state.set_selected_range(0..0, cx);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        let after_close = Capture::take(&mut cx, handle);
+        assert!(
+            !has_color_in_bounds(
+                &after_close,
+                bounds_of(&mut cx, call_open),
+                Rgba::from(depth1)
+            ),
+            "closing `*/` at EOF must invalidate chunk 0 so `call(123)` stops painting in depth-1 magenta"
+        );
+
+        // Deleting `*/` at EOF reopens the comment and restores depth-1 magenta.
+        cx.update_window(handle, |_, window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_selected_range(eof..eof + 2, cx);
+                state.replace_text_in_range(None, "", window, cx);
+                state.set_selected_range(0..0, cx);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        let after_reopen = Capture::take(&mut cx, handle);
+        assert!(
+            has_color_in_bounds(
+                &after_reopen,
+                bounds_of(&mut cx, call_open),
+                Rgba::from(depth1)
+            ),
+            "deleting `*/` at EOF must restore depth-1 magenta on `call(123)`"
+        );
+    }
+
     pub fn run() {
         println!("running gutter_lane_contains_digits_wider_than_plus");
         gutter_lane_contains_digits_wider_than_plus();
@@ -1769,6 +1897,21 @@ mod rendering {
             bracket_pair_colors_paint_nested_and_unmatched_brackets(mode);
             println!("passed bracket_pair_colors_paint_nested_and_unmatched_brackets ({mode:?})");
         }
-        println!("rendering: 18 passed (real offscreen renderer)");
+        #[cfg(feature = "tree-sitter-rust")]
+        {
+            println!(
+                "running bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof"
+            );
+            bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof();
+            println!(
+                "passed bracket_pair_colors_update_earlier_chunks_when_closing_block_comment_at_eof"
+            );
+        }
+        let passed = if cfg!(feature = "tree-sitter-rust") {
+            19
+        } else {
+            18
+        };
+        println!("rendering: {passed} passed (real offscreen renderer)");
     }
 }
