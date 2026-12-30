@@ -3,7 +3,7 @@ use gpui::StatefulInteractiveElement as _;
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     KeyDownEvent, Modifiers, MouseButton, ParentElement, Render, RenderOnce, SharedString,
     StyleRefinement, Styled, Task, UniformList, UniformListScrollHandle, View, ViewElement,
@@ -22,6 +22,14 @@ use crate::{
 };
 
 const CONTEXT: &str = "Tree";
+/// Select the first or the last entry.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = tree, no_json)]
+enum SelectEdge {
+    First,
+    Last,
+}
+
 /// How long the letters typed to find an entry are kept after the last one.
 const TYPE_SELECT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -32,6 +40,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
+        KeyBinding::new("home", SelectEdge::First, Some(CONTEXT)),
+        KeyBinding::new("end", SelectEdge::Last, Some(CONTEXT)),
         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
         KeyBinding::new(
@@ -689,27 +699,14 @@ impl TreeState {
         self.select_adjacent_entry(true, cx);
     }
 
-    /// Select the first or the last enabled entry.
-    fn select_edge(&mut self, last: bool, cx: &mut Context<Self>) {
+    fn on_action_select_edge(&mut self, edge: &SelectEdge, _: &mut Window, cx: &mut Context<Self>) {
         let mut entries = self.entries.iter();
-        let ix = if last {
-            entries.rposition(|entry| !entry.is_disabled())
-        } else {
-            entries.position(|entry| !entry.is_disabled())
+        let ix = match edge {
+            SelectEdge::First => entries.position(|entry| !entry.is_disabled()),
+            SelectEdge::Last => entries.rposition(|entry| !entry.is_disabled()),
         };
         if let Some(ix) = ix {
-            self.select_entry(ix, last, cx);
-        }
-    }
-
-    /// Home and End select the first and the last entry, letters find an entry.
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "home" | "end" if !event.keystroke.modifiers.modified() => {
-                self.select_edge(event.keystroke.key == "end", cx);
-                cx.stop_propagation();
-            }
-            _ => self.select_by_typing(event, window, cx),
+            self.select_entry(ix, *edge == SelectEdge::Last, cx);
         }
     }
 
@@ -764,8 +761,10 @@ impl TreeState {
         let start = selected.map_or(0, |ix| ix + usize::from(after_selected));
         let found = (start..len).chain(0..start).find(|&ix| {
             let entry = &self.entries[ix];
-            let label = entry.item.label.trim_start().to_lowercase();
-            !entry.is_disabled() && label.starts_with(&prefix)
+            // Compared by character, because a tree can have many entries.
+            let label = entry.item.label.trim_start().chars();
+            let mut label = label.flat_map(char::to_lowercase);
+            !entry.is_disabled() && prefix.chars().all(|c| label.next() == Some(c))
         });
 
         if let Some(ix) = found {
@@ -1069,17 +1068,18 @@ fn listener<A: 'static>(
 }
 
 impl RenderOnce for Tree {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let render_item = self
             .render_item
             .unwrap_or_else(|| Rc::new(|_, _, _, _, _| div().into_any_element()));
-        let (root, right_clicked, multiple, empty) = self.state.update(cx, |state, _| {
+        let (root, right_clicked, multiple, typing) = self.state.update(cx, |state, _| {
             state.list_style = self.list_style;
             (
                 div().track_focus(&state.focus_handle),
                 state.right_clicked_ix.is_some(),
                 state.is_multiple(),
-                state.entries.is_empty(),
+                // Letters are for the tree itself, and moving the focus redraws it.
+                state.focus_handle.is_focused(window) && !state.entries.is_empty(),
             )
         });
         let state = Rc::new(self.state.downgrade());
@@ -1097,14 +1097,15 @@ impl RenderOnce for Tree {
             .test_support()
             .role(gpui::Role::Tree)
             .key_context(CONTEXT)
-            .when(!empty, |this| {
-                this.on_key_down(listener(&state, TreeState::on_key_down))
+            .when(typing, |this| {
+                this.on_key_down(listener(&state, TreeState::select_by_typing))
             })
             .on_action(listener(&state, TreeState::on_action_confirm))
             .on_action(listener(&state, TreeState::on_action_left))
             .on_action(listener(&state, TreeState::on_action_right))
             .on_action(listener(&state, TreeState::on_action_up))
             .on_action(listener(&state, TreeState::on_action_down))
+            .on_action(listener(&state, TreeState::on_action_select_edge))
             .when(multiple, |this| {
                 this.on_action(listener(&state, TreeState::on_action_extend_up))
                     .on_action(listener(&state, TreeState::on_action_extend_down))
@@ -2106,6 +2107,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Home and End stay key bindings of the tree: they win over those of the
+    /// page around it, and an app can turn them off.
+    #[gpui::test]
+    fn home_and_end_can_be_rebound(cx: &mut TestAppContext) {
+        gpui::actions!(tree_test, [PageEdge]);
+
+        struct PageHarness {
+            state: Entity<TreeState>,
+            actions: Rc<RefCell<usize>>,
+            keys: Rc<RefCell<usize>>,
+        }
+
+        impl Render for PageHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (actions, keys) = (self.actions.clone(), self.keys.clone());
+                div()
+                    .key_context("Page")
+                    .size_full()
+                    .on_action(move |_: &PageEdge, _, _| *actions.borrow_mut() += 1)
+                    .on_key_down(move |_, _, _| *keys.borrow_mut() += 1)
+                    .child(Tree::new(&self.state).size_full())
+            }
+        }
+
+        cx.update(|cx| {
+            init(cx);
+            cx.bind_keys(["home", "end"].map(|key| KeyBinding::new(key, PageEdge, Some("Page"))));
+        });
+        let state = cx.new(|cx| TreeState::new(cx).items(leaves(3)));
+        let (actions, keys) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(0)));
+        let (_, cx) = cx.add_window_view({
+            let (state, actions, keys) = (state.clone(), actions.clone(), keys.clone());
+            move |_, _| PageHarness {
+                state,
+                actions,
+                keys,
+            }
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        for (key, ix) in [("end", 2), ("home", 0)] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(
+                state.read_with(cx, |state, _| state.selected_index()),
+                Some(ix),
+                "{key}"
+            );
+        }
+        assert_eq!(*actions.borrow(), 0, "the bindings of the tree win");
+        assert_eq!(*keys.borrow(), 0, "the tree took the keys");
+
+        cx.update(|_, cx| {
+            cx.bind_keys(
+                ["home", "end"].map(|key| KeyBinding::new(key, gpui::NoAction, Some(CONTEXT))),
+            );
+        });
+        state.update(cx, |state, cx| state.set_selected_index(Some(1), cx));
+        cx.simulate_keystrokes("home end");
+        assert_eq!(
+            state.read_with(cx, |state, _| state.selected_index()),
+            Some(1),
+            "turned off in the tree"
+        );
+        assert_eq!(*keys.borrow(), 2, "the keys go on to the page");
     }
 
     #[gpui::test]
