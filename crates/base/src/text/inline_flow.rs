@@ -621,15 +621,9 @@ impl Element for InlineFlow {
                 .text_view_state()
                 .is_some_and(|view| view.read(cx).can_skip_offscreen_text(bounds, cx));
         if skip {
-            (
-                self.prepaint_fragments::<true>(bounds, request_layout, window, cx),
-                true,
-            )
+            self.prepaint_fragments::<true>(bounds, request_layout, window, cx)
         } else {
-            (
-                self.prepaint_fragments::<false>(bounds, request_layout, window, cx),
-                false,
-            )
+            self.prepaint_fragments::<false>(bounds, request_layout, window, cx)
         }
     }
 
@@ -708,16 +702,17 @@ impl Element for InlineFlow {
 }
 
 impl InlineFlow {
+    /// Prepaints the fragments, and says whether any text was skipped.
     fn prepaint_fragments<const OFFSCREEN: bool>(
         &mut self,
         bounds: Bounds<Pixels>,
         request_layout: &InlineFlowLayoutState,
         window: &mut Window,
         cx: &mut App,
-    ) -> Vec<FlowPaintItem> {
+    ) -> (Vec<FlowPaintItem>, bool) {
         let frame_state = &request_layout.frame_state;
         let Some(current) = request_layout.current.borrow().clone() else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let typography = &request_layout.typography;
         let text_style = &typography.text_style;
@@ -725,6 +720,7 @@ impl InlineFlow {
             frame_state
                 .borrow()
                 .layout_for_bounds(current, bounds.size, text_style.white_space);
+        let mut skipped = false;
         let mut elements = if OFFSCREEN {
             Vec::new()
         } else {
@@ -926,6 +922,7 @@ impl InlineFlow {
                     let index = text_fragment_count;
                     text_fragment_count += 1;
                     if OFFSCREEN && links.is_empty() && reveal.is_none() {
+                        skipped = true;
                         continue;
                     }
                     let state = frame_state.borrow_mut().fragment_state(index);
@@ -1065,7 +1062,7 @@ impl InlineFlow {
             .fragment_states
             .truncate(text_fragment_count);
 
-        elements
+        (elements, skipped)
     }
 }
 
