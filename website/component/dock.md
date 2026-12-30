@@ -107,7 +107,7 @@ Use `h_split()` and `v_split()` for rows and columns and `tabs()` for a tab grou
 
 The Dock area also supports left, right, and bottom regions through `DockPlacement`. Panels can be added, removed, activated, zoomed, and moved at runtime; user operations emit `DockEvent`, including `LayoutChanged` for persistence.
 
-To place the bottom dock beneath the side docks across the full area, call `area.set_bottom_dock_spans_sides(true, cx)` on the `DockArea`. It defaults to off and is runtime-only.
+To place the bottom dock beneath one or both side docks, call `area.set_bottom_dock_span(BottomDockSpan::LeftAndCenter, cx)` on the `DockArea`, or pass `CenterAndRight` or `Full`. It defaults to `Center` and is runtime-only.
 
 ## Restore and persist layouts
 

@@ -107,7 +107,7 @@ self.dock_area.update(cx, |area, cx| {
 
 DockArea 还通过 `DockPlacement` 支持左、右和底部区域。运行时可以添加、移除、激活、最大化或移动 Panel；用户操作会触发 `DockEvent`，其中 `LayoutChanged` 可用于持久化。
 
-如需让底部 Dock 横跨左右侧 Dock 下方，可在 `DockArea` 上调用 `area.set_bottom_dock_spans_sides(true, cx)`。该设置默认关闭，且只在运行时生效。
+如需让底部 Dock 位于一侧或两侧 Dock 下方，可在 `DockArea` 上调用 `area.set_bottom_dock_span(BottomDockSpan::LeftAndCenter, cx)`，也可以传入 `CenterAndRight` 或 `Full`。默认为 `Center`，且只在运行时生效。
 
 ## 恢复与持久化
 

@@ -22,7 +22,16 @@ Dock 是 `gpui-base` 的无样式停靠布局基础。它把可持久化布局�
 
 ### 底部 Dock 排列
 
-默认情况下，左、中、右三个区域并排，底部 Dock 只位于中间列下方。如果应用希望底部工具窗口横跨整个工作区，可以调用 `DockArea::set_bottom_dock_spans_sides(true, cx)`；此时左、中、右先排成一行，底部 Dock 位于其下方并横跨整个宽度，包括左右侧 Dock 下方。该设置只在运行时生效，默认为 `false`，不会改变布局树、持久化、缩放与 Dock 行为。
+默认情况下，左、中、右三个区域并排，底部 Dock 只位于中间列下方。可以调用 `DockArea::set_bottom_dock_span` 选择其他排列：
+
+| `BottomDockSpan` | 底部 Dock 位于其下方 | 保持完整高度 |
+| --- | --- | --- |
+| `Center`（默认） | 中间列 | 左右两侧 Dock |
+| `LeftAndCenter` | 左侧 Dock 与中间列 | 右侧 Dock |
+| `CenterAndRight` | 中间列与右侧 Dock | 左侧 Dock |
+| `Full` | 整个区域 | 无 |
+
+在从右到左的布局中，排列会随左右侧 Dock 一起镜像。该设置只在运行时生效，不会改变布局树、持久化、缩放与 Dock 行为。
 
 ## 描述布局
 

@@ -81,7 +81,16 @@ area.update(cx, |area, cx| {
 
 ### Bottom dock arrangement
 
-By default the left, center, and right regions share a row and the bottom dock sits beneath the center alone. For applications that put bottom tool windows across the whole workspace, call `DockArea::set_bottom_dock_spans_sides(true, cx)`; the area then lays out left, center, and right in a row above a bottom dock that spans the full width, including beneath the side docks. The setting is runtime-only, defaults to `false`, and leaves layout trees, persistence, resizing, and dock behavior unchanged.
+By default the left, center, and right regions share a row and the bottom dock sits beneath the center alone. Call `DockArea::set_bottom_dock_span` to choose another arrangement:
+
+| `BottomDockSpan` | The bottom dock sits beneath | Full height |
+| --- | --- | --- |
+| `Center` (default) | the center | both side docks |
+| `LeftAndCenter` | the left dock and the center | the right dock |
+| `CenterAndRight` | the center and the right dock | the left dock |
+| `Full` | the whole area | neither side dock |
+
+In a right-to-left layout the arrangement mirrors with the side docks. The setting is runtime-only and leaves layout trees, persistence, resizing, and dock behavior unchanged.
 
 ## Describing a layout
 
