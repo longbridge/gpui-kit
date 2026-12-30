@@ -89,12 +89,6 @@ struct HostPointers {
     app: *mut App,
 }
 
-/// Who a piece of retained state was created for.
-pub(crate) struct Authority {
-    application: Option<Rc<ApplicationGeneration>>,
-    policy: Rc<Policy>,
-}
-
 thread_local! {
     static STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static NEXT_GENERATION: Cell<u64> = const { Cell::new(1) };
@@ -460,34 +454,35 @@ pub(crate) fn current_application_generation() -> Option<Rc<ApplicationGeneratio
     })
 }
 
-/// The authority the innermost call runs under, if there is a call.
-pub(crate) fn current_authority() -> Option<Authority> {
+/// Has `application` remember the policy of the innermost call, when that call
+/// is its own. See [`may_use`].
+pub(crate) fn remember_policy(application: &Rc<ApplicationGeneration>) {
     STACK.with(|stack| {
-        stack.borrow().last().map(|frame| Authority {
-            application: frame.application.clone(),
-            policy: frame.policy.clone(),
-        })
-    })
+        if let Some(frame) = stack.borrow().last()
+            && let Some(running) = &frame.application
+            && Rc::ptr_eq(running, application)
+        {
+            application.remember_policy(&frame.policy);
+        }
+    });
 }
 
-/// Whether the innermost call may use state created under `authority`.
+/// Whether the innermost call may use state created for `owner`.
 ///
 /// The same application may, whichever of its views is running, and so may one
 /// loaded under the same policy. Anything the host does on its own may too:
 /// drawing and event routing run outside a call, or in one that belongs to no
 /// application.
-pub(crate) fn may_use(authority: &Authority) -> bool {
+pub(crate) fn may_use(owner: &Rc<ApplicationGeneration>) -> bool {
     STACK.with(|stack| {
         let stack = stack.borrow();
         let Some(frame) = stack.last() else {
             return true;
         };
-        match (&frame.application, &authority.application) {
-            (Some(running), Some(owner)) => {
-                Rc::ptr_eq(running, owner) || Rc::ptr_eq(&frame.policy, &authority.policy)
-            }
-            _ => true,
-        }
+        frame
+            .application
+            .as_ref()
+            .is_none_or(|running| Rc::ptr_eq(running, owner) || owner.runs_under(&frame.policy))
     })
 }
 

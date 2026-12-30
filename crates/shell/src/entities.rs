@@ -38,7 +38,7 @@ use crate::{
     dock::{DockChromeSlots, DockContexts, ScriptDockSkin},
     engine::ShellRuntime,
     runtime::ApplicationGeneration,
-    scope::{self, Authority},
+    scope,
     view::ScriptView,
 };
 
@@ -163,6 +163,23 @@ enum Record {
     },
 }
 
+impl Record {
+    /// The application it was created for.
+    fn application(&self) -> Option<&Rc<ApplicationGeneration>> {
+        match self {
+            Self::View { application, .. }
+            | Self::Input { application, .. }
+            | Self::Textarea { application, .. }
+            | Self::Calendar { application, .. }
+            | Self::Slider { application, .. }
+            | Self::Otp { application, .. }
+            | Self::Focus { application, .. }
+            | Self::Dock { application, .. }
+            | Self::VirtualScroll { application, .. } => application.as_ref(),
+        }
+    }
+}
+
 type OtpHandler = dyn Fn(&OtpEvent, &mut Window, &mut App);
 
 /// One native subscription per event name. Re-registering replaces only the
@@ -181,14 +198,13 @@ struct OtpSubscription {
 struct StoredRecord {
     record: Record,
     owner: Option<EntityId>,
-    /// The application and policy it was created under, or `None` for a record
-    /// the host made outside any script call. See [`scope::may_use`].
-    authority: Option<Authority>,
 }
 
 impl StoredRecord {
+    /// See [`scope::may_use`]. A record the host made for no application is
+    /// anyone's.
     fn is_usable(&self) -> bool {
-        self.authority.as_ref().is_none_or(scope::may_use)
+        self.record.application().is_none_or(scope::may_use)
     }
 }
 
@@ -902,37 +918,9 @@ impl EntityStore {
         application: &Rc<ApplicationGeneration>,
     ) -> EntityRelease {
         let removed = self.records.iter().filter_map(|(id, stored)| {
-            let owner = match &stored.record {
-                Record::View {
-                    application: owner, ..
-                }
-                | Record::Input {
-                    application: owner, ..
-                }
-                | Record::Otp {
-                    application: owner, ..
-                }
-                | Record::Calendar {
-                    application: owner, ..
-                }
-                | Record::Textarea {
-                    application: owner, ..
-                }
-                | Record::Slider {
-                    application: owner, ..
-                }
-                | Record::Focus {
-                    application: owner, ..
-                }
-                | Record::VirtualScroll {
-                    application: owner, ..
-                }
-                | Record::Dock {
-                    application: owner, ..
-                } => owner,
-            };
-            owner
-                .as_ref()
+            stored
+                .record
+                .application()
                 .is_some_and(|owner| Rc::ptr_eq(owner, application))
                 .then_some(*id)
         });
@@ -1141,12 +1129,14 @@ impl EntityStore {
             .next_id
             .checked_add(1)
             .expect("a shell runtime cannot create more than 2^32 retained entities");
+        if let Some(application) = record.application() {
+            scope::remember_policy(application);
+        }
         self.records.insert(
             id,
             StoredRecord {
                 record,
                 owner: scope::current_view().map(|view| view.entity_id()),
-                authority: scope::current_authority(),
             },
         );
         Ok((u64::from(self.id) << STORE_SHIFT) | u64::from(id))
