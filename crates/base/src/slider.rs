@@ -175,6 +175,8 @@ pub struct SliderState {
     dragging: bool,
     /// The touch drag this slider claimed, while one is live.
     touch_drag: Option<TouchDrag>,
+    /// The value a drag began at, while it moves a range whose thumbs stood at
+    /// one place.
     stacked_value: Option<SliderValue>,
 }
 
@@ -459,11 +461,6 @@ impl SliderState {
         }
     }
 
-    fn start_thumb_drag(&mut self) {
-        let stacked = self.value.is_range() && self.percentage.start == self.percentage.end;
-        self.stacked_value = stacked.then_some(self.value);
-    }
-
     fn drag_thumb(
         &mut self,
         axis: Axis,
@@ -472,6 +469,11 @@ impl SliderState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The first move of a drag.
+        if !self.dragging {
+            let stacked = self.value.is_range() && self.percentage.start == self.percentage.end;
+            self.stacked_value = stacked.then_some(self.value);
+        }
         if let Some(value) = self.stacked_value {
             self.value = value;
             self.update_thumb_pos();
@@ -972,7 +974,6 @@ impl RenderOnce for SliderTrack {
                                 window.prevent_default();
                                 let is_start = is_range
                                     && state.is_nearer_start(axis, event.start_position, cx);
-                                state.start_thumb_drag();
                                 state.touch_drag = Some(TouchDrag {
                                     start_position: event.start_position,
                                     is_start,
@@ -1179,26 +1180,20 @@ impl RenderOnce for SliderThumb {
             .test_support()
             .children(self.children)
             .when(!self.disabled, |this| {
-                this.on_mouse_down(
-                    MouseButton::Left,
-                    window.listener_for(&self.state, |state, _, _, cx| {
-                        state.start_thumb_drag();
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(DragThumb((entity_id, start)), |drag, _, _, cx| {
                         cx.stop_propagation();
-                    }),
-                )
-                .on_drag(DragThumb((entity_id, start)), |drag, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.new(|_| drag.clone())
-                })
-                .on_drag_move(window.listener_for(
-                    &self.state,
-                    move |state, event: &DragMoveEvent<DragThumb>, window, cx| {
-                        let DragThumb((id, start)) = event.drag(cx);
-                        if *id == entity_id {
-                            state.drag_thumb(axis, event.event.position, *start, window, cx);
-                        }
-                    },
-                ))
+                        cx.new(|_| drag.clone())
+                    })
+                    .on_drag_move(window.listener_for(
+                        &self.state,
+                        move |state, event: &DragMoveEvent<DragThumb>, window, cx| {
+                            let DragThumb((id, start)) = event.drag(cx);
+                            if *id == entity_id {
+                                state.drag_thumb(axis, event.event.position, *start, window, cx);
+                            }
+                        },
+                    ))
             })
             // A caller can give a thumb a role of its own, as for a range's thumbs.
             .a11y_disabled(self.disabled)
