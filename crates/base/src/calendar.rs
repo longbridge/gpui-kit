@@ -259,19 +259,21 @@ impl CalendarState {
         }
     }
     pub fn apply_date(&mut self, date: Date) -> bool {
-        if self
-            .disabled_matcher
-            .as_ref()
-            .is_some_and(|m| m.is_match(&date))
-        {
+        if !self.accepts(&date) {
             return false;
         }
         self.date = date;
+        self.focused_day = None;
         if let Some(v) = date.start() {
             self.current_month = v.month() as u8;
             self.current_year = v.year().into();
         }
         true
+    }
+    fn accepts(&self, date: &Date) -> bool {
+        self.disabled_matcher
+            .as_ref()
+            .is_none_or(|m| !m.is_match(date))
     }
     pub fn select_date(&mut self, value: civil::Date) -> bool {
         if self
@@ -291,7 +293,10 @@ impl CalendarState {
                 Date::Range(Some(value), None)
             }
         };
-        self.apply_date(next);
+        if self.accepts(&next) {
+            self.date = next;
+            self.focus_day(value);
+        }
         self.date.is_complete()
     }
     /// Activates a day item and emits [`CalendarEvent::Selected`] once the
@@ -514,7 +519,6 @@ impl CalendarState {
                 .checked_add(if shift { months(12) } else { months(1) })
                 .ok(),
             "enter" | "space" => {
-                self.focused_day = Some(day);
                 self.activate_date(day, cx);
                 return true;
             }
@@ -1102,6 +1106,44 @@ mod tests {
                 assert!(s.handle_key("right", false, first, cx));
                 assert_eq!(s.keyboard_day(), civil::date(2026, 3, 11));
             })
+        });
+    }
+
+    #[gpui::test]
+    fn calendar_keyboard_starts_from_a_newly_selected_day(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        cx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                let first = Weekday::Sunday;
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 15))));
+                assert!(s.handle_key("right", false, first, cx));
+                s.activate_date(civil::date(2026, 1, 20), cx);
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 20));
+
+                assert!(s.handle_key("right", false, first, cx));
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 5))));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 5));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn selecting_a_visible_day_keeps_the_page(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Range(None, None));
+        s.update(cx, |s, _| {
+            s.number_of_months = 2;
+            (s.current_year, s.current_month) = (2026, 1);
+
+            s.select_date(civil::date(2026, 2, 10));
+            assert_eq!((s.current_year(), s.current_month()), (2026, 1));
+
+            s.next_month();
+            s.next_month();
+            assert!(s.select_date(civil::date(2026, 4, 5)));
+            assert_eq!((s.current_year(), s.current_month()), (2026, 3));
+
+            s.select_date(civil::date(2026, 5, 1));
+            assert_eq!((s.current_year(), s.current_month()), (2026, 5));
         });
     }
 
