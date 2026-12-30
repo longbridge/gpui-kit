@@ -689,6 +689,24 @@ where
         .collect()
 }
 
+/// The first datum in the hovered band and the band's center. Repeated
+/// categories share a slot, so slot n first occurs at row n or later.
+/// For distinct categories the first lookup succeeds. Reserved slots
+/// past the last category have no datum.
+fn hovered_band<T, X: Eq + Hash>(
+    data: &[T],
+    category: &dyn Fn(&T) -> X,
+    scale: &ScaleBand<X>,
+    position: f32,
+) -> Option<(usize, f32)> {
+    let band = scale.nearest_index(position);
+    let half = scale.band_width() / 2.;
+    data.iter().enumerate().skip(band).find_map(|(row, datum)| {
+        let center = scale.tick(&category(datum))? + half;
+        (scale.nearest_index(center) == band).then_some((row, center))
+    })
+}
+
 /// Build axis labels for band-based scales (`BarChart`, `CandlestickChart`).
 ///
 /// Band scales place items in evenly sized bands. The returned `tick`

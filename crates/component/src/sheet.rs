@@ -3,9 +3,9 @@ use std::{rc::Rc, time::Duration};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, DefiniteLength, DismissEvent, Edges,
-    EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rems,
+    ElementId, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     ElementExt as _, LayoutDirection, LogicalStyledExt as _, Sheet as BaseSheet,
@@ -52,6 +52,19 @@ impl Default for SheetSettings {
             margin_top: TITLE_BAR_HEIGHT,
         }
     }
+}
+
+/// The id of the scroll area that holds the content of a [`Sheet`].
+const SHEET_BODY_ID: &str = "gpui_component::sheet::Sheet";
+
+/// Whether the view rendering right now is in the body of a [`Sheet`], which is
+/// as tall as the window leaves it whatever it holds.
+///
+/// Read from the element's path, which a view keeps when it is drawn again
+/// without what is around it.
+pub(crate) fn in_sheet(window: &mut Window) -> bool {
+    let body = ElementId::from(SHEET_BODY_ID);
+    window.with_global_id("in-sheet".into(), |path, _| path.contains(&body))
 }
 
 /// Sheet component that slides in from the side of the window.
@@ -269,6 +282,7 @@ impl RenderOnce for Sheet {
                     v_flex()
                         .size_full()
                         .overflow_y_scrollbar()
+                        .id(SHEET_BODY_ID)
                         .ps(paddings.left, cx)
                         .pe(paddings.right, cx)
                         .children(self.children),

@@ -5,9 +5,9 @@
 //! tooltips, and menus.
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, GlobalElementId,
-    Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement, Pixels, Point,
-    Position, Size, Style, Window, point, px,
+    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, ElementId,
+    GlobalElementId, Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement,
+    Pixels, Point, Position, Size, Style, Window, point, px,
 };
 
 use crate::{LayoutDirection, Placement, beyond_window::beyond_window_area};
@@ -415,6 +415,31 @@ fn clamp(
     bounds
 }
 
+thread_local! {
+    /// Whether a [`Positioner`] lays out or prepaints its children right now.
+    static PLACING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lays out or prepaints the children of a [`Positioner`].
+fn placing<R>(f: impl FnOnce() -> R) -> R {
+    let outer = PLACING.replace(true);
+    let result = f();
+    PLACING.set(outer);
+    result
+}
+
+/// Whether the view rendering right now is placed by a [`Positioner`], which
+/// keeps it off the window's edges, rather than being part of the page.
+///
+/// True at any depth: a whole page shown inside a popup is in it too.
+///
+/// GPUI Fast can draw a view again without what is around it, unless a
+/// `deferred` is. This is then false in a popup too.
+#[doc(hidden)]
+pub fn in_popup() -> bool {
+    PLACING.get()
+}
+
 impl ParentElement for Positioner {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -425,7 +450,7 @@ impl Element for Positioner {
     type RequestLayoutState = PositionerState;
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> {
+    fn id(&self) -> Option<ElementId> {
         None
     }
 
@@ -443,10 +468,12 @@ impl Element for Positioner {
         // A popup is never its select root's trigger, even though `deferred`
         // lays it out inside the root.
         let child_layout_ids = crate::select::outside_triggers(|| {
-            self.children
-                .iter_mut()
-                .map(|child| child.request_layout(window, cx))
-                .collect::<Vec<_>>()
+            placing(|| {
+                self.children
+                    .iter_mut()
+                    .map(|child| child.request_layout(window, cx))
+                    .collect::<Vec<_>>()
+            })
         });
         let layout_id = window.request_layout(
             Style {
@@ -524,10 +551,13 @@ impl Element for Positioner {
         let offset = position.bounds.origin - bounds.origin;
         let offset = point(offset.x.round(), offset.y.round());
 
-        window.with_element_offset(offset, |window| {
-            for child in &mut self.children {
-                child.prepaint(window, cx);
-            }
+        // A cached view and the rows of a list render as they are prepainted.
+        placing(|| {
+            window.with_element_offset(offset, |window| {
+                for child in &mut self.children {
+                    child.prepaint(window, cx);
+                }
+            })
         });
     }
 
@@ -579,6 +609,89 @@ mod tests {
             viewport(),
             Edges::all(MARGIN),
         )
+    }
+
+    /// What is around a popup is not in it: beside one popup in another, after
+    /// a popup with nothing in it, whose prepaint returns early, and after both.
+    /// Each popup is in a `deferred`, or none is.
+    #[gpui::test]
+    fn only_what_a_positioner_places_is_in_a_popup(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            AnyView, AppContext as _, Context, Entity, IntoElement, Render, StyleRefinement,
+            Styled as _, div,
+        };
+
+        struct Probe {
+            in_popup: Rc<Cell<Option<bool>>>,
+        }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.in_popup.set(Some(in_popup()));
+                div().size(px(10.))
+            }
+        }
+
+        /// Six probes, drawn as cached views, which render in prepaint, or not.
+        struct Host {
+            probes: Vec<Entity<Probe>>,
+            cached: bool,
+            in_deferred: bool,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let probe = |ix: usize| {
+                    let probe = self.probes[ix].clone();
+                    if self.cached {
+                        AnyView::from(probe)
+                            .cached(StyleRefinement::default().size(px(10.)))
+                            .into_any_element()
+                    } else {
+                        probe.into_any_element()
+                    }
+                };
+                let popup = |children: Vec<AnyElement>| {
+                    let popup =
+                        Positioner::corner(Anchor::TopLeft, Point::default()).children(children);
+                    if self.in_deferred {
+                        gpui::deferred(popup).into_any_element()
+                    } else {
+                        popup.into_any_element()
+                    }
+                };
+                div()
+                    .child(probe(0))
+                    .child(popup(vec![
+                        probe(1),
+                        popup(vec![probe(2)]),
+                        popup(Vec::new()),
+                        probe(3),
+                    ]))
+                    .child(probe(4))
+                    .child(popup(Vec::new()))
+                    .child(probe(5))
+            }
+        }
+
+        for (cached, in_deferred) in [(false, false), (false, true), (true, false), (true, true)] {
+            let seen: Vec<_> = (0..6).map(|_| Rc::new(Cell::new(None))).collect();
+            let (_, cx) = cx.add_window_view(|_, cx| Host {
+                probes: seen
+                    .iter()
+                    .map(|in_popup| {
+                        let in_popup = in_popup.clone();
+                        cx.new(|_| Probe { in_popup })
+                    })
+                    .collect(),
+                cached,
+                in_deferred,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                seen.iter().map(|seen| seen.get()).collect::<Vec<_>>(),
+                [false, true, true, true, false, false].map(Some),
+                "cached: {cached}, in_deferred: {in_deferred}"
+            );
+        }
     }
 
     #[test]

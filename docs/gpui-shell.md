@@ -76,7 +76,7 @@ let runtime = gpui_shell::ShellRuntime::new(cx)?;
 ```
 
 The shell uses the matching crates.io releases of `quickjs-jit`,
-`quickjs-jit-runtime` and `quickjs-jit-stdlib` (0.15.4). The standard modules
+`quickjs-jit-runtime` and `quickjs-jit-stdlib` (0.15.5). The standard modules
 are vendored into `quickjs-jit-stdlib` and share the same VM and binding types,
 without Git-only LLRT dependencies or a local compatibility facade. LLRT supplies
 Standard Runtime implementations and data types;
@@ -2375,6 +2375,19 @@ than handed to the system browser, because a page can navigate without a
 gesture. On macOS the handler also sees frame navigations, so an iframe from an
 ungranted host does not load either.
 
+**Granting a page trusts the requests it sends.** The page's own images,
+scripts, `fetch` calls and other subresources go wherever the browser lets them,
+because wry offers no hook to refuse one.
+
+**On Linux a frame's message is dropped by a mark, not by its address.** wry adds
+`window.ipc` to the main frame only, but WebKitGTK gives every frame the message
+handler behind it and reports the top document for all of them. A script that
+runs in the main frame only wraps that handler and puts a per-WebView secret in
+front of each message; once it has reported itself, a message without the secret
+is dropped. If the engine refuses the wrapping, messages are delivered as before
+and a frame's cannot be told apart. A frame of the page's own origin can reach
+the page's objects and is treated as the page.
+
 **Platform limits come from `gpui-webview`.** GPUI overlays render above the
 page only with GPUI Fast, so the feature selects GPUI Fast for the whole runtime. On Linux the page needs an X11
 window; on a Wayland window `WebViewState` throws with that reason, and the
@@ -3159,6 +3172,13 @@ credentialed request onto an unlisted path or host. An HTTP-only grant does not
 also grant TCP or WebSocket access to its host. A `WebView` page is a `GET` of
 its URL and needs the same grant (§14.8).
 
+**A host is granted by name, not by address.** The name is compared as written
+and then resolved by the system, so granting a name trusts whoever runs its DNS:
+the name may resolve to loopback or to an address on the local network, and the
+runtime connects to it. Private addresses are not refused, because a service on
+the user's own network is a legitimate thing to grant. A user approving a
+manifest should read each host as "whatever this name points to".
+
 **Capability is permission; contribution is behavior.** Commands, panels, key
 bindings, settings, and themes are registered from script, never declared a
 second time here. A permission has to be shown to a user and approved before any
@@ -3208,6 +3228,18 @@ comes from the manifest and nowhere else; the two directories it is anchored to
 come from the host and nowhere else. A relative path is anchored to the plugin
 directory; an absolute path is taken as written, and is exactly the case a host
 policy or an approval prompt exists to gate.
+
+A root that reads as inside the plugin directory (`./data`, `${pluginDir}/data`,
+`./a/../b`) must still be inside it once links are followed. The plugin's files
+come with the plugin, so `./data` may be a link to anywhere, and nothing in the
+manifest would show it. Such a root is refused at every `fs` call with an error
+naming `capabilities.fs.read` or `capabilities.fs.write`. It is checked on each
+call because a link can take the directory's place while the plugin runs. Every
+other root may be, or lead through, a link, because the manifest names the place
+itself: an absolute path, one under `${homeDir}` or `${dataDir}`, and one that
+leaves with `..` in plain sight, such as `../shared`. In that last kind `..` undoes
+the name written before it, so `./link/../../shared` opens `../shared` whatever
+`link` points at.
 
 `${homeDir}` is the user's home directory (`HOME`, or `USERPROFILE`), so an
 application that manages the user's own files — `${homeDir}/.claude/skills` —

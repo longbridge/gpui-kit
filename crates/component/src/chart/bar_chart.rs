@@ -20,7 +20,8 @@ use crate::{
 
 use super::{
     AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TickFormat, TooltipContent, VALUE_AXIS_GAP,
-    build_band_labels, caller_id, format_tick, labeled_items, series_color, value_axis_gap,
+    build_band_labels, caller_id, format_tick, hovered_band, labeled_items, series_color,
+    value_axis_gap,
 };
 
 /// How much the bars away from the hovered one fade, as a share of their opacity.
@@ -1436,17 +1437,19 @@ where
         // gaps were measured in `prepaint`, so no `window` is required here.
         let is_horizontal = self.alignment.is_horizontal();
         let band_scale = self.band_scale(bounds)?;
-        let band_width = band_scale.band_width();
-
         let band_offset = self.band_offset();
         let cursor_band = if is_horizontal {
             position.y
         } else {
             position.x
         };
-        let index = band_scale.nearest_index(cursor_band.as_f32() - band_offset);
-        let d = self.data.get(index)?;
-        let center = band_scale.tick(&band_fn(d))? + band_offset + band_width / 2.;
+        let (index, center) = hovered_band(
+            &self.data,
+            band_fn.as_ref(),
+            &band_scale,
+            cursor_band.as_f32() - band_offset,
+        )?;
+        let center = center + band_offset;
 
         // Vertical bars: vertical crosshair at the bar's x. Horizontal bars: horizontal
         // crosshair at the bar's y. The box tracks the cursor either way.
@@ -1845,6 +1848,54 @@ mod tests {
 
         // Labels spread over every band, so they stay put as the data grows.
         assert_eq!(money.band_count(12).band_slots(), 12);
+    }
+
+    #[gpui::test]
+    fn a_repeated_band_keeps_later_bars_and_empty_slots_in_place(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            let data = [("A", 1.), ("A", 3.), ("B", 9.)];
+            for alignment in [
+                BarAlignment::Bottom,
+                BarAlignment::Top,
+                BarAlignment::Left,
+                BarAlignment::Right,
+            ] {
+                for stacked in [false, true] {
+                    let chart = BarChart::new(data)
+                        .band(|d| d.0)
+                        .value(|d| d.1)
+                        .value(|d| d.1 / 2.)
+                        .stacked(stacked)
+                        .alignment(alignment)
+                        .label_axis(false)
+                        .value_axis(false)
+                        .band_count(4);
+                    let scale = chart.band_scale(bounds()).unwrap();
+                    let at = |center: f32| {
+                        let position = if alignment.is_horizontal() {
+                            point(px(50.), px(center))
+                        } else {
+                            point(px(center), px(50.))
+                        };
+                        chart.tooltip_state(position, bounds(), cx)
+                    };
+                    for (category, row) in [("A", 0), ("B", 2)] {
+                        let center = scale.tick(&category).unwrap() + scale.band_width() / 2.;
+                        let hit = at(center).unwrap();
+                        assert_eq!(hit.index, row);
+                        let cross = if alignment.is_horizontal() {
+                            hit.cross_line.y
+                        } else {
+                            hit.cross_line.x
+                        };
+                        assert_eq!(cross, px(center));
+                    }
+                    let b = scale.tick(&"B").unwrap() + scale.band_width() / 2.;
+                    assert!(at(b + scale.step()).is_none());
+                }
+            }
+        });
     }
 
     #[test]

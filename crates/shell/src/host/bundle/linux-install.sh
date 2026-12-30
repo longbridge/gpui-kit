@@ -24,11 +24,15 @@ stem=@STEM@
 # Tilde resolves the current account; no environment overrides.
 data_home=~/.local/share
 bin_dir=~/.local/bin
-install_dir="$data_home/$id"
+bundle_home="$data_home/gpui-shell/bundles"
+install_dir="$bundle_home/$id"
 bin_link="$bin_dir/$command_name"
 desktop_dir="$data_home/applications"
 desktop_file="$desktop_dir/$id.desktop"
-icon_dir="$data_home/icons/hicolor/${icon_size}x${icon_size}/apps"
+# Where installers up to gpui-shell 1.2.0 put the application. Other software
+# with the same id may keep its own files there.
+legacy_dir="$data_home/$id"
+legacy_icon="$data_home/icons/hicolor/${icon_size}x${icon_size}/apps/$id.png"
 
 runtime_notice() { echo "$1"; }
 runtime_fail() { echo "$1" >&2; exit 1; }
@@ -39,14 +43,61 @@ refresh_launcher() {
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$desktop_dir" 2>/dev/null || true
   fi
-  if [ -n "$icon_size" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t "$data_home/icons/hicolor" 2>/dev/null || true
-  fi
 }
 
-# Only a link this script made is removed or replaced.
+# Prints the launcher an older installer left in $legacy_dir, or nothing. The
+# launcher says what wrote it; its name follows the application's, which may
+# have changed since.
+find_legacy_launcher() {
+  if [ -L "$legacy_dir" ] || [ ! -f "$legacy_dir/app/gpui-shell.json" ]; then return 0; fi
+  for file in "$legacy_dir"/*; do
+    if [ -f "$file" ] && [ ! -L "$file" ] &&
+      head -n 2 "$file" 2>/dev/null | grep -qF 'Written by `gpui-shell bundle`'; then
+      printf '%s' "$file"
+      return 0
+    fi
+  done
+}
+legacy_launcher=$(find_legacy_launcher)
+# The old launcher may be gone while the link and desktop entry that name it
+# stay. An existing file there that find_legacy_launcher does not recognize is
+# another program's.
+legacy_gone=''
+if [ ! -e "$legacy_dir/$command_name" ]; then legacy_gone="$legacy_dir/$command_name"; fi
+
+# Desktop Exec quoting has its own grammar; escape the account path literally.
+desktop_quote() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g; s/%/%%/g'
+}
+
+# Only what this application installed is removed or replaced: a link to its
+# launcher, and a desktop entry that starts it.
+points_to() {
+  [ -n "$2" ] && [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]
+}
 owns_link() {
-  [ -L "$bin_link" ] && [ "$(readlink "$bin_link")" = "$install_dir/$command_name" ]
+  points_to "$bin_link" "$install_dir/$command_name" ||
+    points_to "$bin_link" "$legacy_launcher" || points_to "$bin_link" "$legacy_gone"
+}
+desktop_starts() {
+  [ -n "$1" ] && [ -f "$desktop_file" ] &&
+    grep '^Exec=' "$desktop_file" | grep -qF "$(desktop_quote "$1")"
+}
+owns_legacy_desktop() {
+  desktop_starts "$legacy_launcher" || desktop_starts "$legacy_gone"
+}
+owns_desktop() {
+  desktop_starts "$install_dir/" || owns_legacy_desktop
+}
+
+# Removes an older installation, and leaves the files it did not write.
+remove_legacy() {
+  [ -n "$legacy_launcher" ] || return 0
+  legacy_link="$bin_dir/$(basename "$legacy_launcher")"
+  if points_to "$legacy_link" "$legacy_launcher"; then rm -f "$legacy_link"; fi
+  rm -rf "$legacy_dir/app"
+  rm -f "$legacy_launcher"
+  rmdir "$legacy_dir" 2>/dev/null || true
 }
 
 usage() {
@@ -70,9 +121,10 @@ case "${1:-}" in
       exit 1
     fi
     if owns_link; then rm -f "$bin_link"; fi
-    rm -f "$desktop_file"
-    [ -z "$icon_size" ] || rm -f "$icon_dir/$id.png"
+    if owns_legacy_desktop; then rm -f "$legacy_icon"; fi
+    if owns_desktop; then rm -f "$desktop_file"; fi
     rm -rf "$install_dir"
+    remove_legacy
     refresh_launcher
     echo "$name is uninstalled. Its saved data and gpui-shell are kept."
     exit 0 ;;
@@ -91,6 +143,10 @@ if [ -L "$install_dir" ]; then
 fi
 if { [ -e "$bin_link" ] || [ -L "$bin_link" ]; } && ! owns_link; then
   echo "Refusing to replace $bin_link, which this application did not install." >&2
+  exit 1
+fi
+if { [ -e "$desktop_file" ] || [ -L "$desktop_file" ]; } && ! owns_desktop; then
+  echo "Refusing to replace $desktop_file, which this application did not install." >&2
   exit 1
 fi
 
@@ -124,8 +180,8 @@ esac
 ensure_runtime
 echo "Using $("$runtime" --version) at $runtime"
 
-mkdir -p "$data_home" "$bin_dir" "$desktop_dir"
-stage=$(mktemp -d "$data_home/.$id.XXXXXX")
+mkdir -p "$bundle_home" "$bin_dir" "$desktop_dir"
+stage=$(mktemp -d "$bundle_home/.$id.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -163,6 +219,11 @@ fi
 mkdir "$stage/new"
 install -m 755 "$here/$command_name" "$stage/new/$command_name"
 cp -R "$here/app" "$stage/new/app"
+icon=application-x-executable
+if [ -n "$icon_size" ] && [ -f "$here/$command_name.png" ]; then
+  install -m 644 "$here/$command_name.png" "$stage/new/icon.png"
+  icon=$(printf '%s' "$install_dir/icon.png" | sed 's/\\/\\\\/g')
+fi
 if [ -e "$install_dir" ]; then mv "$install_dir" "$stage/previous"; fi
 if ! mv "$stage/new" "$install_dir"; then
   [ ! -e "$stage/previous" ] || mv "$stage/previous" "$install_dir"
@@ -170,16 +231,7 @@ if ! mv "$stage/new" "$install_dir"; then
 fi
 
 ln -sfn "$install_dir/$command_name" "$bin_link"
-
-icon=application-x-executable
-if [ -n "$icon_size" ] && [ -f "$here/$command_name.png" ]; then
-  mkdir -p "$icon_dir"
-  install -m 644 "$here/$command_name.png" "$icon_dir/$id.png"
-  icon=$id
-fi
-
-# Desktop Exec quoting has its own grammar; escape the account path literally.
-desktop_exec=$(printf '%s' "$install_dir/$command_name" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g; s/%/%%/g')
+desktop_exec=$(desktop_quote "$install_dir/$command_name")
 cat > "$stage/$id.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -191,7 +243,9 @@ Categories=Utility;
 StartupWMClass=$id
 StartupNotify=true
 DESKTOP
+if owns_legacy_desktop; then rm -f "$legacy_icon"; fi
 install -m 644 "$stage/$id.desktop" "$desktop_file"
+remove_legacy
 refresh_launcher
 
 echo "$name is installed in $install_dir."

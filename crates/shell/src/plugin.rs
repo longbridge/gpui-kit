@@ -43,7 +43,7 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::{
-    capability::{Capabilities, ExecuteGrant, HttpRequestGrant},
+    capability::{Capabilities, ExecuteGrant, HttpRequestGrant, Root},
     engine::ShellRuntime,
     host_modules::HostModule,
     policy::Policy,
@@ -444,8 +444,9 @@ impl PluginManifest {
     /// anywhere. So the *shape* of the grant comes from the manifest and
     /// nowhere else, while the two directories it is anchored to come from the
     /// host and nowhere else. A relative path is anchored to the plugin
-    /// directory; an absolute path is taken as written, and is the case a host
-    /// policy or an approval prompt (§19.2) exists to gate.
+    /// directory, and refused when a link takes it out of there unseen;
+    /// an absolute path is taken as written, and is the case a host policy or
+    /// an approval prompt (§19.2) exists to gate.
     ///
     /// `${homeDir}` is the user's home directory, read from the environment,
     /// so that a grant on the user's own files — `${homeDir}/.config/app` —
@@ -766,7 +767,8 @@ struct FsGrantFile {
     /// Directories that may be read. `${pluginDir}`, `${dataDir}` and
     /// `${homeDir}` expand to the plugin's own directory, its storage directory
     /// and the user's home directory; a relative path is anchored to the plugin
-    /// directory, and an absolute one is taken as written.
+    /// directory and may not leave it through a link, though it may say so with
+    /// `..`, and an absolute one is taken as written.
     #[serde(default)]
     read: Vec<String>,
     /// Directories that may be written, with the same placeholders as `read`.
@@ -890,8 +892,10 @@ impl CapabilitiesFile {
 
         let network = self.network.clone().unwrap_or_default();
         Capabilities::new()
-            .read_roots(expand_all(&fs.read, anchors))
-            .write_roots(expand_all(&fs.write, anchors))
+            .manifest_roots(
+                expand_all(&fs.read, anchors),
+                expand_all(&fs.write, anchors),
+            )
             .execute(execute)
             .network_hosts(network.hosts.into_iter().map(|host| host.to_lowercase()))
             .http_requests(network.http.into_iter().map(|request| {
@@ -1068,7 +1072,7 @@ fn unknown_placeholder(value: &str) -> Option<String> {
     None
 }
 
-fn expand_all(paths: &[String], anchors: &Anchors) -> Vec<PathBuf> {
+fn expand_all(paths: &[String], anchors: &Anchors) -> Vec<Root> {
     paths
         .iter()
         .filter_map(|path| expand(path, anchors))
@@ -1077,7 +1081,11 @@ fn expand_all(paths: &[String], anchors: &Anchors) -> Vec<PathBuf> {
 
 /// `None` for a path under `${homeDir}` when there is no home directory: left
 /// in, the placeholder would become a relative directory inside the plugin.
-fn expand(raw: &str, anchors: &Anchors) -> Option<PathBuf> {
+///
+/// See [`Root::anchored`] for a path in the application directory. One anchored
+/// elsewhere, or written out in full, is the directory the manifest says.
+fn expand(raw: &str, anchors: &Anchors) -> Option<Root> {
+    let in_application = raw.starts_with(PLUGIN_DIR_PLACEHOLDER);
     let mut expanded = raw
         .replace(
             PLUGIN_DIR_PLACEHOLDER,
@@ -1095,10 +1103,10 @@ fn expand(raw: &str, anchors: &Anchors) -> Option<PathBuf> {
     }
 
     let path = PathBuf::from(expanded);
-    Some(if path.is_absolute() {
-        path
+    Some(if in_application || path.is_relative() {
+        Root::anchored(&path, anchors.plugin_dir)
     } else {
-        anchors.plugin_dir.join(path)
+        path.into()
     })
 }
 
@@ -3917,6 +3925,109 @@ mod tests {
         assert!(PluginManifest::parse(&source).is_ok());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_grant_leaves_the_application_directory_only_in_plain_sight() {
+        use crate::capability::Access;
+        use std::os::unix::fs::symlink;
+
+        let tree = TempTree::new("linked-roots");
+        let plugin = tree.path().join("app");
+        let outside = tree.path().join("outside");
+        let data = tree.path().join("data");
+        let shared = tree.path().join("shared");
+        for directory in [&plugin.join("real"), &outside, &data, &shared] {
+            std::fs::create_dir_all(directory).expect("a directory");
+        }
+        std::fs::write(outside.join("secret.txt"), "secret").expect("a file");
+        std::fs::write(shared.join("shared.txt"), "shared").expect("a file");
+        std::fs::write(plugin.join("real/ours.txt"), "ours").expect("a file");
+        symlink(&outside, plugin.join("data")).expect("a link out");
+        std::fs::create_dir_all(outside.join("a/b/c")).expect("a directory");
+        symlink(outside.join("a/b/c"), plugin.join("deep-link")).expect("a deep link out");
+        symlink(plugin.join("real"), plugin.join("inner")).expect("a link inside");
+        symlink(&outside, tree.path().join("alias")).expect("a link the user made");
+        symlink(&plugin, tree.path().join("app-alias")).expect("a linked application");
+
+        let granted = |root: &Path, path: &str| {
+            let manifest = PluginManifest::parse(&format!(
+                r#"{{ "id": "com.example.a", "name": "A", "entry": "main.js",
+                     "capabilities": {{ "fs": {{ "read": [{path:?}], "write": [{path:?}] }} }} }}"#
+            ))
+            .expect("a valid manifest");
+            manifest.capabilities(root, &data)
+        };
+
+        for path in [
+            "./data",
+            "data",
+            "${pluginDir}/data",
+            "data/new",
+            // Reads as `app/shared`, and is `tree/shared` through the link.
+            "./data/../shared",
+            "${pluginDir}/data/../shared",
+            "../app/data",
+        ] {
+            let capabilities = granted(&plugin, path);
+            for (access, key) in [
+                (Access::Read, "capabilities.fs.read"),
+                (Access::Write, "capabilities.fs.write"),
+            ] {
+                for file in [Path::new("secret.txt"), &plugin.join("data/new/secret.txt")] {
+                    if path.contains("shared") && file.is_absolute() {
+                        continue;
+                    }
+                    let error = capabilities
+                        .open(file, access)
+                        .expect_err(&format!("{path} reached {}", file.display()))
+                        .to_string();
+                    assert!(error.contains(key), "{path}: {error}");
+                }
+            }
+        }
+        assert!(
+            !outside.join("new").exists(),
+            "a refused write root was created"
+        );
+
+        // A root that says it leaves, a link that stays inside, an application
+        // directory that is itself a link, and a link behind a path outside the
+        // application all keep working.
+        for (root, path, file) in [
+            (&plugin, "../shared", "shared.txt"),
+            (&plugin, "${pluginDir}/../shared", "shared.txt"),
+            (&plugin, "../alias", "secret.txt"),
+            (&plugin, "./real/../inner", "ours.txt"),
+            // Opens what it reads as, not what the link makes of it.
+            (&plugin, "./real/../../shared", "shared.txt"),
+            (&plugin, "./deep-link/../../shared", "shared.txt"),
+            (&tree.path().join("app-alias"), "../shared", "shared.txt"),
+            (&plugin, "./inner", "ours.txt"),
+            (&tree.path().join("app-alias"), "./real", "ours.txt"),
+            (
+                &tree.path().join("app-alias"),
+                "${pluginDir}",
+                "real/ours.txt",
+            ),
+            (
+                &plugin,
+                tree.path().join("alias").to_str().expect("UTF-8"),
+                "secret.txt",
+            ),
+        ] {
+            let grant = granted(root, path)
+                .open(Path::new(file), Access::Read)
+                .unwrap_or_else(|error| panic!("{path} was refused: {error}"));
+            assert!(grant.dir().read_to_string(grant.path()).is_ok(), "{path}");
+        }
+
+        // A directory that is not there yet is still made for a write grant.
+        granted(&plugin, "./cache/deep")
+            .open(Path::new("new.txt"), Access::Write)
+            .expect("a new directory inside the application");
+        assert!(plugin.join("cache/deep").is_dir());
+    }
+
     #[test]
     fn the_home_directory_placeholder_names_the_users_own_files() {
         let source = VALID.replacen(
@@ -3934,7 +4045,10 @@ mod tests {
         };
         assert_eq!(
             expand_all(&fs.read, &anchors),
-            [PathBuf::from("/plugins/a"), home.join(".claude/skills")]
+            [
+                Root::anchored(Path::new(""), Path::new("/plugins/a")),
+                home.join(".claude/skills").into()
+            ]
         );
 
         // Without a home directory the grant shrinks rather than landing in
@@ -3945,7 +4059,7 @@ mod tests {
         };
         assert_eq!(
             expand_all(&fs.read, &homeless),
-            [PathBuf::from("/plugins/a")]
+            [Root::anchored(Path::new(""), Path::new("/plugins/a"))]
         );
     }
 

@@ -425,6 +425,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                             .gap_1()
                             .child(
                                 Input::new(&self.search_input)
+                                    .aria_label(t!("Input.Search"))
                                     .focus_bordered(false)
                                     .suffix(
                                         h_flex()
@@ -546,6 +547,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                         .gap_2()
                         .child(
                             Input::new(&self.replace_input)
+                                .aria_label(t!("Input.Replace"))
                                 .focus_bordered(false)
                                 .small()
                                 .w(self.input_width)

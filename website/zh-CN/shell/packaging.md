@@ -99,12 +99,13 @@ curl -fsSL https://example.com/clock/install.sh | sh  # 打包时用了 --downlo
 
 | 路径                                                    | 内容                     |
 | ------------------------------------------------------- | ------------------------ |
-| `~/.local/share/com.example.clock/`                     | 启动脚本和 `app/`        |
+| `~/.local/share/gpui-shell/bundles/com.example.clock/`  | 启动脚本、`app/`，以及图标（使用 `--icon` 时） |
 | `~/.local/bin/clock`                                    | 指向启动脚本的链接       |
 | `~/.local/share/applications/com.example.clock.desktop` | 启动项                   |
-| `~/.local/share/icons/hicolor/<size>x<size>/apps/`      | 图标（使用 `--icon` 时） |
 
-再次运行就是更新：先完整复制出新版本，替换失败时恢复旧版本。如果安装目录是一个链接，或者 `~/.local/bin/clock` 不是它创建的，它会拒绝覆盖。`sh install.sh --uninstall` 会删除这些文件；按 `id` 保存的用户数据和共用的 `gpui-shell` 都会保留。
+再次运行就是更新：先完整复制出新版本，替换失败时恢复旧版本。如果安装目录是一个链接，或者 `~/.local/bin/clock` 或启动项不是它创建的，它会拒绝覆盖。`sh install.sh --uninstall` 会删除这些文件；按 `id` 保存的用户数据和共用的 `gpui-shell` 都会保留。
+
+用 `gpui-shell` 1.2.0 或更早版本打的包装在 `~/.local/share/com.example.clock/`。用新版 `install.sh` 更新或卸载时会删除其中的启动脚本和 `app/`，目录里的其他文件不动。旧版 `install.sh` 不认识新位置，退回旧版前请先卸载。
 
 ### Windows
 
