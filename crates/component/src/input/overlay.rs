@@ -637,6 +637,39 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn reopening_replace_keeps_the_replacement(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (probe, cx) = cx.add_window_view(|window, cx| OverlayProbe {
+            state: cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true)),
+        });
+        let state = probe.read_with(cx, |probe, _| probe.state.clone());
+        let open = |window: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| state.open_search(true, cx));
+            render_overlays(&state, window, cx);
+            replace_panel(&state, cx).unwrap()
+        };
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value("apple and apple", window, cx);
+                state.set_selected_range(0..5, cx);
+            });
+            let panel = open(window, cx);
+            let field = panel.read(cx).replace_input().clone();
+            field.update(cx, |field, cx| field.insert("pear", window, cx));
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.close_search(cx));
+            render_overlays(&state, window, cx);
+        });
+        cx.update(|window, cx| {
+            let panel = open(window, cx);
+            panel.update(cx, |panel, cx| panel.replace_all(window, cx));
+            assert_eq!(state.read(cx).value().as_ref(), "pear and pear");
+        });
+    }
+
     /// A frame that changed nothing must not rebuild the popovers.
     ///
     /// Sync runs every frame, so the change check has to be cheap and stable.

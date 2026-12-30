@@ -130,22 +130,33 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         cx: &mut App,
     ) -> Entity<Self> {
         let search_input = cx.new(|cx| InputState::new(window, cx));
-        let replace_input = cx.new(|cx| InputState::new(window, cx));
+        let replacement = editor.read(cx).search_session().replacement.clone();
+        let replace_input = cx.new(|cx| InputState::new(window, cx).default_value(replacement));
 
         cx.new(|cx| {
-            let _subscriptions =
-                vec![
-                    cx.subscribe(&search_input, |this: &mut Self, _, ev: &InputEvent, cx| {
-                        // Handle search input changes
-                        match ev {
-                            InputEvent::Change => {
-                                this.given_query = None;
-                                this.update_search_query(None, cx);
-                            }
-                            _ => {}
+            let _subscriptions = vec![
+                cx.subscribe(&search_input, |this: &mut Self, _, ev: &InputEvent, cx| {
+                    // Handle search input changes
+                    match ev {
+                        InputEvent::Change => {
+                            this.given_query = None;
+                            this.update_search_query(None, cx);
                         }
-                    }),
-                ];
+                        _ => {}
+                    }
+                }),
+                cx.subscribe(
+                    &replace_input,
+                    |this: &mut Self, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let replacement = input.read(cx).text().to_string();
+                            let _ = this.editor.update(cx, |state, cx| {
+                                state.set_search_replacement(replacement, cx);
+                            });
+                        }
+                    },
+                ),
+            ];
 
             Self {
                 editor: editor.downgrade(),
