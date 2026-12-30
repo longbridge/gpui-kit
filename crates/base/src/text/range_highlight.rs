@@ -256,6 +256,8 @@ pub(super) struct RenderedIndex {
     /// offsets of `text`, in the order of `text`. Text the parser recorded no
     /// source position for is in none.
     source_map: Vec<SourceSegment>,
+    /// Checked once per snapshot, and only if a source range is requested.
+    source_ordered: OnceLock<bool>,
     /// The text each inline state holds, which is what an `Inline` paints, in
     /// the order of `text`. Hit testing reads painted text by its state.
     runs: Vec<RunSpan>,
@@ -329,6 +331,7 @@ impl RenderedIndex {
             blocks,
             surface_customs: builder.surface_customs,
             source_map: builder.source_map,
+            source_ordered: OnceLock::new(),
             runs: builder.runs,
             atoms: builder.atoms,
         };
@@ -444,10 +447,29 @@ impl RenderedIndex {
         Some(RevealTarget::Block { ix: block_ix })
     }
 
+    /// The segments that can overlap `source`. A short map is cheaper to
+    /// scan. Footnotes can put the source ranges out of order, and the
+    /// two searches require both starts and ends to be ordered.
+    fn source_candidates(&self, source: &Range<usize>) -> &[SourceSegment] {
+        let map = &self.source_map;
+        if map.len() < 64
+            || !self.source_ordered.get_or_init(|| {
+                map.is_sorted_by(|a, b| {
+                    a.source.start <= b.source.start && a.source.end <= b.source.end
+                })
+            })
+        {
+            return map;
+        }
+        let first = map.partition_point(|s| s.source.end <= source.start);
+        let last = map.partition_point(|s| s.source.start < source.end);
+        &map[first..last]
+    }
+
     /// The smallest range of the text holding every character whose source
     /// overlaps `source`, a valid, non-empty range of the source.
     fn range_for_source(&self, source: &Range<usize>) -> Option<Range<usize>> {
-        self.source_map
+        self.source_candidates(source)
             .iter()
             .filter(|segment| {
                 segment.source.start < source.end && segment.source.end > source.start
@@ -1217,6 +1239,63 @@ mod tests {
         assert_eq!(text.range_for_source(nth(markdown, "foo", 0)), Some(0..3));
         assert_eq!(text.range_for_source(nth(markdown, "foo", 1)), Some(4..7));
         assert_eq!(text.range_for_source(nth(markdown, "foo", 2)), Some(8..11));
+    }
+
+    #[test]
+    fn source_ranges_in_a_long_document_keep_their_boundaries() {
+        let source = "a **猫** &amp; [go](https://example.org)\n\n".repeat(64);
+        let text = rendered(parse(&source));
+        let cat = nth(&source, "猫", 63);
+        let entity = nth(&source, "&amp;", 63);
+        // Ending inside the entity still includes the whole rendered '&'.
+        let range = cat.start..entity.end - 1;
+        assert_eq!(
+            text.range_for_source(range.clone()),
+            Some(nth(text.as_str(), "猫 &", 63))
+        );
+        assert_eq!(text.range_for_source(nth(&source, "example.org", 63)), None);
+        assert_eq!(
+            text.range_for_source(nth(&source, "猫", 0)),
+            Some(nth(text.as_str(), "猫", 0))
+        );
+        assert!(
+            text.index()
+                .source_candidates(&range)
+                .iter()
+                .all(|s| { s.source.start < range.end && s.source.end > range.start })
+        );
+    }
+
+    #[test]
+    fn ordered_starts_alone_cannot_rule_out_an_earlier_source() {
+        let mut index = super::RenderedIndex {
+            text: "x".repeat(128).into(),
+            source_map: (0..128)
+                .map(|i| super::SourceSegment {
+                    rendered: i..i + 1,
+                    source: i..i + 1,
+                    linear: true,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // The first character represents the whole source.
+        index.source_map[0].source = 0..128;
+        index.source_map[0].linear = false;
+        assert_eq!(index.range_for_source(&(127..128)), Some(0..128));
+    }
+
+    #[test]
+    fn footnotes_in_reference_order_still_map_to_their_definitions() {
+        let source =
+            "a **word**\n\n".repeat(64) + "See b[^b] then a[^a].\n\n[^a]: apple\n\n[^b]: berry\n";
+        let text = rendered(parse(&source));
+        for word in ["apple", "berry"] {
+            assert_eq!(
+                text.range_for_source(nth(&source, word, 0)),
+                Some(nth(text.as_str(), word, 0))
+            );
+        }
     }
 
     #[test]
