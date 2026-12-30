@@ -823,7 +823,7 @@ impl TextView {
     }
 
     /// Make the checkboxes of Markdown task list items (`- [ ]`, `- [x]`)
-    /// clickable.
+    /// clickable, and reachable with Tab to toggle with Space or Enter.
     ///
     /// The handler receives a [`TaskToggleEvent`] with the checked state the
     /// item should now have and where the item and its `[ ]` / `[x]` marker
@@ -3756,6 +3756,43 @@ mod tests {
         let open = text("Open", cx);
         cx.simulate_click(open, Modifiers::default());
         container_clicks.load(Ordering::Relaxed)
+    }
+
+    #[gpui::test]
+    fn task_checkboxes_are_tab_stops_toggled_by_space_and_enter(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let toggles = TaskToggles::default();
+        let captured = toggles.clone();
+        let (_, cx) = cx.add_window_view(move |_, cx| TaskListTestRoot {
+            text_view: cx.new(|cx| TextViewState::markdown(TASK_LIST, cx)),
+            toggles: Some(captured),
+            container_clicks: Arc::default(),
+        });
+        cx.run_until_parked();
+
+        for (key, item, checked) in [
+            ("space", "- [ ] Open", true),
+            ("enter", "- [x] Nested", false),
+            ("space", "* [X] Star", false),
+        ] {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            let toggled: Vec<_> = toggles
+                .lock()
+                .unwrap()
+                .drain(..)
+                .map(|event| (event.item_range().start, event.checked()))
+                .collect();
+            assert_eq!(toggled, [(TASK_LIST.find(item).unwrap(), checked)], "{key}");
+        }
     }
 
     #[gpui::test]

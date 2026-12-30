@@ -6,10 +6,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight,
-    GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
-    InteractiveElement as _, IntoElement, IsZero as _, LayoutId, Overflow, ParentElement, Pixels,
-    Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
+    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FocusHandle, FontStyle,
+    FontWeight, GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource,
+    InspectorElementId, InteractiveElement as _, IntoElement, IsZero as _, LayoutId, Overflow,
+    ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
     StatefulInteractiveElement, StyleRefinement, Styled, TextAlign, TextStyleRefinement,
     WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
 };
@@ -4102,19 +4102,30 @@ impl BlockNode {
     }
 }
 
+/// What makes a task item's checkbox a control: the view's handler with the
+/// event it reports, the focus that puts it in the Tab order, and its name.
+#[derive(Clone)]
+struct TaskToggle {
+    handler: Arc<TaskToggleHandlerFn>,
+    event: TaskToggleEvent,
+    focus: FocusHandle,
+    label: SharedString,
+}
+
 impl BlockNode {
-    /// `task_toggle` is the view's task toggle handler with the event a click
-    /// on the item's checkbox reports, when the checkbox should be clickable.
+    /// `task_toggle` is set when the item's checkbox should be interactive.
     #[allow(clippy::too_many_arguments)]
     fn render_list_item_row(
         content: AnyElement,
         ix: usize,
         options: NodeRenderOptions,
         checked: Option<bool>,
-        task_toggle: Option<(Arc<TaskToggleHandlerFn>, TaskToggleEvent)>,
+        task_toggle: Option<TaskToggle>,
         style: &TextViewStyle,
         line_height: Pixels,
         indent: Pixels,
+        window: &Window,
+        cx: &App,
     ) -> Div {
         h_flex()
             .w_full()
@@ -4153,6 +4164,12 @@ impl BlockNode {
                 } else {
                     CHECK_SVG_LIGHT
                 };
+                let ring = task_toggle
+                    .as_ref()
+                    .filter(|toggle| {
+                        toggle.focus.is_focused(window) && window.last_input_was_keyboard()
+                    })
+                    .map(|_| cx.theme().tokens.colors.ring);
                 this.child(
                     div()
                         .flex()
@@ -4184,11 +4201,33 @@ impl BlockNode {
                                         )))
                                         .size(rems(0.75)),
                                     )
+                                })
+                                // A checked box may be filled with the ring's
+                                // color, so the ring also goes around it.
+                                .when_some(ring, |this, ring| {
+                                    this.relative().border_color(ring).child(
+                                        div()
+                                            .absolute()
+                                            .inset(px(-4.5))
+                                            .rounded(px(7.))
+                                            .border(px(1.5))
+                                            .border_color(ring),
+                                    )
                                 }),
                         )
                         .map(|checkbox| match task_toggle {
-                            Some((handler, event)) => checkbox
+                            Some(TaskToggle {
+                                handler,
+                                event,
+                                focus,
+                                label,
+                            }) => checkbox
                                 .id(("task-toggle", event.item_range().start))
+                                .role(gpui::Role::CheckBox)
+                                .aria_toggled(checked.into())
+                                .aria_label(label)
+                                .track_focus(&focus)
+                                .on_key_down(crate::actions::claim_enter)
                                 .on_click(move |_, window, cx| {
                                     crate::TextSelection::end(window, cx);
                                     cx.stop_propagation();
@@ -4233,14 +4272,32 @@ impl BlockNode {
                 let body = body_font_size(node_cx, window);
                 let indent = body * 1.4;
                 let task_toggle = match (&node_cx.task_toggle_handler, checked, span, task_marker) {
-                    (Some(handler), Some(checked), Some(item), Some(marker)) => Some((
-                        handler.clone(),
-                        TaskToggleEvent::new(
-                            !checked,
-                            item.start..item.end,
-                            marker.start..marker.end,
-                        ),
-                    )),
+                    // A measurement is never focused or clicked.
+                    (Some(handler), Some(checked), Some(item), Some(marker))
+                        if node_cx.measure.is_none() =>
+                    {
+                        Some(TaskToggle {
+                            handler: handler.clone(),
+                            event: TaskToggleEvent::new(
+                                !checked,
+                                item.start..item.end,
+                                marker.start..marker.end,
+                            ),
+                            focus: window
+                                .use_keyed_state(("task-toggle-focus", item.start), cx, |_, cx| {
+                                    cx.focus_handle().tab_stop(true)
+                                })
+                                .read(cx)
+                                .clone(),
+                            // The item's own text, without its nested tasks.
+                            label: children
+                                .first()
+                                .filter(|child| !matches!(child, BlockNode::List { .. }))
+                                .map(|child| child.text().trim().to_string())
+                                .unwrap_or_default()
+                                .into(),
+                        })
+                    }
                     _ => None,
                 };
                 div()
@@ -4263,6 +4320,8 @@ impl BlockNode {
                                 &node_cx.render.style,
                                 window.line_height(),
                                 indent,
+                                window,
+                                cx,
                             ));
                         }
 
@@ -4330,6 +4389,8 @@ impl BlockNode {
                                         &node_cx.render.style,
                                         window.line_height(),
                                         indent,
+                                        window,
+                                        cx,
                                     ));
                                 }
                                 BlockNode::List { .. } => {
@@ -4375,6 +4436,8 @@ impl BlockNode {
                                             &node_cx.render.style,
                                             window.line_height(),
                                             indent,
+                                            window,
+                                            cx,
                                         ));
                                     } else {
                                         // Indent continuation blocks to align with a

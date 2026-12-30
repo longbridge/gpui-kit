@@ -377,7 +377,8 @@ images.
 
 Markdown task list items (`- [ ]`, `- [x]`) show a checkbox that is not
 interactive by default. Use `on_task_toggle` to let the user check and uncheck
-them. The callback receives a `TaskToggleEvent`:
+them, with the pointer or with Tab and Space or Enter. The callback receives a
+`TaskToggleEvent`:
 
 - `checked()` is the state the item should now have.
 - `item_range()` is the byte range of the clicked list item in the source
