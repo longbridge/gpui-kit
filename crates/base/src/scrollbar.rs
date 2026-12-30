@@ -2107,7 +2107,7 @@ mod tests {
     use gpui::{
         Context, Entity, InteractiveElement as _, IntoElement as _, ListAlignment, Modifiers,
         MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-        TestAppContext, VisualTestContext, div, list, prelude::FluentBuilder as _,
+        TestAppContext, VisualTestContext, div, list,
     };
 
     use crate::{ScrollBounce, ScrollableMask};
