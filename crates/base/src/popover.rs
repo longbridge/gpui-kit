@@ -677,8 +677,9 @@ mod tests {
             changes: Rc::new(RefCell::new(Vec::new())),
             default_open: true,
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The first frame measures the trigger; the content shows in the one
+        // it asks for.
+        cx.update(|window, cx| assert_eq!(window.simulate_next_frame(cx), 1));
         assert!(cx.debug_bounds("base-popover-content").is_some());
     }
 
