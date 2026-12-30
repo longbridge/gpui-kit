@@ -76,7 +76,7 @@ let runtime = gpui_shell::ShellRuntime::new(cx)?;
 ```
 
 The shell uses the matching crates.io releases of `quickjs-jit`,
-`quickjs-jit-runtime` and `quickjs-jit-stdlib` (0.14.1). The standard modules
+`quickjs-jit-runtime` and `quickjs-jit-stdlib` (0.15.4). The standard modules
 are vendored into `quickjs-jit-stdlib` and share the same VM and binding types,
 without Git-only LLRT dependencies or a local compatibility facade. LLRT supplies
 Standard Runtime implementations and data types;
