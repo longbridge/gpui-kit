@@ -1157,6 +1157,7 @@ impl RenderOnce for TabBar {
             .when(self.menu, |this| {
                 this.child(
                     Button::new("more")
+                        .accessibility_label(t!("TabBar.All Tabs"))
                         .debug_selector(|| "tab-bar-menu".into())
                         .xsmall()
                         .ghost()
@@ -2803,6 +2804,35 @@ mod tests {
         let tab = |label: &str| aria("Tab").find(|tab| tab["label"] == label).unwrap();
         assert_eq!(tab("First")["position_in_set"], 0);
         assert_eq!(tab("Second")["position_in_set"], 1);
+    }
+
+    /// The button that lists every tab is a caret with no label or tooltip.
+    #[gpui::test]
+    fn the_tab_list_button_is_named_for_assistive_technology(cx: &mut TestAppContext) {
+        struct MenuBar;
+        impl Render for MenuBar {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                TabBar::new("menu-tabs")
+                    .menu(true)
+                    .child(Tab::new().label("First"))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| MenuBar);
+        cx.simulate_accessibility_activation();
+        draw(cx);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let expected = t!("TabBar.All Tabs").to_string();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == expected.as_str()
+            }),
+            "no button named {expected:?} in {json}"
+        );
     }
 
     /// The underline indicators the frame drawn last painted.

@@ -450,6 +450,7 @@ impl TabGroupSkin {
                     this.child(
                         Button::new("menu")
                             .icon(IconName::Ellipsis)
+                            .accessibility_label(t!("Dock.Panel Menu"))
                             .xsmall()
                             .ghost()
                             .tab_stop(false)
@@ -2296,6 +2297,20 @@ mod tests {
             })
             .expect("a closable panel's tab draws a close button");
         let expected = t!("Dock.Close").to_string();
+        assert_eq!(button.label(), Some(expected.as_str()));
+    }
+
+    /// The menu button is an ellipsis with no label or tooltip.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_menu_button_is_named_for_assistive_technology(cx: &mut TestAppContext) {
+        let cx = close_button_bar(cx, true, false);
+        let button = cx
+            .update(|window, _| {
+                gpui_base::test_support::find(window, &[], &gpui::ElementId::from("menu"))
+            })
+            .expect("a closable panel has a menu");
+        let expected = t!("Dock.Panel Menu").to_string();
         assert_eq!(button.label(), Some(expected.as_str()));
     }
 
