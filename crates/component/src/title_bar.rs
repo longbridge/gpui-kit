@@ -450,6 +450,32 @@ impl Render for TitleBarState {
     }
 }
 
+fn title_bar_horizontal_padding(
+    left_padding: Pixels,
+    fullscreen_inset: Pixels,
+    is_macos: bool,
+    is_linux: bool,
+    is_fullscreen: bool,
+    is_rtl: bool,
+) -> (Pixels, Pixels) {
+    if is_linux {
+        (left_padding, px(0.))
+    } else if is_macos {
+        // AppKit hides native traffic lights in fullscreen, so drop the
+        // reserved traffic-light padding there to avoid a dead gap.
+        let traffic_light_padding = if is_fullscreen { px(0.) } else { left_padding };
+        if is_rtl {
+            (traffic_light_padding, fullscreen_inset)
+        } else {
+            (traffic_light_padding + fullscreen_inset, px(0.))
+        }
+    } else if is_rtl {
+        (px(0.), left_padding + fullscreen_inset)
+    } else {
+        (left_padding + fullscreen_inset, px(0.))
+    }
+}
+
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -499,6 +525,15 @@ impl RenderOnce for TitleBar {
             }
         };
 
+        let (left_padding, right_padding) = title_bar_horizontal_padding(
+            TITLE_BAR_LEFT_PADDING,
+            fullscreen_inset,
+            is_macos,
+            is_linux,
+            window.is_fullscreen(),
+            is_rtl,
+        );
+
         div().flex_shrink_0().child(
             div()
                 .id("title-bar")
@@ -508,18 +543,10 @@ impl RenderOnce for TitleBar {
                 .justify_between()
                 .h(TITLE_BAR_HEIGHT)
                 // macOS draws its traffic lights on the left whatever the
-                // direction; elsewhere the padding is on the start edge.
-                .map(|this| {
-                    if is_linux {
-                        this.pl(TITLE_BAR_LEFT_PADDING)
-                    } else if is_macos && is_rtl {
-                        this.pl(TITLE_BAR_LEFT_PADDING).pr(fullscreen_inset)
-                    } else if is_macos {
-                        this.pl(TITLE_BAR_LEFT_PADDING + fullscreen_inset)
-                    } else {
-                        this.ps(TITLE_BAR_LEFT_PADDING + fullscreen_inset, cx)
-                    }
-                })
+                // direction while windowed, and hides them in fullscreen;
+                // elsewhere the padding is on the start edge.
+                .when(left_padding > px(0.), |this| this.pl(left_padding))
+                .when(right_padding > px(0.), |this| this.pr(right_padding))
                 .rounded_tl(radii.top_left)
                 .rounded_tr(radii.top_right)
                 .border_b_1()
@@ -945,7 +972,58 @@ mod tests {
         assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING);
         enter_fullscreen(&mut cx);
         let inset = cx.update(|window, _| rems(0.75).to_pixels(window.rem_size()));
-        assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING + inset);
+        let expected = if cfg!(target_os = "macos") {
+            inset
+        } else {
+            TITLE_BAR_LEFT_PADDING + inset
+        };
+        assert_eq!(content_start(&mut cx), expected);
+    }
+
+    #[test]
+    fn macos_fullscreen_skips_traffic_light_padding() {
+        let traffic_lights = px(80.);
+        let inset = px(12.);
+
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, px(0.), true, false, false, false),
+            (px(80.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, px(0.), true, false, false, true),
+            (px(80.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, inset, true, false, true, false),
+            (px(12.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, inset, true, false, true, true),
+            (px(0.), px(12.))
+        );
+        // Non-macOS platforms keep their default start padding plus fullscreen inset.
+        assert_eq!(
+            title_bar_horizontal_padding(px(12.), inset, false, false, true, false),
+            (px(24.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(px(12.), inset, false, false, true, true),
+            (px(0.), px(24.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(px(12.), px(0.), false, true, true, true),
+            (px(12.), px(0.))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_fullscreen_drops_traffic_light_padding_in_rtl(cx: &mut TestAppContext) {
+        cx.update(|cx| LayoutDirection::Rtl.set_global(cx));
+        let mut cx = open_bar(true, None, cx);
+        assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING);
+        enter_fullscreen(&mut cx);
+        assert_eq!(content_start(&mut cx), px(0.));
     }
 
     /// Linux lays the title bar out physically: the start controls stay on the
