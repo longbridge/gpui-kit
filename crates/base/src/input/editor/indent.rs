@@ -268,6 +268,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         if M::move_to_snippet_stop(self, true, cx) {
             return;
         }
+        if !self.accepts_tab {
+            cx.propagate();
+            return;
+        }
         if !self.indent_with_tab {
             if !self.is_editable() {
                 cx.propagate();
@@ -293,6 +297,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if M::move_to_snippet_stop(self, false, cx) {
+            return;
+        }
+        if !self.accepts_tab {
+            cx.propagate();
             return;
         }
         self.outdent(false, window, cx);
