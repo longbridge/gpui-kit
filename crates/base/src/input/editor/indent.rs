@@ -179,15 +179,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .position(|&row| row == cursor_row);
         let guides = row_guides(&rows, above, below, width, cursor);
 
-        let line_height = last_layout.line_height;
         let mut normal = PathBuilder::stroke(px(1.));
         let mut active = PathBuilder::stroke(px(1.));
         let mut has_active = false;
-        let mut offset_y = last_layout.visible_top;
-        for (ix, (row, line_layout)) in guides.iter().zip(last_layout.lines.iter()).enumerate() {
-            let (spacer_above, spacer_below) = last_layout.spacers(ix);
-            offset_y += spacer_above;
-            let height = line_layout.wrapped_lines.len().max(1) * line_height;
+        for (row, (top, height)) in guides.iter().zip(last_layout.row_extents()) {
             for level in 0..row.count {
                 let x = last_layout.text_origin_x + indent_width * level as f32;
                 let builder = if row.active == Some(level) {
@@ -196,10 +191,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 } else {
                     &mut normal
                 };
-                builder.move_to(point(x, offset_y));
-                builder.line_to(point(x, offset_y + height));
+                builder.move_to(point(x, top));
+                builder.line_to(point(x, top + height));
             }
-            offset_y += height + spacer_below;
         }
 
         normal.translate(bounds.origin);
