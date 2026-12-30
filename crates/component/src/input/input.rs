@@ -52,6 +52,23 @@ fn is_native_touch_selection(cx: &App) -> bool {
         .is_some_and(|native| native.0)
 }
 
+/// Resolves syntax styles from [`crate::highlighter::HighlightTheme`] and
+/// bracket pair colors from the active theme's base palette.
+struct ThemeHighlightStyles {
+    highlight: std::sync::Arc<crate::highlighter::HighlightTheme>,
+    bracket_pair_colors: [Hsla; 3],
+}
+
+impl gpui_base::input::HighlightStyleResolver for ThemeHighlightStyles {
+    fn style(&self, name: &str) -> Option<gpui::HighlightStyle> {
+        self.highlight.style(name)
+    }
+
+    fn bracket_pair_colors(&self) -> &[Hsla] {
+        &self.bracket_pair_colors
+    }
+}
+
 fn accessibility_role(
     is_multi_line: bool,
     content_type: Option<InputContentType>,
@@ -721,7 +738,10 @@ impl RenderOnce for Input {
                     info: cx.theme().highlight_theme.style.status.info(cx),
                     hint: cx.theme().highlight_theme.style.status.hint(cx),
                 },
-                highlight_styles: cx.theme().highlight_theme.clone(),
+                highlight_styles: std::sync::Arc::new(ThemeHighlightStyles {
+                    highlight: cx.theme().highlight_theme.clone(),
+                    bracket_pair_colors: [cx.theme().yellow, cx.theme().magenta, cx.theme().blue],
+                }),
                 editor_invisible: cx.theme().highlight_theme.style.editor_invisible,
                 editor_active_line: cx.theme().highlight_theme.style.editor_active_line,
                 editor_gutter_background: cx.theme().highlight_theme.style.editor_gutter_background,

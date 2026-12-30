@@ -4060,6 +4060,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // hover definition style
         let hover_style = M::hover_definition_style(state, cx);
 
+        let bracket_pair_styles = if state.has_bracket_pair_colors() {
+            state.bracket_pair_highlight_styles(&visible_byte_range)
+        } else {
+            Vec::new()
+        };
+
         let decoration_layers = if state.masked {
             Vec::new()
         } else {
@@ -4071,6 +4077,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             && diagnostic_styles.is_empty()
             && custom_styles.is_empty()
             && hover_style.is_none()
+            && bracket_pair_styles.is_empty()
             && !decoration_layers.iter().any(|layer| {
                 layer.iter().any(|decoration| {
                     decoration.range.start.max(visible_byte_range.start)
@@ -4155,9 +4162,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             styles.push(hover_style);
         }
 
-        // Compose syntax (or default), semantic, application, then diagnostic styles.
+        // Compose syntax (or default), semantic, bracket pair, application, then diagnostic styles.
         if highlighter.is_some() || has_hover_style || !custom_styles.is_empty() {
             styles = combine_highlights(styles, custom_styles);
+        }
+        if !bracket_pair_styles.is_empty() {
+            styles = combine_highlights(styles, bracket_pair_styles);
         }
         if !decoration_layers.is_empty() {
             styles = compose_decoration_collections(styles, decoration_layers, visible_byte_range)
@@ -4533,6 +4543,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.display_map.ensure_text_prepared(&state.text, cx);
             M::sync_inlay_hint_widths(state, window, cx);
             state.sync_bracket_matches(window, cx);
+            state.sync_bracket_pair_colors(cx);
             M::sync_document_highlights(state, window, cx);
             state.release_interrupted_scroll();
             if cx.reduce_motion() {
@@ -7032,6 +7043,114 @@ mod tests {
             assert!(state.set_folded(0, true, cx));
         });
         assert_eq!(bracket_outlines(&editor, &mut cx), open[..1]);
+    }
+
+    #[gpui::test]
+    fn bracket_pair_colors_cycle_palette_mark_unmatched_and_respect_decorations_and_folds(
+        cx: &mut TestAppContext,
+    ) {
+        struct Palette([Hsla; 3]);
+        impl crate::input::HighlightStyleResolver for Palette {
+            fn style(&self, _: &str) -> Option<HighlightStyle> {
+                None
+            }
+
+            fn bracket_pair_colors(&self) -> &[Hsla] {
+                &self.0
+            }
+        }
+
+        let palette = [gpui::yellow(), gpui::blue(), gpui::green()];
+        let err_color = gpui::red();
+        let deco_color = gpui::black();
+
+        // Line 0: `(((())))` (depths 0,1,2,3 -> palette 0,1,2,0) + `]` (unmatched -> err_color)
+        // Line 1: `(\n)\n` to test folding clips hidden brackets cleanly.
+        let (editor, window) = decoration_editor(cx, "(((())))]\n(\n)\n()", false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_editor_style(crate::input::InputEditorStyle {
+                    diagnostics: crate::input::DiagnosticColors {
+                        error: err_color,
+                        ..Default::default()
+                    },
+                    highlight_styles: std::sync::Arc::new(Palette(palette)),
+                    ..Default::default()
+                });
+                state.set_bracket_pair_colors(true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let styles = editor.read_with(&cx, |state, _| state.bracket_pair_highlight_styles(&(0..9)));
+        let got: Vec<(Range<usize>, Option<Hsla>)> =
+            styles.into_iter().map(|(r, s)| (r, s.color)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0..1, Some(palette[0])),
+                (1..2, Some(palette[1])),
+                (2..3, Some(palette[2])),
+                (3..4, Some(palette[0])), // wraps around after 3rd color
+                (4..5, Some(palette[0])),
+                (5..6, Some(palette[2])),
+                (6..7, Some(palette[1])),
+                (7..8, Some(palette[0])),
+                (8..9, Some(err_color)), // unmatched `]`
+            ]
+        );
+
+        // Application decorations override bracket pair colors, and folded lines draw cleanly.
+        let _deco = editor.update(&mut cx, |state, cx| {
+            let collection = state.create_decorations_collection(
+                vec![crate::input::TextDecoration::new(
+                    0..1,
+                    HighlightStyle {
+                        color: Some(deco_color),
+                        ..Default::default()
+                    },
+                )],
+                cx,
+            );
+            state.apply_highlighter_fold_candidates(vec![FoldRange::new(1, 3)], cx);
+            assert!(state.set_folded(1, true, cx));
+            collection
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let visible_lines = editor
+                .read(cx)
+                .last_layout
+                .as_ref()
+                .unwrap()
+                .visible_buffer_lines
+                .clone();
+            let text_len = editor.read(cx).text.len();
+            let composed = TextElement::new(editor.clone())
+                .highlight_lines(&visible_lines, px(0.), 0..text_len, cx)
+                .expect("composed highlight styles");
+            let color_at = |byte: usize| {
+                composed
+                    .iter()
+                    .find(|(r, _)| r.contains(&byte))
+                    .and_then(|(_, s)| s.color)
+            };
+            // Decoration overrides byte 0 (`(`); remaining brackets keep depth colors and error color.
+            assert_eq!(color_at(0), Some(deco_color));
+            assert_eq!(color_at(1), Some(palette[1]));
+            assert_eq!(color_at(2), Some(palette[2]));
+            assert_eq!(color_at(3), Some(palette[0]));
+            assert_eq!(color_at(8), Some(err_color));
+            // Folded line 2 (`)`) is clipped out of the composed visible runs, while line 3 (`()`) stays colored.
+            let line2_start = editor.read(cx).text.line_start_offset(2);
+            let line3_start = editor.read(cx).text.line_start_offset(3);
+            assert!(!composed.iter().any(|(r, _)| r.contains(&line2_start)));
+            assert_eq!(color_at(line3_start), Some(palette[0]));
+            assert_eq!(color_at(line3_start + 1), Some(palette[0]));
+        });
     }
 
     #[gpui::test]
