@@ -41,7 +41,8 @@ struct LanguageSettings {
     provider: Rc<dyn LanguageProvider>,
     // Registration order preserves precedence when a replacement service resolves aliases.
     configs: Vec<(SharedString, Rc<LanguageConfig>)>,
-    generation: u64,
+    provider_generation: u64,
+    config_generation: u64,
 }
 
 impl Default for LanguageSettings {
@@ -49,7 +50,8 @@ impl Default for LanguageSettings {
         Self {
             provider: Rc::new(DefaultLanguages::default()),
             configs: Vec::new(),
-            generation: 0,
+            provider_generation: 0,
+            config_generation: 0,
         }
     }
 }
@@ -74,7 +76,7 @@ pub fn set_language_provider(provider: Rc<dyn LanguageProvider>, cx: &mut App) {
     let languages = Languages::global(cx);
     let mut settings = languages.0.borrow_mut();
     settings.provider = provider;
-    settings.generation = settings.generation.wrapping_add(1);
+    settings.provider_generation = settings.provider_generation.wrapping_add(1);
 }
 
 /// Replace a language's editing configuration for this application.
@@ -89,7 +91,7 @@ pub fn set_language_config(language: impl AsRef<str>, config: LanguageConfig, cx
         .configs
         .retain(|(registered, _)| *registered != name);
     settings.configs.push((name, Rc::new(config)));
-    settings.generation = settings.generation.wrapping_add(1);
+    settings.config_generation = settings.config_generation.wrapping_add(1);
 }
 
 struct LanguageSyntax {
@@ -119,8 +121,9 @@ impl EditorLanguage {
         self.name.clone()
     }
 
-    pub(crate) fn settings_generation(&self) -> u64 {
-        self.languages.0.borrow().generation
+    pub(crate) fn settings_generations(&self) -> (u64, u64) {
+        let settings = self.languages.0.borrow();
+        (settings.provider_generation, settings.config_generation)
     }
 
     pub(crate) fn set_name(&mut self, name: SharedString) {

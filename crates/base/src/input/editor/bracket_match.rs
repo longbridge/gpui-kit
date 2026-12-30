@@ -238,6 +238,32 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 }
 
+/// Normalize configured bracket pairs to lowercase, dropping empty pairs and
+/// pairs whose open and close delimiters are identical.
+pub(super) fn normalize_bracket_pairs(pairs: &[BracketPair]) -> Vec<[String; 2]> {
+    pairs
+        .iter()
+        .map(|pair| [&pair.open, &pair.close].map(|it| it.to_ascii_lowercase()))
+        // Nothing tells whether a delimiter opens or closes when both are the same.
+        .filter(|[open, close]| !open.is_empty() && !close.is_empty() && open != close)
+        .collect()
+}
+
+/// Whether `delimiter` (already ASCII-lowercased) matches at `start`, and not
+/// as part of a longer word.
+pub(super) fn is_delimiter_at(text: &Rope, delimiter: &str, start: usize) -> bool {
+    if !text.is_char_boundary(start) {
+        return false;
+    }
+    let mut chars = text.chars_at(start);
+    let before = || text.chars_at(start).reversed().next();
+    delimiter
+        .chars()
+        .all(|expected| chars.next().map(|c| c.to_ascii_lowercase()) == Some(expected))
+        && !(delimiter.ends_with(is_word_char) && chars.next().is_some_and(is_word_char))
+        && !(delimiter.starts_with(is_word_char) && before().is_some_and(is_word_char))
+}
+
 /// Find the bracket each of `carets` touches and its partner, in document order
 /// and without overlaps.
 ///
@@ -251,12 +277,7 @@ fn matching_brackets(
     is_code: impl Fn(usize) -> bool,
     is_late: impl Fn() -> bool,
 ) -> Vec<Range<usize>> {
-    let pairs = pairs
-        .iter()
-        .map(|pair| [&pair.open, &pair.close].map(|it| it.to_ascii_lowercase()))
-        // Nothing tells whether a delimiter opens or closes when both are the same.
-        .filter(|[open, close]| !open.is_empty() && !close.is_empty() && open != close)
-        .collect::<Vec<_>>();
+    let pairs = normalize_bracket_pairs(pairs);
     let mut delimiters = pairs
         .iter()
         .flatten()
@@ -430,16 +451,7 @@ impl BracketSearch<'_> {
 
     /// Whether `delimiter` is at `start`, and not as a part of a longer word.
     fn is_at(&self, delimiter: &str, start: usize) -> bool {
-        if !self.text.is_char_boundary(start) {
-            return false;
-        }
-        let mut chars = self.text.chars_at(start);
-        let before = || self.text.chars_at(start).reversed().next();
-        delimiter
-            .chars()
-            .all(|expected| chars.next().map(|c| c.to_ascii_lowercase()) == Some(expected))
-            && !(delimiter.ends_with(is_word_char) && chars.next().is_some_and(is_word_char))
-            && !(delimiter.starts_with(is_word_char) && before().is_some_and(is_word_char))
+        is_delimiter_at(self.text, delimiter, start)
     }
 }
 

@@ -21,12 +21,18 @@ use gpui::{Context, HighlightStyle, SharedString, Task, Window};
 use ropey::Rope;
 
 use super::{
-    BracketPair, EditorMode, InputBaseState, InputModeKind, SyntaxContext, mode::LayoutMode,
+    BracketPair, EditorMode, InputBaseState, InputModeKind, SyntaxContext,
+    bracket_match::{is_delimiter_at, normalize_bracket_pairs},
+    mode::LayoutMode,
     rope_ext::is_word_char,
 };
 
 /// Target byte size of one cached lex chunk.
 const TARGET_CHUNK_BYTES: usize = 4096;
+
+/// Hard upper bound on a single lex chunk (modulo at most one UTF-8 character)
+/// so no single chunk can stall past `LEX_BUDGET`.
+const MAX_CHUNK_BYTES: usize = TARGET_CHUNK_BYTES * 2;
 
 /// Upper bound on document size for bracket pair colorization.
 /// Documents larger than this are left uncolored to bound memory and scan cost.
@@ -94,16 +100,17 @@ struct BracketRules {
     ascii_table: Option<[u8; 256]>,
     /// Number of distinct opener IDs (`0..opener_count`).
     opener_count: usize,
+    /// Longest delimiter length in UTF-8 bytes.
+    max_delimiter_len: usize,
+    /// Whether any configured delimiter starts or ends with a word character.
+    has_word_delimiter: bool,
+    /// Whether any configured delimiter contains a newline.
+    has_newline_delimiter: bool,
 }
 
 impl BracketRules {
     fn from_pairs(pairs: &[BracketPair]) -> Self {
-        let mut normalized: Vec<[String; 2]> = pairs
-            .iter()
-            .map(|pair| [&pair.open, &pair.close].map(|it| it.to_ascii_lowercase()))
-            // Nothing tells whether a delimiter opens or closes when both are the same.
-            .filter(|[open, close]| !open.is_empty() && !close.is_empty() && open != close)
-            .collect();
+        let mut normalized = normalize_bracket_pairs(pairs);
         normalized.sort();
         normalized.dedup();
         if normalized.is_empty() {
@@ -174,10 +181,17 @@ impl BracketRules {
             table
         });
 
+        let max_delimiter_len = delimiters.iter().map(|d| d.text.len()).max().unwrap_or(0);
+        let has_word_delimiter = delimiters.iter().any(Delimiter::is_word);
+        let has_newline_delimiter = delimiters.iter().any(|d| d.text.contains('\n'));
+
         Self {
             delimiters,
             ascii_table,
             opener_count: openers.len(),
+            max_delimiter_len,
+            has_word_delimiter,
+            has_newline_delimiter,
         }
     }
 
@@ -295,22 +309,23 @@ impl BracketChunk {
 struct VisibleBracketCache {
     /// Matches `BracketPairColors::version` when resolved from clean chunks.
     version: u64,
-    /// Chunk index range covered by `brackets`, or `None` while holding edit-shifted spans.
-    chunk_range: Option<Range<usize>>,
+    /// Disjoint chunk index spans covered by `brackets`, or `None` while holding
+    /// edit-shifted spans.
+    chunk_spans: Option<Vec<Range<usize>>>,
     /// Sorted, non-overlapping colored brackets.
     brackets: Vec<ColoredBracket>,
 }
 
 impl VisibleBracketCache {
     fn clear(&mut self) {
-        self.chunk_range = None;
+        self.chunk_spans = None;
         self.brackets.clear();
     }
 
     /// Shift cached brackets over an edit into `new_len` bytes, dropping any
     /// bracket touched by the edit so brackets stay colored without blinking.
     fn adjust(&mut self, edit: &Range<usize>, new_len: usize) {
-        self.chunk_range = None;
+        self.chunk_spans = None;
         self.brackets.retain_mut(|bracket| {
             let touches_after = if bracket.is_word {
                 edit.end < bracket.range.start
@@ -336,7 +351,8 @@ impl VisibleBracketCache {
 pub(crate) struct BracketPairColors {
     revision: u64,
     language_name: SharedString,
-    settings_generation: u64,
+    provider_generation: u64,
+    config_generation: u64,
     rules: BracketRules,
     chunks: Vec<BracketChunk>,
     /// Bumped whenever chunks finish lexing or reset.
@@ -380,13 +396,19 @@ impl BracketPairColors {
             return;
         }
 
+        // For multi-character delimiters, expand the touched window slightly so
+        // edits near a chunk boundary that form or break a delimiter (such as
+        // `end if`) re-lex both neighboring chunks together.
+        let margin = self.rules.max_delimiter_len.saturating_sub(1);
+        let touch_start = edit.start.saturating_sub(margin);
+        let touch_end = edit.end.saturating_add(margin).min(old_doc_len);
         let first = self
             .chunks
-            .partition_point(|chunk| chunk.range.end < edit.start)
+            .partition_point(|chunk| chunk.range.end < touch_start)
             .min(self.chunks.len() - 1);
         let last = self
             .chunks
-            .partition_point(|chunk| chunk.range.start <= edit.end)
+            .partition_point(|chunk| chunk.range.start <= touch_end)
             .saturating_sub(1)
             .max(first);
 
@@ -438,63 +460,95 @@ impl BracketPairColors {
         self.chunks.iter().any(|chunk| chunk.dirty)
     }
 
-    /// Return the colored brackets overlapping `visible_range`, computing and
-    /// caching them synchronously from the chunk summaries when clean.
-    fn colored_brackets_in(&self, visible_range: &Range<usize>) -> Vec<ColoredBracket> {
-        if visible_range.is_empty() || self.rules.is_empty() {
+    /// Return the colored brackets overlapping any of the sorted, disjoint
+    /// `visible_ranges`, resolving only the chunks touched by those ranges and
+    /// advancing through hidden (folded) gaps using chunk summaries alone.
+    fn colored_brackets_in_ranges(&self, visible_ranges: &[Range<usize>]) -> Vec<ColoredBracket> {
+        if visible_ranges.is_empty() || self.rules.is_empty() {
             return Vec::new();
         }
         let mut cache = self.visible_cache.borrow_mut();
 
         if self.chunks.is_empty() {
-            return filter_overlapping(&cache.brackets, visible_range);
+            return filter_overlapping_ranges(&cache.brackets, visible_ranges);
         }
 
-        let first_chunk = self
-            .chunks
-            .partition_point(|chunk| chunk.range.end <= visible_range.start);
-        if first_chunk >= self.chunks.len() {
+        let mut chunk_spans: Vec<Range<usize>> = Vec::with_capacity(visible_ranges.len());
+        for range in visible_ranges {
+            if range.is_empty() {
+                continue;
+            }
+            let first = self
+                .chunks
+                .partition_point(|chunk| chunk.range.end <= range.start);
+            if first >= self.chunks.len() {
+                continue;
+            }
+            let last = self
+                .chunks
+                .partition_point(|chunk| chunk.range.start < range.end)
+                .saturating_sub(1)
+                .max(first);
+            let span = first..last + 1;
+            if let Some(prev) = chunk_spans.last_mut()
+                && span.start <= prev.end
+            {
+                prev.end = prev.end.max(span.end);
+            } else {
+                chunk_spans.push(span);
+            }
+        }
+        if chunk_spans.is_empty() {
             return Vec::new();
         }
-        let last_chunk = self
-            .chunks
-            .partition_point(|chunk| chunk.range.start < visible_range.end)
-            .saturating_sub(1)
-            .max(first_chunk);
-        let chunk_range = first_chunk..last_chunk + 1;
 
-        if cache.version == self.version && cache.chunk_range.as_ref() == Some(&chunk_range) {
-            return filter_overlapping(&cache.brackets, visible_range);
+        if cache.version == self.version
+            && cache.chunk_spans.as_deref() == Some(chunk_spans.as_slice())
+        {
+            return filter_overlapping_ranges(&cache.brackets, visible_ranges);
         }
 
-        // While any chunk up through the visible viewport is still dirty (for example
-        // during the typing debounce), keep the edit-shifted cache so visible brackets
-        // never blink or show wrong nesting depths.
-        if self.chunks[..chunk_range.end]
+        // While any chunk up through the last visible chunk is still dirty (for
+        // example during the typing debounce), keep the edit-shifted cache so
+        // visible brackets never blink or show wrong nesting depths.
+        let last_visible_end = chunk_spans.last().unwrap().end;
+        if self.chunks[..last_visible_end]
             .iter()
             .any(|chunk| chunk.dirty)
         {
-            return filter_overlapping(&cache.brackets, visible_range);
+            return filter_overlapping_ranges(&cache.brackets, visible_ranges);
         }
 
-        let resolved = resolve_chunk_range(&self.chunks, &self.rules, chunk_range.clone());
+        let resolved = resolve_chunk_spans(&self.chunks, &self.rules, &chunk_spans);
         cache.version = self.version;
-        cache.chunk_range = Some(chunk_range);
+        cache.chunk_spans = Some(chunk_spans);
         cache.brackets = resolved;
-        filter_overlapping(&cache.brackets, visible_range)
+        filter_overlapping_ranges(&cache.brackets, visible_ranges)
     }
 }
 
-fn filter_overlapping(
+fn filter_overlapping_ranges(
     brackets: &[ColoredBracket],
-    visible_range: &Range<usize>,
+    visible_ranges: &[Range<usize>],
 ) -> Vec<ColoredBracket> {
-    let start = brackets.partition_point(|b| b.range.end <= visible_range.start);
-    let end = brackets.partition_point(|b| b.range.start < visible_range.end);
-    if start >= end {
+    if brackets.is_empty() || visible_ranges.is_empty() {
         return Vec::new();
     }
-    brackets[start..end].to_vec()
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+    for range in visible_ranges {
+        if range.is_empty() || search_from >= brackets.len() {
+            continue;
+        }
+        let tail = &brackets[search_from..];
+        let start = tail.partition_point(|b| b.range.end <= range.start);
+        let end = tail[start..].partition_point(|b| b.range.start < range.end) + start;
+        if start < end {
+            out.extend_from_slice(&tail[start..end]);
+        }
+        search_from += end;
+    }
+    out
 }
 
 impl InputBaseState<EditorMode> {
@@ -576,15 +630,20 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let state = bracket_pair_color_state.get_or_insert_with(Default::default);
         let lang_name = language.name();
-        let settings_gen = language.settings_generation();
+        let (provider_gen, config_gen) = language.settings_generations();
+        let provider_changed = state.initialized && state.provider_generation != provider_gen;
         if !state.initialized
             || state.language_name != lang_name
-            || state.settings_generation != settings_gen
+            || state.provider_generation != provider_gen
+            || state.config_generation != config_gen
         {
             let new_rules = BracketRules::from_pairs(&language.config().brackets);
             state.language_name = lang_name;
-            state.settings_generation = settings_gen;
-            if state.rules != new_rules {
+            state.provider_generation = provider_gen;
+            state.config_generation = config_gen;
+            // A replacement LanguageProvider may change how strings and comments
+            // are classified even when the configured bracket pairs stay identical.
+            if provider_changed || state.rules != new_rules {
                 state.rules = new_rules;
                 state.reset_chunks();
             }
@@ -719,7 +778,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
             // Split an oversized dirty chunk (for example after a large paste)
             // before lexing so no single chunk stalls a frame.
-            if state.chunks[ix].range.len() > TARGET_CHUNK_BYTES * 2 {
+            if state.chunks[ix].range.len() > MAX_CHUNK_BYTES {
                 let old_start_ctx = state.chunks[ix].start_context;
                 let old_next_ctx = state.chunks[ix].next_start_context;
                 let tree_stale = state.chunks[ix].tree_stale;
@@ -777,7 +836,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let still_dirty = state.has_dirty_chunks();
         if chunks_lexed > 0 {
             state.version = state.version.wrapping_add(1);
-            state.visible_cache.borrow_mut().chunk_range = None;
+            state.visible_cache.borrow_mut().chunk_spans = None;
             if still_dirty {
                 state.task = Some(Rc::new(cx.spawn(async move |state, cx| {
                     cx.background_executor().timer(SLICE_DELAY).await;
@@ -792,12 +851,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// Return the visible colored brackets as `(byte_range, HighlightStyle)` runs.
+    /// Return the visible colored brackets across the disjoint, sorted
+    /// `visible_ranges` (typically the non-folded visible line groups) as
+    /// `(byte_range, HighlightStyle)` runs.
     ///
     /// Returns an empty `Vec` with zero allocation when the option is off or masked.
     pub(super) fn bracket_pair_highlight_styles(
         &self,
-        visible_range: &Range<usize>,
+        visible_ranges: &[Range<usize>],
     ) -> Vec<(Range<usize>, HighlightStyle)> {
         if self.masked {
             return Vec::new();
@@ -818,7 +879,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let unexpected = self.editor_style.diagnostics.error;
         let has_unexpected = unexpected.a > 0.;
 
-        let brackets = state.colored_brackets_in(visible_range);
+        let brackets = state.colored_brackets_in_ranges(visible_ranges);
         if brackets.is_empty() {
             return Vec::new();
         }
@@ -853,7 +914,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         else {
             return Vec::new();
         };
-        state.colored_brackets_in(&visible_range)
+        state.colored_brackets_in_ranges(&[visible_range])
     }
 }
 
@@ -865,8 +926,9 @@ struct LexedChunk {
     from_highlighter: bool,
 }
 
-/// Partition `range` of `text` into contiguous chunks of roughly `TARGET_CHUNK_BYTES`,
-/// preferring line boundaries and never splitting inside a word or multi-char delimiter.
+/// Partition `range` of `text` into contiguous chunks of roughly `TARGET_CHUNK_BYTES`
+/// (capped at `MAX_CHUNK_BYTES` modulo one UTF-8 character), preferring line boundaries
+/// and avoiding splits inside words or multi-character delimiters.
 fn partition_chunks(text: &Rope, range: Range<usize>, rules: &BracketRules) -> Vec<BracketChunk> {
     if range.is_empty() {
         return Vec::new();
@@ -874,50 +936,92 @@ fn partition_chunks(text: &Rope, range: Range<usize>, rules: &BracketRules) -> V
     let mut chunks = Vec::with_capacity(range.len() / TARGET_CHUNK_BYTES + 1);
     let mut start = range.start;
     while start < range.end {
-        let target = (start + TARGET_CHUNK_BYTES).min(range.end);
-        let end = if target >= range.end {
-            range.end
-        } else {
-            find_chunk_split(text, target, range.end, rules)
-        };
+        let end = find_chunk_split(text, start, range.end, rules);
         chunks.push(BracketChunk::new_dirty(start..end));
         start = end;
     }
     chunks
 }
 
-fn find_chunk_split(text: &Rope, target: usize, limit: usize, rules: &BracketRules) -> usize {
-    let mut pos = align_char_boundary_forward(text, target, limit);
-    let max_scan = (pos + TARGET_CHUNK_BYTES).min(limit);
+fn find_chunk_split(text: &Rope, start: usize, limit: usize, rules: &BracketRules) -> usize {
+    let target = align_char_boundary_forward(text, (start + TARGET_CHUNK_BYTES).min(limit), limit);
+    if target >= limit {
+        return limit;
+    }
+    let max_scan = align_char_boundary_forward(text, (start + MAX_CHUNK_BYTES).min(limit), limit);
 
-    // Prefer splitting immediately after a newline within one chunk length.
-    let mut scan = pos;
-    for piece in text.slice(pos..max_scan).chunks() {
-        if let Some(nl) = piece.find('\n') {
-            return scan + nl + 1;
+    // Prefer splitting immediately after a newline within `target..max_scan`
+    // unless a configured delimiter itself contains `\n`.
+    if !rules.has_newline_delimiter {
+        let mut scan = target;
+        for piece in text.slice(target..max_scan).chunks() {
+            if let Some(nl) = piece.find('\n') {
+                return scan + nl + 1;
+            }
+            scan += piece.len();
         }
-        scan += piece.len();
     }
 
     // No newline nearby (e.g. a very long single line). For single-byte ASCII
-    // delimiters any char boundary is safe; for word/multi-char delimiters avoid
-    // splitting inside a word or delimiter sequence.
+    // punctuation delimiters any char boundary is safe.
     if rules.ascii_table.is_some() {
-        return pos;
+        return target;
     }
 
+    // For multi-character or word delimiters, advance up to `max_scan` until
+    // a split point neither cuts inside a word nor straddles any delimiter
+    // (including delimiters containing spaces, such as `end if`).
+    let mut pos = target;
     let mut chars = text.chars_at(pos);
-    while pos < limit {
+    while pos < max_scan {
+        if is_safe_split_offset(text, pos, rules) {
+            return pos;
+        }
         let Some(c) = chars.next() else {
             break;
         };
-        let char_end = pos + c.len_utf8();
-        if c.is_whitespace() {
-            return char_end.min(limit);
-        }
-        pos = char_end;
+        pos += c.len_utf8();
     }
-    limit
+    max_scan
+}
+
+/// Whether splitting a chunk at UTF-8 char boundary `pos` avoids cutting across
+/// a word boundary or any configured multi-character delimiter.
+fn is_safe_split_offset(text: &Rope, pos: usize, rules: &BracketRules) -> bool {
+    if pos == 0 || pos >= text.len() {
+        return true;
+    }
+    if rules.has_word_delimiter
+        && text
+            .chars_at(pos)
+            .reversed()
+            .next()
+            .is_some_and(is_word_char)
+        && text.chars_at(pos).next().is_some_and(is_word_char)
+    {
+        return false;
+    }
+    if rules.max_delimiter_len > 1 {
+        let min_start = pos.saturating_sub(rules.max_delimiter_len - 1);
+        let mut back = pos;
+        let mut rev = text.chars_at(pos).reversed();
+        while let Some(c) = rev.next() {
+            back -= c.len_utf8();
+            let lower = c.to_ascii_lowercase();
+            for delim in &rules.delimiters {
+                if delim.text.len() > pos - back
+                    && delim.first_char == lower
+                    && is_delimiter_at(text, &delim.text, back)
+                {
+                    return false;
+                }
+            }
+            if back <= min_start {
+                break;
+            }
+        }
+    }
+    true
 }
 
 fn align_char_boundary_forward(text: &Rope, mut offset: usize, limit: usize) -> usize {
@@ -959,7 +1063,7 @@ fn lex_chunk(
         } else {
             SyntaxContext::Code
         };
-        let tokens = lex_tokens_with_contexts(text, range, rules, &contexts);
+        let tokens = lex_tokens_with_contexts(text, range, rules, &contexts, is_late)?;
         let summary = ChunkSummary::from_tokens(&tokens, rules);
         return Some(LexedChunk {
             tokens,
@@ -1014,7 +1118,8 @@ fn lex_tokens_with_contexts(
     range: &Range<usize>,
     rules: &BracketRules,
     contexts: &[(Range<usize>, SyntaxContext)],
-) -> Vec<BracketToken> {
+    is_late: &dyn Fn() -> bool,
+) -> Option<Vec<BracketToken>> {
     let mut ctx_ix = 0usize;
     let mut is_code = |offset: usize| {
         while ctx_ix < contexts.len() && contexts[ctx_ix].0.end <= offset {
@@ -1028,8 +1133,13 @@ fn lex_tokens_with_contexts(
     if let Some(table) = &rules.ascii_table {
         let mut tokens = Vec::new();
         let mut offset = range.start;
+        let mut steps = 0usize;
         for piece in text.slice(range.clone()).chunks() {
             for &byte in piece.as_bytes() {
+                if steps.is_multiple_of(256) && is_late() {
+                    return None;
+                }
+                steps += 1;
                 let slot = table[byte as usize];
                 if slot != 0 && is_code(offset) {
                     tokens.push(BracketToken {
@@ -1041,10 +1151,10 @@ fn lex_tokens_with_contexts(
                 offset += 1;
             }
         }
-        return tokens;
+        return Some(tokens);
     }
 
-    lex_tokens_general(text, range, rules, &mut is_code, &|| false).unwrap_or_default()
+    lex_tokens_general(text, range, rules, &mut is_code, is_late)
 }
 
 fn lex_tokens_with_provider(
@@ -1115,7 +1225,7 @@ fn lex_tokens_general(
             if offset + delimiter.text.len() > range.end {
                 continue;
             }
-            if is_delimiter_at(text, delimiter, offset) {
+            if is_delimiter_at(text, &delimiter.text, offset) {
                 if is_late() {
                     return None;
                 }
@@ -1144,45 +1254,20 @@ fn lex_tokens_general(
     Some(tokens)
 }
 
-/// Whether `delimiter` matches at `start` (ASCII case-insensitive) with whole-word
-/// boundaries when the delimiter starts or ends with a word character, matching
-/// `bracket_match.rs`.
-fn is_delimiter_at(text: &Rope, delimiter: &Delimiter, start: usize) -> bool {
-    if !text.is_char_boundary(start) {
-        return false;
-    }
-    let mut chars = text.chars_at(start);
-    let matched = delimiter
-        .text
-        .chars()
-        .all(|expected| chars.next().map(|c| c.to_ascii_lowercase()) == Some(expected));
-    if !matched {
-        return false;
-    }
-    if delimiter.ends_with_word && chars.next().is_some_and(is_word_char) {
-        return false;
-    }
-    if delimiter.starts_with_word
-        && text
-            .chars_at(start)
-            .reversed()
-            .next()
-            .is_some_and(is_word_char)
-    {
-        return false;
-    }
-    true
-}
-
-/// Resolve all colored brackets inside `chunk_range` using cached chunk summaries
-/// for chunks above and below `chunk_range`.
+/// Resolve all colored brackets inside the sorted, disjoint `chunk_spans` using
+/// cached chunk summaries for all chunks outside `chunk_spans` (above, in folded
+/// gaps between spans, and below).
 ///
-/// Precondition: every chunk in `0..chunk_range.end` is clean (`!dirty`).
-fn resolve_chunk_range(
+/// Precondition: every chunk up to the last visible span's end is clean (`!dirty`).
+fn resolve_chunk_spans(
     chunks: &[BracketChunk],
     rules: &BracketRules,
-    chunk_range: Range<usize>,
+    chunk_spans: &[Range<usize>],
 ) -> Vec<ColoredBracket> {
+    if chunk_spans.is_empty() {
+        return Vec::new();
+    }
+
     struct StackEntry {
         opener_id: u16,
         visible_out_ix: Option<usize>,
@@ -1240,18 +1325,26 @@ fn resolve_chunk_range(
         }
     };
 
-    // Phase 1: Chunks above the visible range.
-    for chunk in &chunks[..chunk_range.start] {
+    let apply_summary_chunk = |chunk: &BracketChunk,
+                               stop_when_resolved: bool,
+                               stack: &mut Vec<StackEntry>,
+                               open_counts: &mut [usize],
+                               pending: &mut [PendingBracket],
+                               unresolved_visible_opens: &mut usize|
+     -> bool {
         if !chunk.summary.has_ambiguous_close {
             for &close_ix in &chunk.summary.leading_closes {
                 apply_close(
                     close_ix,
                     None,
-                    &mut stack,
-                    &mut open_counts,
-                    &mut pending,
-                    &mut unresolved_visible_opens,
+                    stack,
+                    open_counts,
+                    pending,
+                    unresolved_visible_opens,
                 );
+                if stop_when_resolved && *unresolved_visible_opens == 0 {
+                    return true;
+                }
             }
             for &opener_id in &chunk.summary.trailing_opens {
                 stack.push(StackEntry {
@@ -1274,6 +1367,65 @@ fn resolve_chunk_range(
                         apply_close(
                             token.delimiter_ix,
                             None,
+                            stack,
+                            open_counts,
+                            pending,
+                            unresolved_visible_opens,
+                        );
+                        if stop_when_resolved && *unresolved_visible_opens == 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    // Walk alternating hidden (summary-only) gaps and visible (token-by-token) spans.
+    let mut cursor = 0usize;
+    for span in chunk_spans {
+        for chunk in &chunks[cursor..span.start] {
+            apply_summary_chunk(
+                chunk,
+                false,
+                &mut stack,
+                &mut open_counts,
+                &mut pending,
+                &mut unresolved_visible_opens,
+            );
+        }
+        for chunk in &chunks[span.clone()] {
+            for token in &chunk.tokens {
+                let start = chunk.range.start + token.offset as usize;
+                let end = start + token.len as usize;
+                let delimiter = &rules.delimiters[token.delimiter_ix as usize];
+                let is_word = delimiter.is_word();
+                match &delimiter.role {
+                    DelimiterRole::Open(opener_id) => {
+                        let out_ix = pending.len();
+                        pending.push(PendingBracket {
+                            range: start..end,
+                            color: OutputColor::Pending,
+                            is_word,
+                        });
+                        stack.push(StackEntry {
+                            opener_id: *opener_id,
+                            visible_out_ix: Some(out_ix),
+                        });
+                        open_counts[*opener_id as usize] += 1;
+                        unresolved_visible_opens += 1;
+                    }
+                    DelimiterRole::Close(_) => {
+                        let out_ix = pending.len();
+                        pending.push(PendingBracket {
+                            range: start..end,
+                            color: OutputColor::Resolved(BracketColor::Unmatched),
+                            is_word,
+                        });
+                        apply_close(
+                            token.delimiter_ix,
+                            Some(out_ix),
                             &mut stack,
                             &mut open_counts,
                             &mut pending,
@@ -1283,105 +1435,27 @@ fn resolve_chunk_range(
                 }
             }
         }
+        cursor = span.end;
     }
 
-    // Phase 2: Visible chunks (token by token).
-    for chunk in &chunks[chunk_range.clone()] {
-        for token in &chunk.tokens {
-            let start = chunk.range.start + token.offset as usize;
-            let end = start + token.len as usize;
-            let delimiter = &rules.delimiters[token.delimiter_ix as usize];
-            let is_word = delimiter.is_word();
-            match &delimiter.role {
-                DelimiterRole::Open(opener_id) => {
-                    let out_ix = pending.len();
-                    pending.push(PendingBracket {
-                        range: start..end,
-                        color: OutputColor::Pending,
-                        is_word,
-                    });
-                    stack.push(StackEntry {
-                        opener_id: *opener_id,
-                        visible_out_ix: Some(out_ix),
-                    });
-                    open_counts[*opener_id as usize] += 1;
-                    unresolved_visible_opens += 1;
-                }
-                DelimiterRole::Close(_) => {
-                    let out_ix = pending.len();
-                    pending.push(PendingBracket {
-                        range: start..end,
-                        color: OutputColor::Resolved(BracketColor::Unmatched),
-                        is_word,
-                    });
-                    apply_close(
-                        token.delimiter_ix,
-                        Some(out_ix),
-                        &mut stack,
-                        &mut open_counts,
-                        &mut pending,
-                        &mut unresolved_visible_opens,
-                    );
-                }
-            }
-        }
-    }
-
-    // Phase 3: Chunks below the visible range, stopping as soon as every open
+    // Chunks below the last visible span, stopping as soon as every open
     // visible bracket has been resolved.
     let mut hit_dirty_below = false;
     if unresolved_visible_opens > 0 {
-        'below: for chunk in &chunks[chunk_range.end..] {
+        for chunk in &chunks[cursor..] {
             if chunk.dirty {
                 hit_dirty_below = true;
                 break;
             }
-            if !chunk.summary.has_ambiguous_close {
-                for &close_ix in &chunk.summary.leading_closes {
-                    apply_close(
-                        close_ix,
-                        None,
-                        &mut stack,
-                        &mut open_counts,
-                        &mut pending,
-                        &mut unresolved_visible_opens,
-                    );
-                    if unresolved_visible_opens == 0 {
-                        break 'below;
-                    }
-                }
-                for &opener_id in &chunk.summary.trailing_opens {
-                    stack.push(StackEntry {
-                        opener_id,
-                        visible_out_ix: None,
-                    });
-                    open_counts[opener_id as usize] += 1;
-                }
-            } else {
-                for token in &chunk.tokens {
-                    match &rules.delimiters[token.delimiter_ix as usize].role {
-                        DelimiterRole::Open(opener_id) => {
-                            stack.push(StackEntry {
-                                opener_id: *opener_id,
-                                visible_out_ix: None,
-                            });
-                            open_counts[*opener_id as usize] += 1;
-                        }
-                        DelimiterRole::Close(_) => {
-                            apply_close(
-                                token.delimiter_ix,
-                                None,
-                                &mut stack,
-                                &mut open_counts,
-                                &mut pending,
-                                &mut unresolved_visible_opens,
-                            );
-                            if unresolved_visible_opens == 0 {
-                                break 'below;
-                            }
-                        }
-                    }
-                }
+            if apply_summary_chunk(
+                chunk,
+                true,
+                &mut stack,
+                &mut open_counts,
+                &mut pending,
+                &mut unresolved_visible_opens,
+            ) {
+                break;
             }
         }
     }
@@ -1514,7 +1588,9 @@ mod tests {
                 }
             }
             let chunk_range = start..end;
-            let tokens = lex_tokens_with_contexts(&rope, &chunk_range, &rules, &contexts);
+            let tokens =
+                lex_tokens_with_contexts(&rope, &chunk_range, &rules, &contexts, &|| false)
+                    .unwrap();
             let summary = ChunkSummary::from_tokens(&tokens, &rules);
             chunks.push(BracketChunk {
                 range: chunk_range,
@@ -1533,7 +1609,7 @@ mod tests {
         // and verify it matches both the whole-range chunk resolution and the oracle.
         let mut per_chunk = Vec::new();
         for ix in 0..chunks.len() {
-            for b in resolve_chunk_range(&chunks, &rules, ix..ix + 1) {
+            for b in resolve_chunk_spans(&chunks, &rules, &[ix..ix + 1]) {
                 per_chunk.push((b.range, b.color));
             }
         }
@@ -1721,7 +1797,8 @@ mod tests {
                 }
                 let r = state.chunks[ix].range.clone();
                 let old_next = state.chunks[ix].next_start_context;
-                let tokens = lex_tokens_with_contexts(&rope, &r, &rules, &contexts);
+                let tokens =
+                    lex_tokens_with_contexts(&rope, &r, &rules, &contexts, &|| false).unwrap();
                 let summary = ChunkSummary::from_tokens(&tokens, &rules);
                 let start_ctx = context_in_slice(&contexts, r.start);
                 let next_ctx = if r.end < text.len() {
@@ -1745,10 +1822,10 @@ mod tests {
                 ix += 1;
             }
             state.version = state.version.wrapping_add(1);
-            state.visible_cache.borrow_mut().chunk_range = None;
+            state.visible_cache.borrow_mut().chunk_spans = None;
 
             let got: Vec<(Range<usize>, BracketColor)> = state
-                .colored_brackets_in(&(0..text.len()))
+                .colored_brackets_in_ranges(&[0..text.len()])
                 .into_iter()
                 .map(|b| (b.range, b.color))
                 .collect();
@@ -1766,7 +1843,8 @@ mod tests {
         let text = "{ () \n }";
         let rope = Rope::from_str(text);
 
-        let chunk0_tokens = lex_tokens_with_contexts(&rope, &(0..6), &rules, &[]);
+        let chunk0_tokens =
+            lex_tokens_with_contexts(&rope, &(0..6), &rules, &[], &|| false).unwrap();
         let chunk0_summary = ChunkSummary::from_tokens(&chunk0_tokens, &rules);
         let chunk0 = BracketChunk {
             range: 0..6,
@@ -1782,7 +1860,7 @@ mod tests {
 
         // While chunk 1 is still dirty, the inner `()` is already resolved at depth 1,
         // while the outer `{` is omitted instead of flashing red as Unmatched.
-        let partial = resolve_chunk_range(&[chunk0.clone(), chunk1.clone()], &rules, 0..1);
+        let partial = resolve_chunk_spans(&[chunk0.clone(), chunk1.clone()], &rules, &[0..1]);
         assert_eq!(
             partial
                 .iter()
@@ -1795,11 +1873,12 @@ mod tests {
         );
 
         // Once chunk 1 finishes lexing, `{` resolves to depth 0.
-        let chunk1_tokens = lex_tokens_with_contexts(&rope, &(6..text.len()), &rules, &[]);
+        let chunk1_tokens =
+            lex_tokens_with_contexts(&rope, &(6..text.len()), &rules, &[], &|| false).unwrap();
         chunk1.summary = ChunkSummary::from_tokens(&chunk1_tokens, &rules);
         chunk1.tokens = chunk1_tokens;
         chunk1.dirty = false;
-        let full = resolve_chunk_range(&[chunk0, chunk1], &rules, 0..1);
+        let full = resolve_chunk_spans(&[chunk0, chunk1], &rules, &[0..1]);
         assert_eq!(
             full.iter()
                 .map(|b| (b.range.clone(), b.color))
@@ -1808,6 +1887,145 @@ mod tests {
                 (0..1, BracketColor::Nested(0)),
                 (2..3, BracketColor::Nested(1)),
                 (3..4, BracketColor::Nested(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn partition_chunks_aligns_multibyte_utf8_boundaries_without_panicking() {
+        let ascii_rules = BracketRules::from_pairs(&[
+            BracketPair::new("(", ")"),
+            BracketPair::new("[", "]"),
+            BracketPair::new("{", "}"),
+        ]);
+        let word_rules = BracketRules::from_pairs(&[
+            BracketPair::new("if", "end if"),
+            BracketPair::new("(", ")"),
+        ]);
+
+        for text in [
+            "中".repeat(3000),
+            "🦀".repeat(3000),
+            format!("({}[{}])", "中".repeat(2500), "🦀".repeat(2000)),
+            format!("if {} end if {}", "中".repeat(1500), "🦀".repeat(1500)),
+        ] {
+            let rope = Rope::from_str(&text);
+            for rules in [&ascii_rules, &word_rules] {
+                let chunks = partition_chunks(&rope, 0..text.len(), rules);
+                assert!(!chunks.is_empty());
+                assert_eq!(chunks[0].range.start, 0);
+                for pair in chunks.windows(2) {
+                    assert_eq!(pair[0].range.end, pair[1].range.start);
+                }
+                assert_eq!(chunks.last().unwrap().range.end, text.len());
+                for chunk in &chunks {
+                    assert!(rope.is_char_boundary(chunk.range.start));
+                    assert!(rope.is_char_boundary(chunk.range.end));
+                    assert!(chunk.range.len() <= MAX_CHUNK_BYTES + 4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partition_chunks_keeps_space_containing_multichar_delimiters_intact() {
+        let pairs = vec![BracketPair::new("if", "end if")];
+        let rules = BracketRules::from_pairs(&pairs);
+
+        let spaced_tail = format!(" {}", "b".repeat(5000));
+        for tail in ["", " ", spaced_tail.as_str()] {
+            let text = format!("if {} end if{tail}", "a".repeat(4089));
+            let rope = Rope::from_str(&text);
+            let mut chunks = partition_chunks(&rope, 0..text.len(), &rules);
+            for chunk in &mut chunks {
+                chunk.tokens =
+                    lex_tokens_with_contexts(&rope, &chunk.range, &rules, &[], &|| false).unwrap();
+                chunk.summary = ChunkSummary::from_tokens(&chunk.tokens, &rules);
+                chunk.dirty = false;
+            }
+            let got: Vec<(Range<usize>, BracketColor)> =
+                resolve_chunk_spans(&chunks, &rules, &[0..chunks.len()])
+                    .into_iter()
+                    .map(|b| (b.range, b.color))
+                    .collect();
+            let expected = oracle_colorize(&text, &pairs, |_| true);
+            assert_eq!(got, expected, "tail len={}", tail.len());
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0].1, BracketColor::Nested(0));
+            assert_eq!(got[1].1, BracketColor::Nested(0));
+        }
+    }
+
+    #[test]
+    fn long_single_line_with_multichar_rules_splits_into_bounded_chunks_and_honors_budget() {
+        let pairs = vec![BracketPair::new("(", ")"), BracketPair::new("[[", "]]")];
+        let rules = BracketRules::from_pairs(&pairs);
+        let text = "()".repeat(64 * 1024); // 128 KiB single line without whitespace
+        let rope = Rope::from_str(&text);
+
+        let chunks = partition_chunks(&rope, 0..text.len(), &rules);
+        assert!(
+            chunks.len() >= 16,
+            "expected bounded chunks, got {}",
+            chunks.len()
+        );
+        for chunk in &chunks {
+            assert!(
+                chunk.range.len() <= MAX_CHUNK_BYTES + 4,
+                "chunk exceeded hard cap: {}",
+                chunk.range.len()
+            );
+        }
+
+        // Highlighter context path must also abort cleanly when `is_late` triggers.
+        let checks = Cell::new(0);
+        let is_late = || checks.replace(checks.get() + 1) >= 2;
+        assert!(lex_tokens_with_contexts(&rope, &chunks[0].range, &rules, &[], &is_late).is_none());
+    }
+
+    #[test]
+    fn folded_gap_resolves_only_visible_line_groups_using_summaries() {
+        let pairs = vec![BracketPair::new("(", ")"), BracketPair::new("{", "}")];
+        let rules = BracketRules::from_pairs(&pairs);
+        let hidden = "    let v = (1 + (2 + 3));\n".repeat(4000); // ~108 KiB of nested pairs
+        let text = format!("fn top() {{\n{hidden}    let last = (0);\n}}\n");
+        let rope = Rope::from_str(&text);
+
+        let mut chunks = partition_chunks(&rope, 0..text.len(), &rules);
+        assert!(chunks.len() > 20);
+        for chunk in &mut chunks {
+            chunk.tokens =
+                lex_tokens_with_contexts(&rope, &chunk.range, &rules, &[], &|| false).unwrap();
+            chunk.summary = ChunkSummary::from_tokens(&chunk.tokens, &rules);
+            chunk.dirty = false;
+        }
+        let state = BracketPairColors {
+            rules: rules.clone(),
+            chunks,
+            version: 1,
+            initialized: true,
+            ..Default::default()
+        };
+
+        let first_line = 0..text.find('\n').unwrap() + 1;
+        let last_two_lines_start = text.rfind("    let last").unwrap();
+        let tail_lines = last_two_lines_start..text.len();
+
+        let visible = state.colored_brackets_in_ranges(&[first_line, tail_lines]);
+        // Only the 7 brackets on the visible top and bottom lines are returned —
+        // none of the 16,000 hidden brackets inside the folded body.
+        assert_eq!(
+            visible
+                .iter()
+                .map(|b| (&text[b.range.clone()], b.color))
+                .collect::<Vec<_>>(),
+            vec![
+                ("(", BracketColor::Nested(0)),
+                (")", BracketColor::Nested(0)),
+                ("{", BracketColor::Nested(0)),
+                ("(", BracketColor::Nested(1)),
+                (")", BracketColor::Nested(1)),
+                ("}", BracketColor::Nested(0)),
             ]
         );
     }

@@ -4060,11 +4060,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // hover definition style
         let hover_style = M::hover_definition_style(state, cx);
 
-        let bracket_pair_styles = if state.has_bracket_pair_colors() {
-            state.bracket_pair_highlight_styles(&visible_byte_range)
-        } else {
-            Vec::new()
-        };
+        let has_bracket_pair_colors = !state.masked && state.has_bracket_pair_colors();
 
         let decoration_layers = if state.masked {
             Vec::new()
@@ -4077,7 +4073,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             && diagnostic_styles.is_empty()
             && custom_styles.is_empty()
             && hover_style.is_none()
-            && bracket_pair_styles.is_empty()
+            && !has_bracket_pair_colors
             && !decoration_layers.iter().any(|layer| {
                 layer.iter().any(|decoration| {
                     decoration.range.start.max(visible_byte_range.start)
@@ -4160,6 +4156,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let has_hover_style = hover_style.is_some();
         if let Some(hover_style) = hover_style {
             styles.push(hover_style);
+        }
+
+        let bracket_pair_styles = if has_bracket_pair_colors {
+            state.bracket_pair_highlight_styles(&group_ranges)
+        } else {
+            Vec::new()
+        };
+
+        if highlighter.is_none()
+            && diagnostic_styles.is_empty()
+            && custom_styles.is_empty()
+            && !has_hover_style
+            && bracket_pair_styles.is_empty()
+            && decoration_layers.is_empty()
+        {
+            return None;
         }
 
         // Compose syntax (or default), semantic, bracket pair, application, then diagnostic styles.
@@ -7085,7 +7097,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let styles = editor.read_with(&cx, |state, _| state.bracket_pair_highlight_styles(&(0..9)));
+        let styles = editor.read_with(&cx, |state, _| state.bracket_pair_highlight_styles(&[0..9]));
         let got: Vec<(Range<usize>, Option<Hsla>)> =
             styles.into_iter().map(|(r, s)| (r, s.color)).collect();
         assert_eq!(

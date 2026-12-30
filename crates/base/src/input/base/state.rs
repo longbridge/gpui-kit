@@ -16961,6 +16961,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_bracket_pair_colors_invalidates_cache_when_language_provider_changes(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::input::{
+            SyntaxContext, SyntaxContextProvider, bracket_pair_colors::BracketColor,
+        };
+
+        struct AllCode;
+        impl SyntaxContextProvider for AllCode {
+            fn context_at(&self, _: &ropey::Rope, _: usize) -> SyntaxContext {
+                SyntaxContext::Code
+            }
+        }
+
+        struct FirstByteComment;
+        impl SyntaxContextProvider for FirstByteComment {
+            fn context_at(&self, _: &ropey::Rope, offset: usize) -> SyntaxContext {
+                if offset == 0 {
+                    SyntaxContext::Comment
+                } else {
+                    SyntaxContext::Code
+                }
+            }
+        }
+
+        let view = InputView::<EditorMode>::new(cx);
+        let input = &view.input;
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        input.update_in(&mut cx, |state, window, cx| {
+            state.set_match_brackets(false, window, cx);
+            state.set_bracket_pair_colors(true, window, cx);
+            set_test_syntax_provider(Rc::new(AllCode), cx);
+            state.set_value("()", window, cx);
+        });
+        assert_eq!(
+            colored_brackets(input, &mut cx),
+            vec![
+                (0..1, BracketColor::Nested(0)),
+                (1..2, BracketColor::Nested(0)),
+            ]
+        );
+
+        // Replacing the provider with one that keeps the exact same brackets
+        // configuration but classifies byte 0 as a comment must invalidate
+        // the cached tokens.
+        input.update_in(&mut cx, |_, _, cx| {
+            set_test_syntax_provider(Rc::new(FirstByteComment), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            colored_brackets(input, &mut cx),
+            vec![(1..2, BracketColor::Unmatched)]
+        );
+    }
+
+    #[gpui::test]
     fn test_bracket_pair_colors_edits_above_visible_rows_debounce_and_limits(
         cx: &mut TestAppContext,
     ) {
@@ -17072,7 +17128,7 @@ mod tests {
             state.masked = true;
             assert!(
                 state
-                    .bracket_pair_highlight_styles(&(0..state.text.len()))
+                    .bracket_pair_highlight_styles(&[0..state.text.len()])
                     .is_empty()
             );
             state.masked = false;
