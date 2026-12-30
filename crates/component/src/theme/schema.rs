@@ -1371,6 +1371,50 @@ mod tests {
         assert_ne!(theme.tokens.status_bar.background, theme.status_bar.into());
     }
 
+    /// The loader skips a key it does not know, so a misspelled link color in
+    /// a bundled theme would silently fall back to the primary color.
+    #[test]
+    fn test_bundled_themes_apply_their_link_colors() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../themes");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let json = std::fs::read_to_string(&path).unwrap();
+            let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let theme_set: ThemeSet = serde_json::from_str(&json).unwrap();
+
+            for (raw, config) in raw["themes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(theme_set.themes)
+            {
+                let name = config.name.clone();
+                let mut theme = Theme::default();
+                theme.apply_config(&std::rc::Rc::new(config));
+
+                for (key, value) in raw["colors"].as_object().unwrap() {
+                    let applied = match key.as_str() {
+                        "link" => theme.link,
+                        "link.hover" => theme.link_hover,
+                        "link.active" => theme.link_active,
+                        key if key.starts_with("link") => {
+                            panic!("{name}: `{key}` is not a theme color")
+                        }
+                        _ => continue,
+                    };
+                    let value = try_parse_color(value.as_str().unwrap()).unwrap();
+                    assert_eq!(applied, value, "{name}: `{key}`");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+
     #[test]
     fn test_selection_alpha_is_kept_and_only_the_fallback_is_capped() {
         let apply = |colors: serde_json::Value| {

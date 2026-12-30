@@ -14,7 +14,7 @@
         "border": "#DCD4BC",
         "foreground": "#586E75",
         "input.border": "#DCD4BC",
-        "link.foreground": "#587573",
+        "link": "#587573",
         "list.active.background": "#586E75",
         "list.active.border": "#586E75",
         "list.even.background": "#EEE8D599",
