@@ -529,6 +529,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) wrapping_indent: WrappingIndent,
     /// When false, Tab inserts a literal tab instead of indenting.
     pub(super) indent_with_tab: bool,
+    /// When false, Tab and Shift-Tab propagate for focus navigation instead of editing.
+    pub(super) accepts_tab: bool,
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
     pub(super) blink_cursor: Entity<BlinkCursor>,
@@ -1148,6 +1150,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             soft_wrap: true,
             wrapping_indent: WrappingIndent::default(),
             indent_with_tab: true,
+            accepts_tab: true,
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
             blink_cursor,
@@ -17732,6 +17735,124 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_accepts_tab_false_propagates_tab_and_shift_tab_for_focus_navigation(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::input::TextareaState;
+
+        struct FormView {
+            before: FocusHandle,
+            textarea: Entity<TextareaState>,
+            after: FocusHandle,
+        }
+
+        impl Render for FormView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .tab_group()
+                    .size_full()
+                    .child(div().id("before").track_focus(&self.before))
+                    .child(self.textarea.clone())
+                    .child(div().id("after").track_focus(&self.after))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let textarea = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .default_value("  hello")
+                        .accepts_tab(false)
+                });
+                FormView {
+                    before: cx.focus_handle().tab_stop(true),
+                    textarea,
+                    after: cx.focus_handle().tab_stop(true),
+                }
+            });
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (before, textarea, after) = cx.update(|window, cx| {
+            let root = crate::Root::read(window, cx);
+            let form = root
+                .view()
+                .clone()
+                .downcast::<FormView>()
+                .expect("form view");
+            let form = form.read(cx);
+            (
+                form.before.clone(),
+                form.textarea.clone(),
+                form.after.clone(),
+            )
+        });
+
+        // Tab moves focus forward instead of indenting or inserting a literal tab.
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_indent_with_tab(false, cx);
+                state.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(after.is_focused(window)));
+        textarea.read_with(cx, |state, _| assert_eq!(state.value(), "  hello"));
+
+        // Shift-Tab moves focus backward instead of outdenting.
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(before.is_focused(window)));
+        textarea.read_with(cx, |state, _| assert_eq!(state.value(), "  hello"));
+
+        // Re-enabling accepts_tab restores Tab editing at runtime.
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_accepts_tab(true, cx);
+                state.set_indent_with_tab(true, cx);
+                state.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        textarea.read_with(cx, |state, _| {
+            assert_eq!(state.value(), "    hello");
+        });
+    }
+
+    #[gpui::test]
+    fn test_accepts_tab_false_keeps_explicit_block_indent_shortcuts(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|hello");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_accepts_tab(false, cx);
+                state.indent_block(&Indent, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "  |hello");
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.outdent_block(&Outdent, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "|hello");
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_indent_then_outdent_roundtrips(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -19108,6 +19229,26 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
     pub fn set_indent_with_tab(&mut self, indent_with_tab: bool, cx: &mut Context<Self>) {
         if self.indent_with_tab != indent_with_tab {
             self.indent_with_tab = indent_with_tab;
+            cx.notify();
+        }
+    }
+
+    /// Whether the Tab and Shift-Tab keys edit text instead of propagating for
+    /// focus navigation.
+    ///
+    /// When `false`, inline `Tab` and `Shift-Tab` propagate to ancestor focus
+    /// handlers (such as [`crate::Root`]) instead of indenting, outdenting, or
+    /// inserting a literal tab, while explicit block-indent shortcuts continue
+    /// to work. Defaults to `true`.
+    pub fn accepts_tab(mut self, accepts_tab: bool) -> Self {
+        self.accepts_tab = accepts_tab;
+        self
+    }
+
+    /// See [`Self::accepts_tab`].
+    pub fn set_accepts_tab(&mut self, accepts_tab: bool, cx: &mut Context<Self>) {
+        if self.accepts_tab != accepts_tab {
+            self.accepts_tab = accepts_tab;
             cx.notify();
         }
     }
