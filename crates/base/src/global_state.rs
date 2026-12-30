@@ -104,6 +104,15 @@ impl GlobalState {
         self.text_view_state_stack.borrow().last().cloned()
     }
 
+    /// Reads the view of [`Self::text_view_state`] in place. Cloning its handle
+    /// for every paragraph of a long reply shows up in the frame time.
+    pub(crate) fn read_text_view_state<R>(
+        &self,
+        read: impl FnOnce(&Entity<TextViewState>) -> R,
+    ) -> Option<R> {
+        self.text_view_state_stack.borrow().last().map(read)
+    }
+
     pub(crate) fn push_text_view_state(&self, state: Entity<TextViewState>) {
         self.text_view_state_stack.borrow_mut().push(state);
     }

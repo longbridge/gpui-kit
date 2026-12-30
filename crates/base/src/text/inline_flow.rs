@@ -365,7 +365,8 @@ fn line_rows_of_fragments(
                 )
             })
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .into()
 }
 
 enum MeasureItem {
@@ -618,8 +619,8 @@ impl Element for InlineFlow {
             && self.editor_key.is_none()
             && !window.is_a11y_active()
             && crate::GlobalState::global(cx)
-                .text_view_state()
-                .is_some_and(|view| view.read(cx).can_skip_offscreen_text(bounds, cx));
+                .read_text_view_state(|view| view.read(cx).can_skip_offscreen_text(bounds, cx))
+                .unwrap_or(false);
         if skip {
             self.prepaint_fragments::<true>(bounds, request_layout, window, cx)
         } else {
@@ -637,20 +638,23 @@ impl Element for InlineFlow {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let view = crate::GlobalState::global(cx).text_view_state();
-        let preserve_selection = view
-            .as_ref()
-            .is_some_and(|view| view.read(cx).preserve_inline_selection);
-        // A drag can cross an entire offscreen flow and copy before
-        // the next paint. Retain its source without laying out each fragment.
-        if *skipped && let Some(view) = &view {
-            let view = view.read(cx);
-            if view.is_selectable() {
+        let mut preserve_selection = false;
+        let mut hit_test_view = None;
+        crate::GlobalState::global(cx).read_text_view_state(|view| {
+            let state = view.read(cx);
+            preserve_selection = state.preserve_inline_selection;
+            // Images record where they painted only for hit testing.
+            if state.selection_adapter.records_hit_test() {
+                hit_test_view = Some(view.clone());
+            }
+            // A drag can cross an entire offscreen flow and copy before
+            // the next paint. Retain its source without laying out each fragment.
+            if *skipped && state.is_selectable() {
                 for item in &self.items {
-                    if let InlineFlowItem::Text { state, .. } = item {
-                        view.selection_adapter.register_copy_projection(
+                    if let InlineFlowItem::Text { state: source, .. } = item {
+                        state.selection_adapter.register_copy_projection(
                             super::selection_adapter::CopyProjection::OffscreenText {
-                                source: Arc::downgrade(state),
+                                source: Arc::downgrade(source),
                                 bounds,
                             },
                             cx,
@@ -658,9 +662,7 @@ impl Element for InlineFlow {
                     }
                 }
             }
-        }
-        // Images record where they painted only for hit testing.
-        let hit_test_view = view.filter(|view| view.read(cx).selection_adapter.records_hit_test());
+        });
         for item in &self.items {
             if !preserve_selection
                 && let InlineFlowItem::Text { state, .. } = item
