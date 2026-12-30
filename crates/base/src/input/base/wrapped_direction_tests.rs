@@ -119,6 +119,17 @@ fn with_textarea(
     soft_wrap: bool,
     check: impl FnOnce(&InputBaseState<TextareaMode>),
 ) {
+    with_changed_textarea(text, columns, soft_wrap, |_, _, _| {}, check);
+}
+
+/// [`with_textarea`], drawn once more after `change`.
+fn with_changed_textarea(
+    text: &'static str,
+    columns: usize,
+    soft_wrap: bool,
+    change: impl FnOnce(&mut TextareaState, &mut Window, &mut Context<TextareaState>),
+    check: impl FnOnce(&InputBaseState<TextareaMode>),
+) {
     let mut cx = TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),
         None,
@@ -140,6 +151,11 @@ fn with_textarea(
         field.update(cx, |state, cx| {
             state.focus(window, cx);
             state.set_selected_range(text.len()..text.len(), cx);
+        });
+        window.draw(cx).clear(cx);
+        field.update(cx, |state, cx| {
+            change(state, window, cx);
+            cx.notify();
         });
         window.draw(cx).clear(cx);
         check(field.read(cx));
@@ -312,5 +328,82 @@ fn a_line_that_does_not_wrap_is_shaped_as_before() {
             layout.line(0).unwrap().wrapped_lines[0].x_for_index(EXAMPLE.len()),
             px(0.)
         );
+    });
+}
+
+#[test]
+fn an_edit_that_changes_the_direction_of_a_paragraph_turns_its_rows() {
+    let english = "Please ask at Studio Eight غدا.";
+    let replace_first = |len: usize, text: &'static str| {
+        move |state: &mut TextareaState, window: &mut Window, cx: &mut Context<TextareaState>| {
+            state.set_selected_range(0..len, cx);
+            state.replace(text, window, cx);
+        }
+    };
+    with_textarea(english, 21, true, |state| {
+        let expected = ("Eight غدا.".into(), "Eight ادغ.".into());
+        assert_eq!(rows(state, 0)[1], expected);
+    });
+    // Its first letter becomes an Arabic one: the row below, not edited itself, is turned.
+    with_changed_textarea(english, 21, true, replace_first(1, "و"), |state| {
+        let last = rows(state, 0).pop().unwrap();
+        assert_eq!(last, ("Eight غدا.".into(), ".ادغ Eight".into()));
+    });
+    // The Arabic paragraph starts with an English word now: the row is turned back.
+    with_changed_textarea(EXAMPLE, 24, true, replace_first("ا".len(), "A"), |state| {
+        let last = rows(state, 0).pop().unwrap();
+        assert_eq!(last, ("Eight غدا.".into(), "Eight ادغ.".into()));
+    });
+    // The line is joined to an Arabic one, and takes its direction.
+    let two_lines = "مرحبا\nPlease ask at Studio Eight غدا.";
+    with_changed_textarea(
+        two_lines,
+        21,
+        true,
+        |state, window, cx| {
+            let end = "مرحبا".len();
+            state.set_selected_range(end..end + 1, cx);
+            state.replace(" ", window, cx);
+        },
+        |state| {
+            let last = rows(state, 0).pop().unwrap();
+            assert_eq!(
+                last,
+                ("Studio Eight غدا.".into(), ".ادغ Studio Eight".into())
+            );
+        },
+    );
+}
+
+/// Puts another text of the same length under the wrapped rows, which no edit does. A draw that
+/// read the direction from the text again would follow the new text, not the wrapped line.
+#[test]
+fn a_draw_takes_the_direction_from_the_wrapped_line() {
+    fn swap_text(
+        text: String,
+    ) -> impl FnOnce(&mut TextareaState, &mut Window, &mut Context<TextareaState>) {
+        move |state, _, _| {
+            assert_eq!(state.text.len(), text.len());
+            state.text = Rope::from(text);
+        }
+    }
+    let (first, second) = EXAMPLE.split_at(EXAMPLE.find("Eight").unwrap());
+    let latin = |text: &str| -> String {
+        let latin = |c: char| if c.is_ascii() { c } else { 'é' };
+        text.chars().map(latin).collect()
+    };
+
+    // The paragraph is English now, but its second row is still turned.
+    let swap = swap_text(latin(first) + second);
+    with_changed_textarea(EXAMPLE, 24, true, swap, |state| {
+        assert_eq!(rows(state, 0)[1], (second.into(), ".ادغ Eight".into()));
+    });
+
+    // The second row starts with Arabic when it is wrapped, so it is not turned.
+    let arabic = "اللقاء عند مدخل Studio غدا Eight.";
+    let swap = swap_text(format!("{first}éé غدا ."));
+    with_changed_textarea(arabic, 24, true, swap, |state| {
+        let row = &rows(state, 0)[1];
+        assert_eq!(row.1, drawn_alone(&row.0));
     });
 }

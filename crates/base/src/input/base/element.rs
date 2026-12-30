@@ -19,7 +19,7 @@ use gpui::{
 use ropey::Rope;
 use smallvec::SmallVec;
 use std::{collections::BTreeSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
-use unicode_bidi::{Direction, Level};
+use unicode_bidi::Level;
 use web_time::Instant;
 
 use crate::{
@@ -3786,7 +3786,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .buffer_line_to_display_row_range(buffer_line)
                 .map(|rows| rows.start);
             let mut shape = |range: &Range<usize>,
-                             paragraph: Option<Level>,
+                             direction: Option<Level>,
                              window: &mut Window| {
                 let line_runs = run_index.runs_for_range(run_offset, range);
                 let line_runs = if bg_segments.is_empty() {
@@ -3802,19 +3802,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let sub_line: SharedString = line_text[range.clone()].to_string().into();
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
-                let mut shaped_line = shape_row(sub_line, paragraph, font_size, &line_runs, window);
+                let mut shaped_line = shape_row(sub_line, direction, font_size, &line_runs, window);
                 expand_tabs(&mut shaped_line, tab_stop);
 
                 line_has_background |= has_background(&line_runs);
                 shaped_line
             };
             let line_start = display_text.line_start_offset(buffer_line);
-            // A line in one row is a whole paragraph: the text system finds its direction.
-            let paragraph = if line_item.wrapped_lines.len() > 1 {
-                paragraph_level(&line_text)
-            } else {
-                None
-            };
 
             for (row, range) in line_item.wrapped_lines.iter().enumerate() {
                 let near_viewport = row == 0
@@ -3831,11 +3825,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let from = inlays.partition_point(|inlay| inlay.offset < line_start + range.start);
                 let to = inlays.partition_point(|inlay| inlay.offset < row_end);
                 if from == to {
-                    // Tabs are only widened from left to right, so a row with one is not turned.
-                    let paragraph = paragraph
-                        .filter(|level| level.is_ltr() || !line_text[range.clone()].contains('\t'));
-                    let shaped_line = shape(range, paragraph, window);
-                    wrapped_lines.push(InputLine::in_paragraph(shaped_line, paragraph));
+                    let direction = line_item.row_direction(row);
+                    let shaped_line = shape(range, direction, window);
+                    wrapped_lines.push(InputLine::in_paragraph(shaped_line, direction));
                     continue;
                 }
 
@@ -5813,42 +5805,22 @@ fn placeholder_line_runs<'a>(
     result
 }
 
-/// The direction of a paragraph, from its first strong character (UAX #9, P2 and P3).
-/// `None` when it has none, or when the platform cannot shape a row in it.
-fn paragraph_level(text: &str) -> Option<Level> {
-    // On Windows official GPUI lays every line out from left to right.
-    if cfg!(all(windows, not(feature = "gpui-fast"))) {
-        return None;
-    }
-    match unicode_bidi::get_base_direction(text) {
-        Direction::Rtl => Some(Level::rtl()),
-        Direction::Ltr => Some(Level::ltr()),
-        Direction::Mixed => None,
-    }
-}
-
-/// Shape a row in the direction of its `paragraph`.
+/// Shape a row in `direction`, or in its own for `None`.
 ///
-/// The text system takes the direction from the first strong character of what it is given.
-/// A row that would get another one is shaped after an invisible mark, which is taken out again.
+/// The text system takes the direction from the first strong character of what it is given,
+/// so a row to turn is shaped after an invisible mark, which is taken out again.
 fn shape_row(
     row: SharedString,
-    paragraph: Option<Level>,
+    direction: Option<Level>,
     font_size: Pixels,
     runs: &[TextRun],
     window: &Window,
 ) -> ShapedLine {
     let text_system = window.text_system();
-    let is_rtl = || unicode_bidi::get_base_direction(row.as_ref()) == Direction::Rtl;
-    let mark = match paragraph {
-        Some(level) if !row.is_empty() && level.is_rtl() != is_rtl() => {
-            if level.is_rtl() {
-                "\u{200F}"
-            } else {
-                "\u{200E}"
-            }
-        }
-        _ => return text_system.shape_line(row, font_size, runs, None),
+    let mark = match direction {
+        Some(level) if level.is_rtl() => "\u{200F}",
+        Some(_) => "\u{200E}",
+        None => return text_system.shape_line(row, font_size, runs, None),
     };
 
     let mut runs = runs.to_vec();
