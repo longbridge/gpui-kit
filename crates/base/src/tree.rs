@@ -26,7 +26,7 @@ const CONTEXT: &str = "Tree";
 /// Select the first or the last entry.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = tree, no_json)]
-enum SelectEdge {
+pub(crate) enum SelectEdge {
     First,
     Last,
 }
@@ -1006,8 +1006,9 @@ impl RenderOnce for Tree {
             (state.right_clicked_ix.is_some(), state.is_multiple())
         });
         let state = Rc::new(self.state.downgrade());
+        let scroll_handle = Rc::new(self.state.read(cx).scroll_handle.clone());
 
-        div()
+        crate::Scrollbar::bind_scroll_parent(div(), scroll_handle, crate::ScrollbarAxis::Vertical)
             .id(self.id)
             .when(right_clicked, |this| {
                 let state = self.state.clone();

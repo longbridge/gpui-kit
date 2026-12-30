@@ -10,7 +10,7 @@ use crate::list::cache::{ItemHeights, MeasuredEntrySize, RowEntry, RowsCache};
 use crate::{
     ActiveTheme, IconName, Size,
     input::{Input, InputEvent},
-    scroll::Scrollbar,
+    scroll::{Scrollbar, ScrollbarAxis},
     v_flex,
 };
 use crate::{ElementExt as _, Icon, IndexPath, Selectable, SelectionKey, Sizable, StyledExt};
@@ -1673,6 +1673,11 @@ where
                                 .appearance(false),
                         ),
                 )
+            })
+            // The keys arrive here, around the viewport they scroll.
+            .when(self.options.scrollbar_visible, |this| {
+                let scroll_handle = Rc::new(self.scroll_handle.clone());
+                Scrollbar::bind_scroll_parent(this, scroll_handle, ScrollbarAxis::Vertical)
             })
             .when(!loading, |this| {
                 this.on_action(cx.listener(Self::on_action_cancel))

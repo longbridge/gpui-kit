@@ -432,9 +432,14 @@ struct TakenScroll {
 const RECENT_TAKEN_SCROLLS: usize = 8;
 
 /// Tell the scrollbar of `handle` that the user scrolled it in the capture
-/// phase, which it reads in its next prepaint ([`scroll_taken_since`]).
+/// phase, or with a key, which it reads in its next prepaint
+/// ([`scroll_taken_since`]).
 pub(crate) fn note_taken_scroll(handle: &dyn ScrollbarHandle, window: &Window, cx: &mut App) {
-    let viewport = handle.viewport_bounds();
+    note_taken_scroll_in(handle.viewport_bounds(), window, cx);
+}
+
+/// [`note_taken_scroll`] for the scrollbar of the area with this viewport.
+pub(crate) fn note_taken_scroll_in(viewport: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let window = window.window_handle().window_id();
     let taken = &mut cx.default_global::<ScrollOwner>().taken;
     taken.count += 1;
@@ -449,6 +454,15 @@ pub(crate) fn note_taken_scroll(handle: &dyn ScrollbarHandle, window: &Window, c
         window,
         viewport,
     });
+}
+
+/// Drop the notes of the first `count` scrolls, for a key that scrolled
+/// nothing: no frame may have come to read its note.
+pub(crate) fn forget_taken_scrolls(count: u64, cx: &mut App) {
+    cx.default_global::<ScrollOwner>()
+        .taken
+        .recent
+        .retain(|scroll| scroll.count > count);
 }
 
 /// How many scrolls areas have made in the capture phase.

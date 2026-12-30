@@ -2,10 +2,16 @@
 //! GPUI exposes a focus handle but not its layout bounds. The innermost
 //! control supplies those bounds, then scroll owners adjust them inside out.
 //! Keep this separate from prepaint autoscroll requests for selections/carets.
+//!
+//! The same path tells scroll owners that a key moved the selection or the
+//! caret in them, so that their scrollbars show for the scroll it causes.
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
-use crate::{ScrollbarAxis, ScrollbarHandle};
+use crate::{
+    ScrollbarAxis, ScrollbarHandle, actions, input,
+    scroll_bounce::{forget_taken_scrolls, note_taken_scroll, taken_scroll_count},
+};
 use gpui::{
     Action, App, Bounds, DispatchPhase, InteractiveElement, Pixels, Subscription, Window, px,
 };
@@ -52,6 +58,106 @@ pub(crate) fn observe_navigation(window: &Window, cx: &mut App) -> Subscription 
     })
 }
 
+/// What a key moved, which a scroll area may follow.
+#[derive(Clone, Copy, PartialEq)]
+enum Moved {
+    Selection,
+    Caret,
+}
+
+impl Moved {
+    fn by(action: &dyn Action) -> Option<Self> {
+        macro_rules! is_any {
+            ($($action:ty),+ $(,)?) => {
+                $(action.as_any().is::<$action>())||+
+            };
+        }
+        if is_any!(
+            actions::SelectUp,
+            actions::SelectDown,
+            actions::SelectLeft,
+            actions::SelectRight,
+            actions::SelectFirst,
+            actions::SelectLast,
+            actions::SelectPrevColumn,
+            actions::SelectNextColumn,
+            actions::SelectPageUp,
+            actions::SelectPageDown,
+            actions::ExtendSelectionUp,
+            actions::ExtendSelectionDown,
+            actions::ExtendSelectionLeft,
+            actions::ExtendSelectionRight,
+            actions::ExtendSelectionToFirst,
+            actions::ExtendSelectionToLast,
+            actions::ExtendSelectionPageUp,
+            actions::ExtendSelectionPageDown,
+            crate::tree::SelectEdge,
+        ) {
+            Some(Self::Selection)
+        } else if is_any!(
+            input::MoveUp,
+            input::MoveDown,
+            input::MoveLeft,
+            input::MoveRight,
+            input::MoveHome,
+            input::MoveEnd,
+            input::MovePageUp,
+            input::MovePageDown,
+            input::MoveToStart,
+            input::MoveToEnd,
+            input::MoveToPreviousWord,
+            input::MoveToNextWord,
+            input::SelectToStartOfLine,
+            input::SelectToEndOfLine,
+            input::SelectToStart,
+            input::SelectToEnd,
+            input::SelectToPreviousWordStart,
+            input::SelectToNextWordEnd,
+            input::AddCursorAbove,
+            input::AddCursorBelow,
+            input::SelectNextOccurrence,
+            input::SelectAllOccurrences,
+        ) {
+            Some(Self::Caret)
+        } else {
+            None
+        }
+    }
+}
+
+/// Tell the scroll areas around the focus which key binding just moved the
+/// selection or the caret. Observers get the action a key ran, so custom
+/// bindings count, and typing and actions of the application do not.
+pub(crate) fn observe_key_scrolls(window: &Window, cx: &mut App) -> Subscription {
+    let handle = window.window_handle();
+    cx.observe_keystrokes(move |event, window, cx| {
+        if window.window_handle() != handle {
+            return;
+        }
+        let Some(moved) = event.action.as_deref().and_then(Moved::by) else {
+            return;
+        };
+        // Dispatching here would change whether the key counts as handled.
+        window.defer(cx, move |window, cx| {
+            let Some(focus) = window.focused(cx) else {
+                return;
+            };
+            let before = taken_scroll_count(cx);
+            focus.dispatch_action(&RevealFocus::moved(moved), window, cx);
+            let count = taken_scroll_count(cx);
+            if count == before {
+                return;
+            }
+            // The scroll is laid out in the next frame. A key that changed
+            // nothing draws none, and its note must not outlive that frame
+            // and claim a later scroll of the application.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, cx| forget_taken_scrolls(count, cx));
+            });
+        });
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Target {
     bounds: Bounds<Pixels>,
@@ -62,14 +168,27 @@ struct Target {
 // geometry live in GPUI's painted tree, including reused cached subtrees.
 #[derive(Action, Clone, Default, PartialEq)]
 #[action(no_json, no_register)]
-struct RevealFocus(Cell<Option<Target>>);
+struct RevealFocus {
+    target: Cell<Option<Target>>,
+    /// Set when a key moved the selection or the caret instead of the focus.
+    moved: Option<Moved>,
+}
 
-fn on_reveal(window: &mut Window, f: impl Fn(&RevealFocus, &mut Window) + 'static) {
+impl RevealFocus {
+    fn moved(moved: Moved) -> Self {
+        Self {
+            target: Cell::default(),
+            moved: Some(moved),
+        }
+    }
+}
+
+fn on_reveal(window: &mut Window, f: impl Fn(&RevealFocus, &mut Window, &mut App) + 'static) {
     window.on_action(
         TypeId::of::<RevealFocus>(),
         move |action, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                f(action.downcast_ref().unwrap(), window);
+                f(action.downcast_ref().unwrap(), window, cx);
                 cx.propagate();
             }
         },
@@ -78,9 +197,9 @@ fn on_reveal(window: &mut Window, f: impl Fn(&RevealFocus, &mut Window) + 'stati
 
 pub(crate) fn control(bounds: Bounds<Pixels>, window: &mut Window) {
     let clip = window.content_mask().bounds;
-    on_reveal(window, move |request, _| {
-        if request.0.get().is_none() {
-            request.0.set(Some(Target { bounds, clip }));
+    on_reveal(window, move |request, _, _| {
+        if request.target.get().is_none() {
+            request.target.set(Some(Target { bounds, clip }));
         }
     });
 }
@@ -105,13 +224,30 @@ pub(crate) fn scroll_axes(child: &mut gpui::AnyElement) -> Option<ScrollbarAxis>
 }
 
 pub(crate) fn viewport(window: &mut Window, handle: Rc<dyn ScrollbarHandle>, axis: ScrollbarAxis) {
-    on_reveal(window, move |request, window| {
-        request.scroll(handle.as_ref(), axis, window);
+    on_reveal(window, move |request, window, cx| {
+        request.scroll(handle.as_ref(), axis, window, cx);
     });
 }
 
+/// Call `f` when a key moved the caret or the selection of a text area, whose
+/// scroll areas around it did not scroll for it.
+pub(crate) fn on_caret_moved<E: InteractiveElement>(
+    element: E,
+    f: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
+    element.on_action(move |request: &RevealFocus, window, cx| {
+        if request.moved.is_some() {
+            f(window, cx);
+        } else {
+            cx.propagate();
+        }
+    })
+}
+
 // A scrollbar decoration is a sibling of the content. Only its parent
-// participates in key dispatch, so Component attaches the handler there.
+// participates in key dispatch, so Component attaches the handler there. So
+// do its lists and tables, whose selection a key moves from outside the
+// viewport.
 impl crate::Scrollbar {
     #[doc(hidden)]
     pub fn bind_scroll_parent<E: InteractiveElement>(
@@ -120,15 +256,27 @@ impl crate::Scrollbar {
         axis: ScrollbarAxis,
     ) -> E {
         parent.on_action(move |request: &RevealFocus, window, cx| {
-            request.scroll(handle.as_ref(), axis, window);
+            request.scroll(handle.as_ref(), axis, window, cx);
             cx.propagate();
         })
     }
 }
 
 impl RevealFocus {
-    fn scroll(&self, handle: &dyn ScrollbarHandle, axis: ScrollbarAxis, window: &mut Window) {
-        let Some(mut target) = self.0.get() else {
+    fn scroll(
+        &self,
+        handle: &dyn ScrollbarHandle,
+        axis: ScrollbarAxis,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(moved) = self.moved {
+            if moved == Moved::Selection {
+                note_taken_scroll(handle, window, cx);
+            }
+            return;
+        }
+        let Some(mut target) = self.target.get() else {
             return;
         };
         let viewport = handle.viewport_bounds();
@@ -163,13 +311,14 @@ impl RevealFocus {
         }
         if next != offset {
             handle.set_offset(next);
+            note_taken_scroll(handle, window, cx);
             target.bounds.origin += next - offset;
             window.refresh();
         }
         // An outer viewport only needs to reveal the portion visible inside
         // this one, even when the control is larger than the inner viewport.
         target.bounds = target.bounds.intersect(&viewport);
-        self.0.set(Some(target));
+        self.target.set(Some(target));
     }
 }
 

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod key_scroll_tests;
 mod scrollable;
 
 pub use gpui_base::AutoScroll;

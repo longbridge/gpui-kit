@@ -1,0 +1,476 @@
+//! A key that scrolls a component shows its scrollbar, and a scroll the
+//! application makes does not, in every component that scrolls by keyboard.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
+    ParentElement as _, Pixels, Point, Render, ScrollStrategy, Styled as _, TestAppContext,
+    VisualTestContext, Window, div, point, px,
+};
+use gpui_base::TreeItem;
+
+use super::{ScrollbarHandle as _, ScrollbarMode};
+use crate::{
+    IndexPath, Root, Theme,
+    command::{Command, CommandItem, CommandState},
+    input::{Editor, EditorState, Textarea, TextareaState},
+    list::{List, ListDelegate, ListItem, ListState},
+    table::{Column, DataTable, TableDelegate, TableState},
+    text::{TextView, TextViewState},
+    tree::{Tree, TreeState},
+};
+
+const TEXT_LINES: usize = 60;
+
+/// A component in a 240 x 200 area.
+struct Case {
+    focus: FocusHandle,
+    render: Box<dyn Fn() -> AnyElement>,
+    offset: Box<dyn Fn(&App) -> Point<Pixels>>,
+    /// Scrolls it as an application does.
+    scroll: Box<dyn Fn(&mut Window, &mut App)>,
+}
+
+struct CaseView(Rc<Case>);
+
+impl Render for CaseView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(240.)).h(px(200.)).child((self.0.render)())
+    }
+}
+
+type Build = fn(&mut Window, &mut App) -> Case;
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn open(cx: &mut TestAppContext, build: Build) -> (Rc<Case>, &mut VisualTestContext) {
+    cx.update(crate::init);
+    cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx));
+    let mut case = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let built = Rc::new(build(window, cx));
+        case = Some(built.clone());
+        let view = cx.new(|_| CaseView(built));
+        Root::new(view, window, cx)
+    });
+    let case = case.unwrap();
+    cx.update(|window, cx| {
+        window.activate_window();
+        case.focus.focus(window, cx);
+    });
+    draw(cx);
+    draw(cx);
+    (case, cx)
+}
+
+/// Whether the scrollbar takes a press on its track: a hidden one leaves the
+/// press to the content, and the offset stays where it was.
+fn is_shown(at: Point<Pixels>, case: &Case, cx: &mut VisualTestContext) -> bool {
+    let before = cx.update(|_, cx| (case.offset)(cx));
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+    draw(cx);
+    let moved = cx.update(|_, cx| (case.offset)(cx)) != before;
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+    moved
+}
+
+/// Presses `keys` one by one, then checks the scrollbar at `track`.
+#[track_caller]
+fn assert_keys_show(cx: &mut TestAppContext, build: Build, keys: &str, track: Point<Pixels>) {
+    let (case, cx) = open(cx, build);
+    assert!(!is_shown(track, &case, cx), "hidden before any scroll");
+
+    let (case, cx) = open(cx, build);
+    let before = cx.update(|_, cx| (case.offset)(cx));
+    for key in keys.split(' ') {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+    }
+    assert_ne!(
+        cx.update(|_, cx| (case.offset)(cx)),
+        before,
+        "`{keys}` scrolls"
+    );
+    assert!(is_shown(track, &case, cx), "`{keys}` shows the scrollbar");
+}
+
+#[track_caller]
+fn assert_application_scroll_stays_hidden(
+    cx: &mut TestAppContext,
+    build: Build,
+    track: Point<Pixels>,
+) {
+    let (case, cx) = open(cx, build);
+    let before = cx.update(|_, cx| (case.offset)(cx));
+    // A key was the last input, but it scrolled nothing.
+    cx.simulate_keystrokes("shift");
+    cx.update(|window, cx| (case.scroll)(window, cx));
+    draw(cx);
+    assert_ne!(
+        cx.update(|_, cx| (case.offset)(cx)),
+        before,
+        "the application scrolls"
+    );
+    assert!(!is_shown(track, &case, cx), "the scrollbar stays hidden");
+}
+
+const RIGHT_EDGE: Point<Pixels> = point(px(235.), px(180.));
+const BOTTOM_EDGE: Point<Pixels> = point(px(200.), px(195.));
+
+struct Rows;
+
+impl ListDelegate for Rows {
+    type Item = ListItem;
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        60
+    }
+
+    fn set_selected_index(
+        &mut self,
+        _: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        Some(ListItem::new(ix.row).h(px(30.)))
+    }
+}
+
+fn list_case(searchable: bool, window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| ListState::new(Rows, window, cx).searchable(searchable));
+    Case {
+        focus: state.focus_handle(cx),
+        render: Box::new({
+            let state = state.clone();
+            move || List::new(&state).into_any_element()
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| state.read(cx).scroll_handle().offset()
+        }),
+        scroll: Box::new(move |window, cx| {
+            state.update(cx, |state, cx| {
+                state.scroll_to_item(IndexPath::new(12), ScrollStrategy::Top, window, cx)
+            })
+        }),
+    }
+}
+
+fn list(window: &mut Window, cx: &mut App) -> Case {
+    list_case(false, window, cx)
+}
+
+fn searchable_list(window: &mut Window, cx: &mut App) -> Case {
+    list_case(true, window, cx)
+}
+
+fn tree(_: &mut Window, cx: &mut App) -> Case {
+    let items: Vec<_> = (0..60)
+        .map(|ix| TreeItem::new(format!("{ix}"), format!("{ix}")))
+        .collect();
+    let state = cx.new(|cx| TreeState::new(cx).items(items));
+    Case {
+        focus: state.focus_handle(cx),
+        render: Box::new({
+            let state = state.clone();
+            move || {
+                Tree::new(&state, |ix, _, _, _, _| ListItem::new(ix).h(px(30.))).into_any_element()
+            }
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| state.read(cx).scroll_handle().offset()
+        }),
+        scroll: Box::new(move |_, cx| {
+            state.update(cx, |state, cx| {
+                state.scroll_to_item(12, ScrollStrategy::Top);
+                cx.notify();
+            })
+        }),
+    }
+}
+
+fn command(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    Case {
+        focus: state.focus_handle(cx),
+        render: Box::new({
+            let state = state.clone();
+            move || {
+                Command::new(&state)
+                    .max_h(px(150.))
+                    .items((0..60).map(|ix| CommandItem::new().label(format!("Item {ix}"))))
+                    .into_any_element()
+            }
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| state.read(cx).scroll_handle.offset()
+        }),
+        scroll: Box::new(move |_, cx| {
+            state.update(cx, |state, cx| {
+                state.scroll_handle.scroll_to_item(12, ScrollStrategy::Top);
+                cx.notify();
+            })
+        }),
+    }
+}
+
+struct Cells;
+
+impl TableDelegate for Cells {
+    fn columns_count(&self, _: &App) -> usize {
+        12
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        60
+    }
+
+    fn column(&self, ix: usize, _: &App) -> Column {
+        Column::new(format!("{ix}"), format!("{ix}")).width(px(80.))
+    }
+
+    fn render_td(
+        &mut self,
+        row: usize,
+        _: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().child(row.to_string())
+    }
+}
+
+fn table_of(state: Entity<TableState<Cells>>, sideways: bool, cx: &mut App) -> Case {
+    Case {
+        focus: state.focus_handle(cx),
+        render: Box::new({
+            let state = state.clone();
+            move || DataTable::new(&state).into_any_element()
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| {
+                let state = state.read(cx);
+                point(
+                    state.horizontal_scroll_handle.offset().x,
+                    state.vertical_scroll_handle.offset().y,
+                )
+            }
+        }),
+        scroll: Box::new(move |_, cx| {
+            state.update(cx, |state, cx| {
+                if sideways {
+                    state.scroll_to_col(5, cx);
+                } else {
+                    state.scroll_to_row(12, cx);
+                }
+                cx.notify();
+            })
+        }),
+    }
+}
+
+fn table_rows(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| TableState::new(Cells, window, cx));
+    table_of(state, false, cx)
+}
+
+fn table_columns(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| TableState::new(Cells, window, cx));
+    table_of(state, true, cx)
+}
+
+fn lines() -> String {
+    (0..TEXT_LINES).map(|ix| format!("Line {ix}\n")).collect()
+}
+
+fn textarea(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| TextareaState::new(window, cx).default_value(lines()));
+    Case {
+        focus: state.focus_handle(cx),
+        render: Box::new({
+            let state = state.clone();
+            move || Textarea::new(&state).h_full().into_any_element()
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| state.read(cx).scroll_offset()
+        }),
+        scroll: Box::new(move |_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_scroll_offset(point(px(0.), px(-200.)), cx)
+            })
+        }),
+    }
+}
+
+fn editor(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| EditorState::new(window, cx).default_value(lines()));
+    Case {
+        focus: state.focus_handle(cx),
+        render: Box::new({
+            let state = state.clone();
+            move || Editor::new(&state).h_full().into_any_element()
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| state.read(cx).scroll_offset()
+        }),
+        scroll: Box::new(move |_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_scroll_offset(point(px(0.), px(-200.)), cx)
+            })
+        }),
+    }
+}
+
+fn text_view(_: &mut Window, cx: &mut App) -> Case {
+    let text: String = (0..TEXT_LINES)
+        .map(|ix| match ix {
+            0 | 15 => format!("[Link {ix}](https://example.com/{ix})\n\n"),
+            _ => format!("Paragraph {ix}\n\n"),
+        })
+        .collect();
+    let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+    Case {
+        focus: state.read(cx).focus_handle().clone(),
+        render: Box::new({
+            let state = state.clone();
+            move || TextView::new(&state).scrollable(true).into_any_element()
+        }),
+        offset: Box::new({
+            let state = state.clone();
+            move |cx| super::ScrollbarHandle::offset(state.read(cx).list_state())
+        }),
+        scroll: Box::new(move |_, cx| {
+            state.update(cx, |state, cx| {
+                state.list_state().scroll_by(px(200.));
+                cx.notify();
+            })
+        }),
+    }
+}
+
+#[gpui::test]
+fn keys_show_the_scrollbar_of_a_list(cx: &mut TestAppContext) {
+    assert_keys_show(cx, list, "down pagedown pagedown", RIGHT_EDGE);
+    assert_keys_show(
+        cx,
+        list,
+        "down down down down down down down down",
+        RIGHT_EDGE,
+    );
+}
+
+/// The query input has the focus, outside the viewport of the list.
+#[gpui::test]
+fn keys_show_the_scrollbar_of_a_searchable_list(cx: &mut TestAppContext) {
+    let keys = "down down down down down down down down";
+    assert_keys_show(cx, searchable_list, keys, RIGHT_EDGE);
+}
+
+#[gpui::test]
+fn keys_show_the_scrollbar_of_a_tree(cx: &mut TestAppContext) {
+    assert_keys_show(
+        cx,
+        tree,
+        "down down down down down down down down",
+        RIGHT_EDGE,
+    );
+}
+
+#[gpui::test]
+fn keys_show_the_scrollbar_of_a_command(cx: &mut TestAppContext) {
+    assert_keys_show(
+        cx,
+        command,
+        "down down down down down down down down down",
+        RIGHT_EDGE,
+    );
+}
+
+#[gpui::test]
+fn keys_show_the_scrollbars_of_a_table(cx: &mut TestAppContext) {
+    assert_keys_show(cx, table_rows, "down pagedown pagedown", RIGHT_EDGE);
+    assert_keys_show(cx, table_columns, "right right right right", BOTTOM_EDGE);
+}
+
+#[gpui::test]
+fn keys_show_the_scrollbar_of_a_textarea(cx: &mut TestAppContext) {
+    assert_keys_show(cx, textarea, "pagedown pagedown", RIGHT_EDGE);
+}
+
+#[gpui::test]
+fn keys_show_the_scrollbar_of_an_editor(cx: &mut TestAppContext) {
+    assert_keys_show(cx, editor, "pagedown pagedown", RIGHT_EDGE);
+}
+
+#[gpui::test]
+fn tabbing_to_a_link_shows_the_scrollbar_of_a_text_view(cx: &mut TestAppContext) {
+    assert_keys_show(cx, text_view, "tab tab", RIGHT_EDGE);
+}
+
+#[gpui::test]
+fn scrolls_the_application_makes_show_no_scrollbar(cx: &mut TestAppContext) {
+    for build in [
+        list,
+        searchable_list,
+        tree,
+        command,
+        table_rows,
+        textarea,
+        editor,
+        text_view,
+    ] as [Build; 8]
+    {
+        assert_application_scroll_stays_hidden(cx, build, RIGHT_EDGE);
+    }
+    assert_application_scroll_stays_hidden(cx, table_columns, BOTTOM_EDGE);
+}
+
+/// Typing at the end of a text that is out of view scrolls to the caret, but
+/// moves it with no key binding.
+#[gpui::test]
+fn typing_shows_no_scrollbar(cx: &mut TestAppContext) {
+    let (case, cx) = open(cx, textarea);
+    cx.update(|window, cx| (case.scroll)(window, cx));
+    draw(cx);
+    let before = cx.update(|_, cx| (case.offset)(cx));
+    cx.simulate_input("a");
+    draw(cx);
+    assert_ne!(cx.update(|_, cx| (case.offset)(cx)), before);
+    assert!(!is_shown(RIGHT_EDGE, &case, cx));
+}
+
+/// A key that changes nothing draws no frame. The scroll after it is the
+/// application's, as when a table follows a new row.
+#[gpui::test]
+fn a_key_that_scrolls_nothing_claims_no_later_scroll(cx: &mut TestAppContext) {
+    let build: Build = |window, cx| {
+        let state = cx.new(|cx| TableState::new(Cells, window, cx).row_selectable(false));
+        table_of(state, false, cx)
+    };
+    let (case, cx) = open(cx, build);
+    cx.simulate_keystrokes("down");
+    while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {}
+    cx.update(|window, cx| (case.scroll)(window, cx));
+    draw(cx);
+    assert!(cx.update(|_, cx| (case.offset)(cx)).y < px(0.));
+    assert!(!is_shown(RIGHT_EDGE, &case, cx));
+}

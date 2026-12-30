@@ -24,7 +24,7 @@ use crate::{
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
-    scroll::Scrollbar,
+    scroll::{Scrollbar, ScrollbarAxis},
     styled::concentric_radius,
     v_flex, v_virtual_list,
 };
@@ -159,7 +159,7 @@ struct MatchedItem {
 pub struct CommandState {
     focus_handle: FocusHandle,
     query_input: Entity<InputState>,
-    scroll_handle: VirtualListScrollHandle,
+    pub(crate) scroll_handle: VirtualListScrollHandle,
     model: CommandModel,
     rows: Vec<CommandRow>,
     row_sizes: Rc<Vec<Size<Pixels>>>,
@@ -1389,6 +1389,11 @@ impl Render for CommandState {
             .test_support()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            // The keys arrive here, around the viewport they scroll.
+            .map(|this| {
+                let scroll_handle = Rc::new(self.scroll_handle.clone());
+                Scrollbar::bind_scroll_parent(this, scroll_handle, ScrollbarAxis::Vertical)
+            })
             .on_action(cx.listener(Self::on_action_select_up))
             .on_action(cx.listener(Self::on_action_select_down))
             .on_action(cx.listener(Self::on_action_confirm))

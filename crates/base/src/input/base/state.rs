@@ -3640,6 +3640,21 @@ impl<M: InputModeKind> InputBaseState<M> {
             && self.content_height_f64() > f64::from(f32::from(self.input_bounds.size.height))
     }
 
+    /// A key moved the caret, so the scrollbar shows if the text follows it.
+    fn note_key_scroll(&self, window: &Window, cx: &mut App) {
+        // A supplied scrollbar knows the viewport with its padding, the
+        // default one the viewport of the scroll handle.
+        let viewports = [
+            Some(self.scroll_handle.bounds()),
+            self.editor_scrollbar_snapshot
+                .get()
+                .map(|snapshot| snapshot.viewport()),
+        ];
+        for viewport in viewports.into_iter().flatten() {
+            crate::scroll_bounce::note_taken_scroll_in(viewport, window, cx);
+        }
+    }
+
     pub(super) fn effective_scroll_y_f64(&self) -> f64 {
         let handle_y = self.scroll_handle.offset().y;
         if handle_y != self.last_synced_handle_y.get() {
@@ -6734,6 +6749,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .on_action(window.listener_for(&entity, InputBaseState::page_down))
                     .on_action(window.listener_for(&entity, InputBaseState::add_cursor_above))
                     .on_action(window.listener_for(&entity, InputBaseState::add_cursor_below))
+                    .map(|this| {
+                        let entity = entity.clone();
+                        crate::reveal_tab_focus::on_caret_moved(this, move |window, cx| {
+                            entity.update(cx, |state, cx| state.note_key_scroll(window, cx))
+                        })
+                    })
             })
             .on_action(window.listener_for(&entity, InputBaseState::on_action_select_all))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_start_of_line))

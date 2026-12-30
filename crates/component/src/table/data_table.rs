@@ -7,7 +7,7 @@ use crate::{
         SelectPageUp, SelectPrevColumn, SelectUp,
     },
     input::SelectAll,
-    scroll::ScrollbarMode,
+    scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode},
     table::{TableDelegate, TableState},
 };
 use gpui::{
@@ -16,6 +16,7 @@ use gpui::{
     prelude::FluentBuilder,
 };
 use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
+use std::rc::Rc;
 
 const CONTEXT: &'static str = "DataTable";
 pub(super) fn init(cx: &mut App) {
@@ -248,6 +249,9 @@ where
         let bordered = self.options.bordered;
         let focus_ring_enabled = self.focus_ring_enabled;
         let focus_handle = self.state.focus_handle(cx);
+        let state = self.state.read(cx);
+        let vertical_scroll = Rc::new(state.vertical_scroll_handle.clone());
+        let horizontal_scroll = Rc::new(state.horizontal_scroll_handle.clone());
         let (role, rows_count, columns_count, multiple) = self.state.update(cx, |state, cx| {
             state.options = self.options;
             // A table that selects rows or cells is a grid.
@@ -282,6 +286,12 @@ where
             .aria_column_count(columns_count)
             .size_full()
             .key_context(CONTEXT)
+            // The keys arrive here, around the viewports they scroll.
+            .map(|this| {
+                let this =
+                    Scrollbar::bind_scroll_parent(this, vertical_scroll, ScrollbarAxis::Vertical);
+                Scrollbar::bind_scroll_parent(this, horizontal_scroll, ScrollbarAxis::Horizontal)
+            })
             .on_action(window.listener_for(&self.state, TableState::action_cancel))
             .on_action(window.listener_for(&self.state, TableState::action_select_next))
             .on_action(window.listener_for(&self.state, TableState::action_select_prev))
