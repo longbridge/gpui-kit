@@ -450,7 +450,11 @@ impl TabGroupSkin {
                     this.child(
                         Button::new("menu")
                             .icon(IconName::Ellipsis)
-                            .accessibility_label(t!("Dock.Panel Menu"))
+                            // Looked up only when it is read: the bar draws every frame.
+                            .when(
+                                window.is_a11y_active() || cfg!(feature = "test-support"),
+                                |this| this.accessibility_label(t!("Dock.Panel Menu")),
+                            )
                             .xsmall()
                             .ghost()
                             .tab_stop(false)

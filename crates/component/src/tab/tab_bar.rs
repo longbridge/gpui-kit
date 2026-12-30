@@ -1157,7 +1157,11 @@ impl RenderOnce for TabBar {
             .when(self.menu, |this| {
                 this.child(
                     Button::new("more")
-                        .accessibility_label(t!("Dock.All Tabs"))
+                        // Looked up only when it is read: the bar draws every frame.
+                        .when(
+                            window.is_a11y_active() || cfg!(feature = "test-support"),
+                            |this| this.accessibility_label(t!("Dock.All Tabs")),
+                        )
                         .debug_selector(|| "tab-bar-menu".into())
                         .xsmall()
                         .ghost()
