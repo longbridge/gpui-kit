@@ -359,13 +359,14 @@ fn extract_fold_ranges_in_rows(
     text: &Rope,
     rows: RangeInclusive<usize>,
 ) -> Vec<FoldRange> {
-    /// Collects from the children of the cursor's node, and leaves the cursor on that node.
+    /// Collects from the children of the cursor's node, and leaves the cursor on one of them.
+    /// Returns false if the node has none, and the cursor stays.
     fn collect(
         cursor: &mut tree_sitter::TreeCursor,
         text: &Rope,
         rows: &RangeInclusive<usize>,
         ranges: &mut Vec<FoldRange>,
-    ) {
+    ) -> bool {
         // A node can have thousands of children, as a file or a JSON array does, so seek the
         // first one that can reach `rows` rather than visit them all on every edit. The seek
         // skips a node that ends at its point, and one ending at the start of the row above
@@ -385,7 +386,7 @@ fn extract_fold_ranges_in_rows(
             rows_back = rows_back * 2 + 1;
         };
         if !has_child {
-            return;
+            return false;
         }
         while has_child {
             let node = cursor.node();
@@ -401,12 +402,14 @@ fn extract_fold_ranges_in_rows(
                     if let Some(range) = fold_range_for_node(node, text) {
                         ranges.push(range);
                     }
-                    collect(cursor, text, rows, ranges);
+                    if collect(cursor, text, rows, ranges) {
+                        cursor.goto_parent();
+                    }
                 }
             }
             has_child = cursor.goto_next_sibling();
         }
-        cursor.goto_parent();
+        true
     }
 
     let mut ranges = Vec::new();
