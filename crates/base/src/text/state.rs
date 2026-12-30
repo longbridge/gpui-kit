@@ -1069,6 +1069,7 @@ impl TextViewState {
     /// end and let the same text runs as on screen decide what is selected.
     pub(super) fn can_skip_offscreen_text(&self, bounds: Bounds<Pixels>, cx: &App) -> bool {
         if self.scrollable
+            || self.hit_testable
             || self.parsed_content.document.blocks.len() < 32
             || self.max_lines.is_some()
             || self.pending_reveal.is_some()
@@ -4291,6 +4292,74 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_clipped_reply_keeps_caret_bounds_beyond_the_viewport(cx: &mut TestAppContext) {
+            let source = (0..60)
+                .map(|i| format!("row{i} `c{i}` end"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let handle = ScrollHandle::new();
+            let (state, cx) = window(&source, Container::Div(handle.clone()), cx);
+            state.update(cx, |state, cx| state.set_hit_testable(true, cx));
+            draw(cx);
+
+            let caret = |row: &str, cx: &mut VisualTestContext| {
+                let offset = source.find(row).unwrap() + 1;
+                state.read_with(cx, |state, _| {
+                    state
+                        .bounds_for_source_offset(offset, CaretAffinity::Downstream)
+                        .unwrap_or_else(|| panic!("no caret for {row}"))
+                })
+            };
+            let viewport = handle.bounds();
+            assert!(caret("c59", cx).top() > viewport.bottom());
+            handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+            cx.update(|window, _| window.refresh());
+            draw(cx);
+            assert!(caret("row0", cx).bottom() < viewport.top());
+            assert!(caret("c59", cx).top() < viewport.bottom());
+        }
+
+        #[gpui::test]
+        fn a_clipped_reply_copies_before_the_next_paint(cx: &mut TestAppContext) {
+            use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
+            let source = (0..60)
+                .map(|i| format!("row{i} `c{i}` end"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let handle = ScrollHandle::new();
+            let (state, cx) = window(&source, Container::Div(handle.clone()), cx);
+            let start = state.read_with(cx, |s, _| s.selection_adapter.text_position("row0 ", 1));
+            let end = point(
+                start.x,
+                handle.max_offset().y + handle.bounds().bottom() + px(20.),
+            );
+            let immediate = cx.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position: start,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                crate::TextSelection::selected_text(window, cx)
+            });
+            draw(cx);
+            let painted = cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+            assert!(painted.contains("row59"), "{painted:?}");
+            assert_eq!(immediate, painted);
+        }
+
+        #[gpui::test]
         fn a_clipped_reply_copies_across_offscreen_flows(cx: &mut TestAppContext) {
             use gpui::{Modifiers, MouseButton, point};
             let source = (0..80)
@@ -4318,9 +4387,27 @@ mod tests {
             let end = state.read_with(cx, |state, _| {
                 state.selection_adapter.text_position("row79 end", 5)
             });
-            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            let (immediate, immediate_range) = cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                (
+                    crate::TextSelection::selected_text(window, cx),
+                    state.read(cx).selected_source_range(),
+                )
+            });
             draw(cx);
             let copy = cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+            assert_eq!(immediate, copy);
+            assert_eq!(
+                immediate_range,
+                state.read_with(cx, |s, _| s.selected_source_range())
+            );
             assert!(copy.contains("row40 end"), "{copy:?}");
             assert!(
                 copy.trim().starts_with("w0 end") && copy.trim().ends_with("row79"),
