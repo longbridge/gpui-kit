@@ -797,6 +797,21 @@ Input:
     zh-CN: 增加
     zh-HK: 增加
     zh-TW: 增加
+  Search:
+    en: Search
+    ar: "بحث"
+    da: "Søg"
+    de: "Suchen"
+    es: "Buscar"
+    fr: "Rechercher"
+    ja: "検索"
+    ko: "검색"
+    pt-BR: "Buscar"
+    ru: "Поиск"
+    uk: "Пошук"
+    zh-CN: 搜索
+    zh-HK: 搜索
+    zh-TW: 搜尋
   Replace:
     en: Replace
     ar: "استبدال"
