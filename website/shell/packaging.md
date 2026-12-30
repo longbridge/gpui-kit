@@ -97,14 +97,15 @@ curl -fsSL https://example.com/clock/install.sh | sh  # made with --download-url
 
 For the second form, publish `install.sh` and the archive together at that URL — a release's assets, or any static host. `install.sh` makes sure `gpui-shell` is available first, so the first launch does not wait for a download, then writes only under `~/.local`, without sudo:
 
-| Path                                                    | What                                       |
-| ------------------------------------------------------- | ------------------------------------------ |
-| `~/.local/share/com.example.clock/`                     | the launcher and `app/`                    |
-| `~/.local/bin/clock`                                    | a link to the launcher                     |
-| `~/.local/share/applications/com.example.clock.desktop` | the launcher entry                         |
-| `~/.local/share/icons/hicolor/<size>x<size>/apps/`      | the icon, with `--icon`                    |
+| Path                                                    | What                                         |
+| ------------------------------------------------------- | -------------------------------------------- |
+| `~/.local/share/gpui-shell/bundles/com.example.clock/`  | the launcher, `app/`, and the icon with `--icon` |
+| `~/.local/bin/clock`                                    | a link to the launcher                       |
+| `~/.local/share/applications/com.example.clock.desktop` | the launcher entry                           |
 
-Running it again updates the installed copy: the new copy is made first, and the old one is restored if the swap fails. It refuses to replace a linked installation or a `~/.local/bin/clock` it did not create. `sh install.sh --uninstall` removes these files; the application's saved data, kept under its `id`, and the shared `gpui-shell` stay.
+Running it again updates the installed copy: the new copy is made first, and the old one is restored if the swap fails. It refuses to replace a linked installation, or a `~/.local/bin/clock` or desktop entry it did not create. `sh install.sh --uninstall` removes these files; the application's saved data, kept under its `id`, and the shared `gpui-shell` stay.
+
+Bundles made with `gpui-shell` 1.2.0 or earlier installed into `~/.local/share/com.example.clock/` instead. Updating or uninstalling with a newer `install.sh` removes its launcher and `app/`, and leaves the other files in that directory alone. An older `install.sh` does not recognize the new location, so uninstall before going back to one.
 
 ### Windows
 
