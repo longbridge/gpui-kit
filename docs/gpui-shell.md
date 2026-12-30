@@ -3147,6 +3147,13 @@ credentialed request onto an unlisted path or host. An HTTP-only grant does not
 also grant TCP or WebSocket access to its host. A `WebView` page is a `GET` of
 its URL and needs the same grant (§14.8).
 
+**A host is granted by name, not by address.** The name is compared as written
+and then resolved by the system, so granting a name trusts whoever runs its DNS:
+the name may resolve to loopback or to an address on the local network, and the
+runtime connects to it. Private addresses are not refused, because a service on
+the user's own network is a legitimate thing to grant. A user approving a
+manifest should read each host as "whatever this name points to".
+
 **Capability is permission; contribution is behavior.** Commands, panels, key
 bindings, settings, and themes are registered from script, never declared a
 second time here. A permission has to be shown to a user and approved before any
@@ -3196,6 +3203,18 @@ comes from the manifest and nowhere else; the two directories it is anchored to
 come from the host and nowhere else. A relative path is anchored to the plugin
 directory; an absolute path is taken as written, and is exactly the case a host
 policy or an approval prompt exists to gate.
+
+A root that reads as inside the plugin directory (`./data`, `${pluginDir}/data`,
+`./a/../b`) must still be inside it once links are followed. The plugin's files
+come with the plugin, so `./data` may be a link to anywhere, and nothing in the
+manifest would show it. Such a root is refused at every `fs` call with an error
+naming `capabilities.fs.read` or `capabilities.fs.write`. It is checked on each
+call because a link can take the directory's place while the plugin runs. Every
+other root may be, or lead through, a link, because the manifest names the place
+itself: an absolute path, one under `${homeDir}` or `${dataDir}`, and one that
+leaves with `..` in plain sight, such as `../shared`. In that last kind `..` undoes
+the name written before it, so `./link/../../shared` opens `../shared` whatever
+`link` points at.
 
 `${homeDir}` is the user's home directory (`HOME`, or `USERPROFILE`), so an
 application that manages the user's own files — `${homeDir}/.claude/skills` —
