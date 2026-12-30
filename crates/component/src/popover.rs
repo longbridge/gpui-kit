@@ -512,7 +512,10 @@ fn arrow_join_bounds(
 mod tests {
     use super::*;
     use crate::{button::Button, h_flex, theme::Theme};
-    use gpui::{Bounds, Context, MouseButton, Point, Render, div, point, px, size};
+    use gpui::{
+        AppContext as _, Bounds, Context, Focusable as _, MouseButton, Point, Render, div, point,
+        px, size,
+    };
     use gpui_base::Popup as BasePopup;
     use std::{cell::RefCell, rc::Rc};
 
@@ -929,6 +932,59 @@ mod tests {
         // A change callback reports state transitions, not redundant dismissal
         // requests. The base host may see both paths, but only the first closes.
         assert_eq!(&*changes.borrow(), &[true, false]);
+    }
+
+    struct InputTriggerHarness {
+        input: gpui::Entity<crate::input::InputState>,
+        open: bool,
+        changes: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Render for InputTriggerHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let changes = self.changes.clone();
+            Popover::new("search-popover")
+                .default_open(self.open)
+                .trigger(crate::input::Input::new(&self.input).w(px(200.)))
+                .child(div().size(px(40.)))
+                .on_open_change(move |open, _, _| changes.borrow_mut().push(*open))
+        }
+    }
+
+    #[gpui::test]
+    fn an_input_trigger_types_a_space_and_submits_on_enter(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for open in [false, true] {
+            let (view, cx) = cx.add_window_view(|window, cx| InputTriggerHarness {
+                input: cx.new(|cx| crate::input::InputState::new(window, cx)),
+                open,
+                changes: Rc::default(),
+            });
+            let submits = Rc::new(RefCell::new(0));
+            let _subscription = cx.update(|_, cx| {
+                let submits = submits.clone();
+                let input = view.read(cx).input.clone();
+                cx.subscribe(&input, move |_, event: &crate::input::InputEvent, _| {
+                    if matches!(event, crate::input::InputEvent::PressEnter { .. }) {
+                        *submits.borrow_mut() += 1;
+                    }
+                })
+            });
+            cx.update(|window, cx| {
+                crate::test_redraw(window, cx);
+                view.read(cx).input.focus_handle(cx).focus(window, cx);
+                crate::test_redraw(window, cx);
+            });
+            for key in ["a", "space", "b", "enter"] {
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| crate::test_redraw(window, cx));
+            }
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.input.read(cx).value(), "a b", "open: {open}");
+                assert!(view.changes.borrow().is_empty(), "open: {open}");
+            });
+            assert_eq!(*submits.borrow(), 1, "open: {open}");
+        }
     }
 
     struct DefaultOpenHarness;

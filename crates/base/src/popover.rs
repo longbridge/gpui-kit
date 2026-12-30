@@ -13,13 +13,24 @@ use crate::{
 };
 
 const CONTEXT: &str = "Popover";
+/// The popover without a focused text input, which types or submits with
+/// Enter and Space itself.
+const ACTIVATE_CONTEXT: &str = "Popover && !Input";
 const CONTENT_CONTEXT: &str = "PopoverContent";
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
-        KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
-        KeyBinding::new("space", Confirm { secondary: false }, Some(CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            Confirm { secondary: false },
+            Some(ACTIVATE_CONTEXT),
+        ),
+        KeyBinding::new(
+            "space",
+            Confirm { secondary: false },
+            Some(ACTIVATE_CONTEXT),
+        ),
         KeyBinding::new("escape", Cancel, Some(CONTENT_CONTEXT)),
         // The content is still a descendant of the trigger's dispatch node.
         // Leave activation to its controls, not the trigger or an outer dialog.
@@ -246,9 +257,10 @@ type ContentBuilder =
 
 /// An unstyled popover owning trigger interaction, open state, dismissal, and focus.
 ///
-/// Enter and Space on the trigger toggle the popover. Inside its content, those
-/// keys belong to the focused control instead; Escape dismisses the popover and
-/// restores the previous focus.
+/// Enter and Space on the trigger toggle the popover, unless the trigger is a
+/// text input, which keeps both keys. Inside the content, those keys belong to
+/// the focused control instead; Escape dismisses the popover and restores the
+/// previous focus.
 #[derive(IntoElement)]
 pub struct Popover {
     id: ElementId,
@@ -419,6 +431,16 @@ impl RenderOnce for Popover {
             .on_action({
                 let state = state.clone();
                 move |_: &Confirm, window, cx| {
+                    // Enter in an input inside a dialog is the dialog's confirm,
+                    // which passes through here on its way up.
+                    if window
+                        .context_stack()
+                        .iter()
+                        .any(|context| context.contains("Input"))
+                    {
+                        cx.propagate();
+                        return;
+                    }
                     state.update(cx, |state, cx| state.toggle_open(window, cx));
                     cx.notify(parent_view_id);
                 }
@@ -777,6 +799,164 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert!(cx.debug_bounds("keyboard-popover-content").is_some());
+    }
+
+    /// Enter and Space toggle a popover from its button, open or closed.
+    #[gpui::test]
+    fn enter_and_space_toggle_from_a_button_trigger(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for key in ["enter", "space"] {
+            let (view, cx) = cx.add_window_view(|_, cx| KeyboardPopoverHarness {
+                trigger_focus: cx.focus_handle(),
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            for open in [true, false] {
+                cx.update(|window, cx| {
+                    view.read(cx).trigger_focus.clone().focus(window, cx);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                assert_eq!(
+                    cx.debug_bounds("keyboard-popover-content").is_some(),
+                    open,
+                    "{key}"
+                );
+            }
+        }
+    }
+
+    struct InputTriggerHarness {
+        input: gpui::Entity<crate::input::InputState>,
+        textarea: gpui::Entity<crate::input::TextareaState>,
+        multi_line: bool,
+        default_open: bool,
+        dialog: Option<FocusHandle>,
+        changes: Rc<RefCell<Vec<bool>>>,
+        confirms: Rc<RefCell<usize>>,
+    }
+
+    impl InputTriggerHarness {
+        fn focus(&self, cx: &App) -> FocusHandle {
+            if self.multi_line {
+                self.textarea.focus_handle(cx)
+            } else {
+                self.input.focus_handle(cx)
+            }
+        }
+
+        fn text(&self, cx: &App) -> String {
+            if self.multi_line {
+                self.textarea.read(cx).value().to_string()
+            } else {
+                self.input.read(cx).value().to_string()
+            }
+        }
+    }
+
+    impl Render for InputTriggerHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let changes = self.changes.clone();
+            let trigger = if self.multi_line {
+                crate::Textarea::new(&self.textarea).into_any_element()
+            } else {
+                crate::Input::new(&self.input).into_any_element()
+            };
+            let popover = Popover::new("input-popover")
+                .default_open(self.default_open)
+                .trigger_with(move |_, _, _| {
+                    div()
+                        .w(px(200.))
+                        .h(px(60.))
+                        .child(trigger)
+                        .into_any_element()
+                })
+                .content(|_, _, _| div().size(px(40.)))
+                .on_open_change(move |open, _, _| changes.borrow_mut().push(*open));
+            let Some(focus) = self.dialog.clone() else {
+                return popover.into_any_element();
+            };
+            let confirms = self.confirms.clone();
+            crate::Dialog::new(cx)
+                .open(true)
+                .focus_handle(focus)
+                .on_ok(move |_, _, _| {
+                    *confirms.borrow_mut() += 1;
+                    false
+                })
+                .popup(popover)
+                .into_any_element()
+        }
+    }
+
+    /// Types "a", Space, "b", Enter into an input that is a popover's trigger.
+    /// Returns its text, the popover's open changes and the dialog's confirms.
+    fn type_in_trigger(
+        multi_line: bool,
+        default_open: bool,
+        in_dialog: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (String, Vec<bool>, usize) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| InputTriggerHarness {
+            input: cx.new(|cx| crate::input::InputState::new(window, cx)),
+            textarea: cx.new(|cx| crate::input::TextareaState::new(window, cx)),
+            multi_line,
+            default_open,
+            dialog: in_dialog.then(|| cx.focus_handle()),
+            changes: Rc::default(),
+            confirms: Rc::default(),
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+        cx.update(|window, cx| view.read(cx).focus(cx).focus(window, cx));
+        draw(cx);
+        for key in ["a", "space", "b", "enter"] {
+            cx.simulate_keystrokes(key);
+            draw(cx);
+        }
+        view.read_with(cx, |view, cx| {
+            (
+                view.text(cx),
+                view.changes.borrow().clone(),
+                *view.confirms.borrow(),
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn an_input_trigger_keeps_enter_and_space(cx: &mut gpui::TestAppContext) {
+        for (multi_line, text) in [(false, "a b"), (true, "a b\n")] {
+            for default_open in [false, true] {
+                assert_eq!(
+                    type_in_trigger(multi_line, default_open, false, cx),
+                    (text.to_string(), vec![], 0),
+                    "multi-line: {multi_line}, open: {default_open}"
+                );
+            }
+        }
+    }
+
+    /// The dialog's confirm bubbles through the popover's handler.
+    #[gpui::test]
+    fn enter_in_an_input_trigger_confirms_the_dialog_around_it(cx: &mut gpui::TestAppContext) {
+        for default_open in [false, true] {
+            assert_eq!(
+                type_in_trigger(false, default_open, true, cx),
+                ("a b".to_string(), vec![], 1),
+                "open: {default_open}"
+            );
+        }
     }
 
     struct FocusRestoreHarness {
