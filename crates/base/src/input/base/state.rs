@@ -6835,6 +6835,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Actions only one mode handles are registered by that mode, where
         // `Self` is concrete enough to name its own entity type.
         M::register_actions(element, &entity, window)
+            // Leaves Enter and Space to whatever the input is the trigger of.
+            .when(!self.is_editable(), |this| {
+                this.key_context(if self.is_code_editor() {
+                    "Input mode=editor readonly"
+                } else {
+                    "Input readonly"
+                })
+            })
             .test_support()
             .track_focus(&self.focus_handle.clone().tab_stop(!self.disabled))
     }
