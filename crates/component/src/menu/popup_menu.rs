@@ -13,14 +13,15 @@ use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
     Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, WindowId, anchored, canvas, deferred,
+    div, prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription, Task};
 use gpui_base::{
     Align, LayoutDirection, LogicalStyledExt as _, Placement, Positioner, TestSupportExt as _,
 };
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -445,19 +446,63 @@ pub struct PopupMenu {
     _subscriptions: Vec<Subscription>,
 }
 
+thread_local! {
+    /// The windows with a [`WholeFrame`].
+    static WHOLE_FRAMES: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// One frame that draws all of a window, from the request until it is drawn.
+///
+/// A window has one at a time, so a page that builds its menu anew on every
+/// render does not ask for another in the frame it asked for, without end. The
+/// callbacks of the window own it: it goes with them when the window closes.
+struct WholeFrame(WindowId);
+
+impl WholeFrame {
+    fn request(window: &Window) {
+        let id = window.window_handle().window_id();
+        let is_new = WHOLE_FRAMES.with_borrow_mut(|windows| {
+            let is_new = !windows.contains(&id);
+            if is_new {
+                windows.push(id);
+            }
+            is_new
+        });
+        if is_new {
+            let frame = Self(id);
+            window.on_next_frame(move |window, _| {
+                window.refresh();
+                window.on_next_frame(move |_, _| drop(frame));
+            });
+        }
+    }
+}
+
+impl Drop for WholeFrame {
+    fn drop(&mut self) {
+        // The thread may be ending, with the list gone before the window.
+        let _ = WHOLE_FRAMES.try_with(|windows| windows.borrow_mut().retain(|id| *id != self.0));
+    }
+}
+
 /// Whether a `Positioner` places the menu that is rendering right now.
 ///
 /// GPUI Fast can draw a menu again without the `Positioner` around it, so there
 /// the answer is kept for as long as the menu is drawn at the same path. It is
-/// wrong for a menu that moves to the page at that path, and for one first drawn
-/// as a view in the popup is drawn again on its own.
+/// wrong for a menu that moves to the page at that path.
 fn placed_in_popup(window: &mut Window) -> bool {
     let placed = gpui_base::in_popup();
     if !cfg!(feature = "gpui-fast") {
         return placed;
     }
     window.with_global_id("placed-in-popup".into(), |id, window| {
-        window.with_element_state(id, |kept: Option<bool>, _| {
+        window.with_element_state(id, |kept: Option<bool>, window| {
+            // A menu in a sheet is limited anyway and has nothing to find out.
+            if kept.is_none() && !placed && !in_sheet(window) {
+                // The menu is new here, and may be in a popup that is not drawn
+                // with it. Once all of the window is drawn, the menu knows.
+                WholeFrame::request(window);
+            }
             let placed = placed || kept.unwrap_or(false);
             (placed, placed)
         })

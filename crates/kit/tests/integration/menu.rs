@@ -14,7 +14,7 @@ use gpui_kit::{
     MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
     ScrollDelta, StyleRefinement, TestAppContext, TouchPhase, Window, WindowHandle, actions,
     base::{Positioner, Root},
-    div, point,
+    deferred, div, point,
     prelude::*,
     px, size,
 };
@@ -1049,6 +1049,180 @@ fn a_menu_drawn_again_in_a_library_popup_is_limited_by_the_window(cx: &mut TestA
             })
             .unwrap();
         }
+    }
+}
+
+/// Where [`LateMenuHost`] puts its panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LateMenuPlace {
+    Page,
+    Popup,
+    DeferredPopup,
+    Sheet,
+}
+
+/// A view that shows its menu later, on its own.
+struct LateMenuPanel {
+    menu: Option<Entity<PopupMenu>>,
+}
+impl Render for LateMenuPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(160.)).h(px(700.)).children(self.menu.clone())
+    }
+}
+
+struct LateMenuHost {
+    panel: Entity<LateMenuPanel>,
+    place: LateMenuPlace,
+    renders: usize,
+}
+impl Render for LateMenuHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let popup = || {
+            Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                .margin(px(8.))
+                .child(self.panel.clone())
+        };
+        div().size_full().map(|this| match self.place {
+            LateMenuPlace::Page => this.child(self.panel.clone()),
+            LateMenuPlace::Popup => this.child(popup()),
+            LateMenuPlace::DeferredPopup => this.child(deferred(popup())),
+            LateMenuPlace::Sheet => this,
+        })
+    }
+}
+
+/// Runs what waits for the next frame, then draws it. Returns how much waited.
+fn next_frame(window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
+    cx.update_window(window, |_, window, cx| {
+        let waiting = window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+        waiting
+    })
+    .unwrap()
+}
+
+/// A menu that a view in an open popup shows later is limited without a change
+/// in anything else. GPUI Fast may draw only that view, so the menu asks for one
+/// frame of the whole window each time it appears. A menu that knows it is
+/// limited does not ask.
+#[gpui_kit::test]
+fn a_menu_shown_later_in_an_open_popup_is_limited_by_the_window(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for (place, height, renders_of_host) in [
+        (LateMenuPlace::Page, 566., [1, 1]),
+        (LateMenuPlace::Popup, 304., [1, 1]),
+        // Drawn with its host anyway, twice as its room is measured.
+        (LateMenuPlace::DeferredPopup, 304., [2, 1]),
+        (LateMenuPlace::Sheet, 304., [0, 0]),
+    ] {
+        let (window, host) = common::open_window(cx, Some(size(px(750.), px(320.))), |_, cx| {
+            let panel = cx.new(|_| LateMenuPanel { menu: None });
+            cx.new(|_| LateMenuHost {
+                panel,
+                place,
+                renders: 0,
+            })
+        });
+        let window = AnyWindowHandle::from(window);
+        let panel = host.read_with(cx, |host, _| host.panel.clone());
+        if place == LateMenuPlace::Sheet {
+            let panel = panel.clone();
+            cx.update_window(window, |_, window, cx| {
+                window.open_sheet(cx, move |sheet, _, _| sheet.child(panel.clone()));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            // Past the 150 ms entrance of the sheet.
+            cx.executor().advance_clock(Duration::from_millis(160));
+        }
+        for _ in 0..4 {
+            next_frame(window, cx);
+        }
+
+        let menu = cx
+            .update_window(window, |_, window, cx| {
+                PopupMenu::build(window, cx, |menu, _, _| ShortWindowMenus::items(menu, None))
+            })
+            .unwrap();
+        for opening in 0..2 {
+            let renders = host.read_with(cx, |host, _| host.renders);
+            panel.update(cx, |panel, cx| {
+                panel.menu = Some(menu.clone());
+                cx.notify();
+            });
+            for _ in 0..5 {
+                next_frame(window, cx);
+            }
+            assert_eq!(next_frame(window, cx), 0, "{place:?} waits for more frames");
+            if cfg!(feature = "gpui-fast") {
+                let whole = host.read_with(cx, |host, _| host.renders) - renders;
+                assert_eq!(
+                    whole, renders_of_host[opening],
+                    "{place:?}, opening {opening}"
+                );
+            }
+            cx.update_window(window, |_, window, _| {
+                let menu = window.find("popup-menu").bounds();
+                assert_eq!(menu.size.height, px(height), "{place:?}, {opening}");
+            })
+            .unwrap();
+
+            panel.update(cx, |panel, cx| {
+                panel.menu = None;
+                cx.notify();
+            });
+            next_frame(window, cx);
+        }
+
+        // The menu, then the window, is gone before the frame it asked for.
+        for close_window in [false, true] {
+            panel.update(cx, |panel, cx| {
+                panel.menu = Some(menu.clone());
+                cx.notify();
+            });
+            if close_window {
+                cx.update_window(window, |_, window, _| window.remove_window())
+                    .unwrap();
+                cx.run_until_parked();
+                continue;
+            }
+            panel.update(cx, |panel, cx| {
+                panel.menu = None;
+                cx.notify();
+            });
+            for _ in 0..3 {
+                next_frame(window, cx);
+            }
+            assert_eq!(next_frame(window, cx), 0, "{place:?}");
+        }
+    }
+}
+
+/// A page that builds a new menu on every render.
+struct RebuiltMenu;
+impl Render for RebuiltMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().child(PopupMenu::build(window, cx, |menu, _, _| {
+            ShortWindowMenus::items(menu, None)
+        }))
+    }
+}
+
+/// The frame that a new menu asks for builds another new menu, which must not
+/// ask again.
+#[gpui_kit::test]
+fn a_menu_built_on_every_render_does_not_draw_the_window_without_end(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, _) = common::open_window(cx, Some(size(px(750.), px(320.))), |_, cx| {
+        cx.new(|_| RebuiltMenu)
+    });
+    for _ in 0..4 {
+        next_frame(window.into(), cx);
+    }
+    for _ in 0..3 {
+        assert_eq!(next_frame(window.into(), cx), 0);
     }
 }
 
