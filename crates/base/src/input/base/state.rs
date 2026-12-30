@@ -3642,16 +3642,8 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// A key moved the caret, so the scrollbar shows if the text follows it.
     fn note_key_scroll(&self, window: &Window, cx: &mut App) {
-        // A supplied scrollbar knows the viewport with its padding, the
-        // default one the viewport of the scroll handle.
-        let viewports = [
-            Some(self.scroll_handle.bounds()),
-            self.editor_scrollbar_snapshot
-                .get()
-                .map(|snapshot| snapshot.viewport()),
-        ];
-        for viewport in viewports.into_iter().flatten() {
-            crate::scroll_bounce::note_taken_scroll_in(viewport, window, cx);
+        if let Some(snapshot) = self.editor_scrollbar_snapshot.get() {
+            crate::scroll_bounce::note_taken_scroll_in(snapshot.viewport(), window, cx);
         }
     }
 

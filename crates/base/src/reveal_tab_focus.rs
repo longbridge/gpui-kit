@@ -58,7 +58,8 @@ pub(crate) fn observe_navigation(window: &Window, cx: &mut App) -> Subscription 
     })
 }
 
-/// What a key moved, which a scroll area may follow.
+/// What a key moved, which a scroll area may follow. Keys that edit, such as
+/// moving a line, count as typing and are not among them.
 #[derive(Clone, Copy, PartialEq)]
 enum Moved {
     Selection,

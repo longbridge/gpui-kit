@@ -474,3 +474,43 @@ fn a_key_that_scrolls_nothing_claims_no_later_scroll(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| (case.offset)(cx)).y < px(0.));
     assert!(!is_shown(RIGHT_EDGE, &case, cx));
 }
+
+/// A key in one text and a scroll the application makes in another, in the
+/// same frame: only the text with the key follows the user.
+#[gpui::test]
+fn a_key_in_one_text_leaves_the_scrollbar_of_another_hidden(cx: &mut TestAppContext) {
+    let build: Build = |window, cx| {
+        let keyed = cx.new(|cx| TextareaState::new(window, cx).default_value(lines()));
+        let followed = cx.new(|cx| TextareaState::new(window, cx).default_value(lines()));
+        Case {
+            focus: keyed.focus_handle(cx),
+            render: Box::new({
+                let followed = followed.clone();
+                move || {
+                    div()
+                        .child(div().h(px(100.)).child(Textarea::new(&keyed).h_full()))
+                        .child(div().h(px(100.)).child(Textarea::new(&followed).h_full()))
+                        .into_any_element()
+                }
+            }),
+            offset: Box::new({
+                let followed = followed.clone();
+                move |cx| followed.read(cx).scroll_offset()
+            }),
+            scroll: Box::new(move |_, cx| {
+                followed.update(cx, |state, cx| {
+                    state.set_scroll_offset(point(px(0.), px(-200.)), cx)
+                })
+            }),
+        }
+    };
+    let (case, cx) = open(cx, build);
+    cx.update(|window, cx| {
+        let key = gpui::Keystroke::parse("pagedown").unwrap();
+        assert!(window.dispatch_keystroke(key, cx));
+        (case.scroll)(window, cx);
+    });
+    draw(cx);
+    assert!(cx.update(|_, cx| (case.offset)(cx)).y < px(0.));
+    assert!(!is_shown(RIGHT_EDGE, &case, cx));
+}

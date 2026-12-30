@@ -692,30 +692,32 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
         }
 
         let renderer = state.scrollbar_renderer.clone();
+        let padding_y_f64 = f64::from(f32::from(
+            snapshot.layout.bounds.size.height - snapshot.layout.scroll_viewport_size.height,
+        ));
+        let presentation = super::EditorScrollbarContext {
+            handle: scroll_handle,
+            viewport: snapshot.layout.bounds,
+            scroll_viewport: snapshot.layout.scroll_viewport_size,
+            content: snapshot.layout.scroll_size,
+            content_height_f64: snapshot.scroll_height_f64 + padding_y_f64,
+            scroll_y_f64: snapshot.scroll_y_f64,
+            axis: if snapshot.soft_wrap {
+                crate::ScrollbarAxis::Vertical
+            } else {
+                crate::ScrollbarAxis::Both
+            },
+            placement: snapshot.placement,
+        };
         let mut scrollbar = if let Some(renderer) = renderer {
-            let padding_y_f64 = f64::from(f32::from(
-                snapshot.layout.bounds.size.height - snapshot.layout.scroll_viewport_size.height,
-            ));
-            let presentation = super::EditorScrollbarContext {
-                handle: scroll_handle,
-                viewport: snapshot.layout.bounds,
-                scroll_viewport: snapshot.layout.scroll_viewport_size,
-                content: snapshot.layout.scroll_size,
-                content_height_f64: snapshot.scroll_height_f64 + padding_y_f64,
-                scroll_y_f64: snapshot.scroll_y_f64,
-                axis: if snapshot.soft_wrap {
-                    crate::ScrollbarAxis::Vertical
-                } else {
-                    crate::ScrollbarAxis::Both
-                },
-                placement: snapshot.placement,
-            };
             renderer(presentation, window, cx)
         } else {
+            // The context rather than the bare handle, which reports no
+            // viewport: the editor paints its own.
             if !snapshot.soft_wrap {
-                Scrollbar::new(&scroll_handle)
+                Scrollbar::new(&presentation)
             } else {
-                Scrollbar::vertical(&scroll_handle)
+                Scrollbar::vertical(&presentation)
             }
             .placement(snapshot.placement)
             .viewport_bounds(snapshot.layout.bounds)
