@@ -33,7 +33,6 @@ syntect = ["dep:syntect", "dep:two-face"]
 # Speech input: microphone capture and the system speech recognizer.
 speech = [
     "dep:cpal",
-    "dep:block2",
     "dep:objc2-speech",
     "dep:objc2-avf-audio",
     "dep:objc2-av-foundation",
@@ -219,6 +218,7 @@ core-text = "=21.0.0"
 # Native menu (NativeMenu) — drives AppKit NSMenu via objc2.
 raw-window-handle = { workspace = true }
 objc2 = "0.6"
+block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
     "NSApplication",
     "NSMenu",
@@ -229,9 +229,14 @@ objc2-app-kit = { version = "0.3", features = [
     "NSEvent",
     "NSImage",
 ] }
-objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSGeometry"] }
+objc2-foundation = { version = "0.3", features = [
+    "NSData",
+    "NSString",
+    "NSGeometry",
+    "NSRunLoop",
+    "block2",
+] }
 # Speech input (SystemRecognizer) — SFSpeechRecognizer via objc2.
-block2 = { version = "0.6", optional = true }
 objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "AVCaptureDevice",
