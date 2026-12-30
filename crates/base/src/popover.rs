@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, ElementId, EventEmitter, FocusHandle,
@@ -263,6 +263,7 @@ pub struct Popover {
     trigger: Option<TriggerBuilder>,
     content: Option<ContentBuilder>,
     mouse_button: MouseButton,
+    trigger_on_mouse_down: bool,
     overlay_closable: bool,
     on_open_change: Option<OpenChangeHandler>,
 }
@@ -282,6 +283,7 @@ impl Popover {
             trigger: None,
             content: None,
             mouse_button: MouseButton::Left,
+            trigger_on_mouse_down: true,
             overlay_closable: true,
             on_open_change: None,
         }
@@ -316,6 +318,17 @@ impl Popover {
 
     pub fn mouse_button(mut self, mouse_button: MouseButton) -> Self {
         self.mouse_button = mouse_button;
+        self
+    }
+
+    /// Set whether pressing the trigger toggles the popover, default is `true`.
+    ///
+    /// When `false`, the caller controls opening (for example from an input
+    /// trigger) and presses inside the trigger bounds are not treated as
+    /// outside clicks, while clicks outside both trigger and content and
+    /// `Escape` still dismiss the popover.
+    pub fn trigger_on_mouse_down(mut self, enabled: bool) -> Self {
+        self.trigger_on_mouse_down = enabled;
         self
     }
 
@@ -407,13 +420,20 @@ impl RenderOnce for Popover {
             return div().id("empty").into_any_element();
         };
         let parent_view_id = window.current_view();
+        let trigger_bounds = Rc::new(Cell::new(None));
+        let observed_trigger_bounds = trigger_bounds.clone();
+        let on_position = self.on_position;
+        let trigger_on_mouse_down = self.trigger_on_mouse_down;
         let popup = Popup::new(self.id, trigger(open, window, cx))
             .refine_style(&self.style)
             .anchor(self.anchor)
             .offset(self.offset)
             .when_some(self.boundary, |this, boundary| this.boundary(boundary))
-            .when_some(self.on_position, |this, callback| {
-                this.on_position(callback)
+            .on_position(move |position, trigger| {
+                observed_trigger_bounds.set(Some(trigger));
+                if let Some(callback) = &on_position {
+                    callback(position, trigger);
+                }
             })
             .key_context(CONTEXT)
             .on_action({
@@ -423,17 +443,19 @@ impl RenderOnce for Popover {
                     cx.notify(parent_view_id);
                 }
             })
-            .on_mouse_down(self.mouse_button, {
-                let state = state.clone();
-                move |_, window, cx| {
-                    cx.stop_propagation();
-                    state.update(cx, |state, cx| {
-                        if state.is_open() == open {
-                            state.toggle_open(window, cx);
-                        }
-                    });
-                    cx.notify(parent_view_id);
-                }
+            .when(self.trigger_on_mouse_down, |popup| {
+                popup.on_mouse_down(self.mouse_button, {
+                    let state = state.clone();
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        state.update(cx, |state, cx| {
+                            if state.is_open() == open {
+                                state.toggle_open(window, cx);
+                            }
+                        });
+                        cx.notify(parent_view_id);
+                    }
+                })
             });
         if !open {
             return popup.into_any_element();
@@ -458,7 +480,14 @@ impl RenderOnce for Popover {
             .when(self.overlay_closable, |this| {
                 this.on_mouse_down_out({
                     let state = state.clone();
-                    move |_, window, cx| {
+                    move |event, window, cx| {
+                        if !trigger_on_mouse_down
+                            && trigger_bounds
+                                .get()
+                                .is_some_and(|bounds| bounds.contains(&event.position))
+                        {
+                            return;
+                        }
                         if !state.read(cx).has_nested_popup(cx) {
                             state.update(cx, |state, cx| state.dismiss(window, cx));
                             cx.notify(parent_view_id);
@@ -901,5 +930,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    struct ControlledTriggerHarness {
+        open: bool,
+        trigger_clicks: Rc<Cell<usize>>,
+        changes: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Render for ControlledTriggerHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let trigger_clicks = self.trigger_clicks.clone();
+            let changes = self.changes.clone();
+            let view = cx.entity();
+            div().flex().items_start().size_full().child(
+                Popover::new("controlled-trigger-popover")
+                    .open(self.open)
+                    .trigger_on_mouse_down(false)
+                    .trigger_with(move |_, _, _| {
+                        div()
+                            .id("controlled-trigger")
+                            .size(px(40.))
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                trigger_clicks.set(trigger_clicks.get() + 1);
+                            })
+                            .into_any_element()
+                    })
+                    .content(|_, _, _| {
+                        div()
+                            .debug_selector(|| "controlled-trigger-content".into())
+                            .size(px(40.))
+                    })
+                    .on_open_change(move |open, _, cx| {
+                        changes.borrow_mut().push(*open);
+                        let open = *open;
+                        view.update(cx, |this, cx| {
+                            this.open = open;
+                            cx.notify();
+                        });
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn trigger_on_mouse_down_false_lets_trigger_own_clicks_and_keeps_outside_dismiss(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let trigger_clicks = Rc::new(Cell::new(0));
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view({
+            let trigger_clicks = trigger_clicks.clone();
+            let changes = changes.clone();
+            move |_, _| ControlledTriggerHarness {
+                open: false,
+                trigger_clicks,
+                changes,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Clicking the trigger while closed reaches the trigger without opening the popover.
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(trigger_clicks.get(), 1);
+        assert!(cx.debug_bounds("controlled-trigger-content").is_none());
+
+        // Opening via controlled state displays the content.
+        view.update(cx, |this, cx| {
+            this.open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("controlled-trigger-content").is_some());
+
+        // Clicking the trigger while open reaches the trigger and does not dismiss the popover.
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(trigger_clicks.get(), 2);
+        assert!(cx.debug_bounds("controlled-trigger-content").is_some());
+        assert!(changes.borrow().is_empty());
+
+        // Clicking outside both trigger and content dismisses the popover.
+        cx.simulate_click(point(px(300.), px(300.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("controlled-trigger-content").is_none());
+        assert_eq!(&*changes.borrow(), &[false]);
+
+        // Re-open and confirm Escape still dismisses the popover.
+        view.update(cx, |this, cx| {
+            this.open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("controlled-trigger-content").is_some());
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("controlled-trigger-content").is_none());
+        assert_eq!(&*changes.borrow(), &[false, false]);
     }
 }

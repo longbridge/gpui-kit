@@ -130,6 +130,7 @@ pub struct Popover {
     /// and measured to anchor the popup.
     trigger_style: Option<StyleRefinement>,
     mouse_button: MouseButton,
+    trigger_on_mouse_down: bool,
     appearance: bool,
     overlay_closable: bool,
     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
@@ -151,6 +152,7 @@ impl Popover {
             tracked_focus_handle: None,
             children: vec![],
             mouse_button: MouseButton::Left,
+            trigger_on_mouse_down: true,
             appearance: true,
             overlay_closable: true,
             default_open: false,
@@ -196,6 +198,17 @@ impl Popover {
     /// Set the mouse button to trigger the popover, default is `MouseButton::Left`.
     pub fn mouse_button(mut self, mouse_button: MouseButton) -> Self {
         self.mouse_button = mouse_button;
+        self
+    }
+
+    /// Set whether pressing the trigger toggles the popover, default is `true`.
+    ///
+    /// When `false`, the caller controls opening (for example from an input
+    /// trigger) and presses inside the trigger bounds are not treated as
+    /// outside clicks, while clicks outside both trigger and content and
+    /// `Escape` still dismiss the popover.
+    pub fn trigger_on_mouse_down(mut self, enabled: bool) -> Self {
+        self.trigger_on_mouse_down = enabled;
         self
     }
 
@@ -361,6 +374,7 @@ impl RenderOnce for Popover {
             .when_some(self.boundary, |this, boundary| this.boundary(boundary))
             .on_position(move |position, trigger| resolved.set(Some((position, trigger))))
             .mouse_button(self.mouse_button)
+            .trigger_on_mouse_down(self.trigger_on_mouse_down)
             .default_open(self.default_open)
             .overlay_closable(self.overlay_closable)
             .content(move |state, window, cx| {
@@ -518,15 +532,19 @@ mod tests {
 
     #[test]
     fn test_popover_builder_chaining() {
+        assert!(Popover::new("default").trigger_on_mouse_down);
+
         let popover = Popover::new("test")
             .anchor(Anchor::BottomCenter)
             .mouse_button(MouseButton::Right)
+            .trigger_on_mouse_down(false)
             .default_open(true)
             .appearance(false)
             .overlay_closable(false);
 
         assert_eq!(popover.anchor, Anchor::BottomCenter);
         assert_eq!(popover.mouse_button, MouseButton::Right);
+        assert!(!popover.trigger_on_mouse_down);
         assert!(popover.default_open);
         assert!(!popover.appearance);
         assert!(!popover.overlay_closable);
@@ -957,6 +975,36 @@ mod tests {
         cx.update(|window, cx| crate::test_redraw(window, cx));
         cx.update(|window, cx| crate::test_redraw(window, cx));
         assert!(cx.debug_bounds("default-open-content").is_some());
+    }
+
+    struct TriggerOnMouseDownHarness;
+
+    impl Render for TriggerOnMouseDownHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Popover::new("no-mouse-down-popover")
+                .trigger_on_mouse_down(false)
+                .trigger(Button::new("no-mouse-down-trigger").label("Trigger"))
+                .content(|_, _, _| {
+                    div()
+                        .debug_selector(|| "no-mouse-down-content".into())
+                        .size(px(40.))
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn trigger_on_mouse_down_is_forwarded_to_the_base_popover(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_base::GlobalState::init(cx);
+            cx.set_global(Theme::default());
+            init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| TriggerOnMouseDownHarness);
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        cx.simulate_click(point(px(20.), px(10.)), Default::default());
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        assert!(cx.debug_bounds("no-mouse-down-content").is_none());
     }
 
     struct DefaultOpenNestedPopoverHarness;
