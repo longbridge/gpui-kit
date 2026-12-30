@@ -984,6 +984,18 @@ impl EntityStore {
         self.len() == 0
     }
 
+    /// Every nested view this store holds.
+    #[cfg(test)]
+    pub(crate) fn views(&self) -> Vec<Entity<ScriptView>> {
+        self.records
+            .values()
+            .filter_map(|stored| match &stored.record {
+                Record::View { view, .. } => Some(view.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every focus handle this store holds, in creation order.
     ///
     /// Ordered because a test asserting *which* control the keyboard landed on

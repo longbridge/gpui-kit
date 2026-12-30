@@ -62,9 +62,9 @@ impl ScopePhase {
 }
 
 struct Frame {
-    window: *mut Window,
-    app: *mut App,
-    phase: ScopePhase,
+    /// `None` for a frame that carries only authority. See [`enter_authority`].
+    host: Option<HostPointers>,
+    phase: Option<ScopePhase>,
     generation: u64,
     /// An earlier call this frame also answers for, if any. See [`adopt`].
     adopted: Option<u64>,
@@ -81,6 +81,12 @@ struct Frame {
     application: Option<Rc<ApplicationGeneration>>,
     /// The VM this call entered. Async work inherits this exact runtime.
     runtime: Weak<ShellRuntime>,
+}
+
+#[derive(Clone, Copy)]
+struct HostPointers {
+    window: *mut Window,
+    app: *mut App,
 }
 
 thread_local! {
@@ -225,8 +231,7 @@ pub(crate) fn enter_application(
         let stack = stack.borrow();
         let frame = stack.last()?;
         Some((
-            frame.window,
-            frame.app,
+            frame.host,
             frame.phase,
             frame.policy.clone(),
             frame.runtime.clone(),
@@ -239,15 +244,14 @@ pub(crate) fn enter_application(
     });
     STACK.with(|stack| {
         stack.borrow_mut().push(Frame {
-            window: frame.0,
-            app: frame.1,
-            phase: frame.2,
+            host: frame.0,
+            phase: frame.1,
             generation,
             adopted: None,
             view: None,
-            policy: frame.3,
+            policy: frame.2,
             application: Some(application),
-            runtime: frame.4,
+            runtime: frame.3,
         });
     });
     Some((CallScopeGuard { _private: () }, generation))
@@ -270,9 +274,11 @@ fn enter_with_runtime_opt(
 
     STACK.with(|stack| {
         stack.borrow_mut().push(Frame {
-            window: window as *mut Window,
-            app: app as *mut App,
-            phase,
+            host: Some(HostPointers {
+                window: window as *mut Window,
+                app: app as *mut App,
+            }),
+            phase: Some(phase),
             generation,
             adopted: None,
             view,
@@ -283,6 +289,40 @@ fn enter_with_runtime_opt(
     });
 
     (CallScopeGuard { _private: () }, generation)
+}
+
+/// Opens a scope that names whose authority the code runs under and nothing
+/// else.
+///
+/// For script the host enters without a `Window`. Until the guard drops there
+/// is no host call: [`with_current`], [`with_current_app`] and [`with_context`]
+/// all refuse, also inside an outer call whose context they would answer with.
+pub(crate) fn enter_authority(
+    runtime: &Rc<ShellRuntime>,
+    policy: Rc<Policy>,
+    application: Option<Rc<ApplicationGeneration>>,
+) -> CallScopeGuard {
+    // The outer call's generation is kept so its time budget goes on counting.
+    let generation = current_generation().unwrap_or_else(|| {
+        NEXT_GENERATION.with(|next| {
+            let value = next.get();
+            next.set(value + 1);
+            value
+        })
+    });
+    STACK.with(|stack| {
+        stack.borrow_mut().push(Frame {
+            host: None,
+            phase: None,
+            generation,
+            adopted: None,
+            view: None,
+            policy,
+            application,
+            runtime: Rc::downgrade(runtime),
+        })
+    });
+    CallScopeGuard { _private: () }
 }
 
 /// Lets the innermost frame answer for an earlier call's `cx` as well as its own.
@@ -324,7 +364,7 @@ pub fn current_generation() -> Option<u64> {
 
 /// The phase of the innermost scope, if any.
 pub fn current_phase() -> Option<ScopePhase> {
-    STACK.with(|stack| stack.borrow().last().map(|frame| frame.phase))
+    STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.phase))
 }
 
 /// Runs `f` with the innermost scope's `App`, whatever its generation.
@@ -332,10 +372,10 @@ pub fn current_phase() -> Option<ScopePhase> {
 /// Used by conversions that need to read globals (theme tokens) while a script
 /// call is in progress. Returns `None` outside any scope.
 pub fn with_current_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    let app = STACK.with(|stack| stack.borrow().last().map(|frame| frame.app))?;
+    let host = STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.host))?;
     let _borrow = HostContextBorrow::acquire()?;
     // SAFETY: see the module header.
-    Some(f(unsafe { &mut *app }))
+    Some(f(unsafe { &mut *host.app }))
 }
 
 /// Runs `f` with the innermost scope's `Window` and `App`.
@@ -346,11 +386,10 @@ pub fn with_current_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// threaded through. Returns `None` outside any scope, which is the honest
 /// answer for "the script asked for this from nowhere".
 pub fn with_current<R>(f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
-    let pointers =
-        STACK.with(|stack| stack.borrow().last().map(|frame| (frame.window, frame.app)))?;
+    let host = STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.host))?;
     let _borrow = HostContextBorrow::acquire()?;
     // SAFETY: see the module header.
-    Some(f(unsafe { &mut *pointers.0 }, unsafe { &mut *pointers.1 }))
+    Some(f(unsafe { &mut *host.window }, unsafe { &mut *host.app }))
 }
 
 /// The policy the innermost scope runs under, if there is one.
@@ -391,20 +430,20 @@ pub fn with_context<R>(
     generation: u64,
     f: impl FnOnce(&mut Window, &mut App) -> R,
 ) -> Result<R, StaleContext> {
-    let pointers = STACK.with(|stack| {
+    let host = STACK.with(|stack| {
         stack
             .borrow()
             .last()
             .filter(|frame| frame.generation == generation || frame.adopted == Some(generation))
-            .map(|frame| (frame.window, frame.app))
+            .and_then(|frame| frame.host)
     });
 
-    match (pointers, HostContextBorrow::acquire()) {
+    match (host, HostContextBorrow::acquire()) {
         // SAFETY: see the module header. The frame is the innermost one, its
         // guard is therefore still alive, and nothing else can be holding these
         // borrows on this thread while the script is running.
-        (Some((window, app)), Some(_borrow)) => {
-            Ok(f(unsafe { &mut *window }, unsafe { &mut *app }))
+        (Some(host), Some(_borrow)) => {
+            Ok(f(unsafe { &mut *host.window }, unsafe { &mut *host.app }))
         }
         _ => Err(StaleContext),
     }

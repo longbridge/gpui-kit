@@ -842,14 +842,12 @@ impl PanelScript for ScriptPanelClass {
 
     /// The instance's own `serialize()`, if it has one.
     ///
-    /// No call scope is opened, and none can be: `Panel::dump` is a read, so
-    /// there is no `&mut Window` here. A `serialize()` that calls back into the
-    /// host therefore fails the way any host call outside a scope does, which
-    /// is the documented contract.
+    /// It runs under the panel's own policy but without a host call: `Panel::dump`
+    /// is a read, so there is no `&mut Window` here. A `serialize()` that calls
+    /// back into the host therefore fails, which is the documented contract.
     fn serialize(&self, view: &Entity<ScriptView>, cx: &App) -> Option<Json> {
         let runtime = self.runtime.upgrade()?;
-        let object = view.read(cx).object().clone();
-        runtime.call_panel_serialize(&object)
+        runtime.call_panel_serialize(view, cx)
     }
 
     fn deserialize(

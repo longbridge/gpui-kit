@@ -3709,11 +3709,19 @@ impl ShellRuntime {
 
     /// One panel's `serialize()`, or `None` for a panel that has none.
     ///
-    /// No scope is opened, and none can be: `Panel::dump` is a read, so there
-    /// is no `&mut Window` to open one with. A `serialize()` that calls back
-    /// into the host therefore fails the way any host call outside a scope
-    /// does, which is the contract this method's caller documents.
-    pub(super) fn call_panel_serialize(&self, object: &ViewObject) -> Option<serde_json::Value> {
+    /// `Panel::dump` is a read, so there is no `&mut Window` to open a host
+    /// call with. The scope carries the panel's own authority and nothing else:
+    /// a `serialize()` that calls back into the host fails, which is the
+    /// contract this method's caller documents, and one that reads its storage
+    /// or grant gets its own, whoever asked for the layout.
+    pub(super) fn call_panel_serialize(
+        self: &Rc<Self>,
+        view: &Entity<ScriptView>,
+        cx: &App,
+    ) -> Option<serde_json::Value> {
+        let view = view.read(cx);
+        let object = view.object();
+        let _guard = scope::enter_authority(self, view.policy(), view.application_generation());
         let produced = self.with_js_nested(|ctx| {
             let instance = object.value.clone().restore(ctx)?;
             let Some(serialize) = instance.get::<_, Option<Function>>("serialize")? else {
