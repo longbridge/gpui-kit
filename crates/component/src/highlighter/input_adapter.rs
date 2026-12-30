@@ -359,53 +359,61 @@ fn extract_fold_ranges_in_rows(
     text: &Rope,
     rows: RangeInclusive<usize>,
 ) -> Vec<FoldRange> {
+    /// Collects from the children of the cursor's node, and leaves the cursor on one of them.
+    /// Returns false if the node has none, and the cursor stays.
     fn collect(
-        node: tree_sitter::Node,
+        cursor: &mut tree_sitter::TreeCursor,
         text: &Rope,
         rows: &RangeInclusive<usize>,
         ranges: &mut Vec<FoldRange>,
-    ) {
-        let start = node.start_position().row;
-        let end = node.end_position().row;
-        // A node on one row has no child that spans two rows.
-        if end == start || end + 1 < *rows.start() || start > *rows.end() {
-            return;
+    ) -> bool {
+        // A node can have thousands of children, as a file or a JSON array does, so seek the
+        // first one that can reach `rows` rather than visit them all on every edit. The seek
+        // skips a node that ends at its point, and one ending at the start of the row above
+        // `rows` still counts, hence two rows up.
+        let row = rows.start().saturating_sub(2);
+        let mut rows_back = 0;
+        let mut has_child = loop {
+            let point = Point::new(row.saturating_sub(rows_back), 0);
+            if cursor.goto_first_child_for_point(point).is_some() {
+                break true;
+            }
+            // The seek also finds nothing if the point is in blank lines that end a hidden node,
+            // as between two Go functions. A seek from further up starts at an earlier child.
+            if rows_back >= row {
+                break cursor.goto_first_child();
+            }
+            rows_back = rows_back * 2 + 1;
+        };
+        if !has_child {
+            return false;
         }
-        if let Some(range) = fold_range_for_node(node, text) {
-            ranges.push(range);
+        while has_child {
+            let node = cursor.node();
+            // Only a named node folds, so do not read the rows of each comma.
+            if node.is_named() {
+                let start = node.start_position().row;
+                let end = node.end_position().row;
+                if start > *rows.end() {
+                    break;
+                }
+                // A node on one row has no child that spans two rows.
+                if end != start && end + 1 >= *rows.start() {
+                    if let Some(range) = fold_range_for_node(node, text) {
+                        ranges.push(range);
+                    }
+                    if collect(cursor, text, rows, ranges) {
+                        cursor.goto_parent();
+                    }
+                }
+            }
+            has_child = cursor.goto_next_sibling();
         }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            collect(child, text, rows, ranges);
-        }
+        true
     }
 
-    let root = tree.root_node();
     let mut ranges = Vec::new();
-    let mut cursor = root.walk();
-    // A file can have thousands of top-level nodes, so seek the first one that can reach `rows`
-    // rather than visit them all on every edit. The seek skips a node that ends at its point, and
-    // one ending at the start of the row above `rows` still counts, hence two rows up.
-    let row = rows.start().saturating_sub(2);
-    let mut rows_back = 0;
-    let mut has_child = loop {
-        let point = Point::new(row.saturating_sub(rows_back), 0);
-        if cursor.goto_first_child_for_point(point).is_some() {
-            break true;
-        }
-        // The seek also finds nothing if the point is in blank lines that end a hidden node, as
-        // between two Go functions. A seek from further up starts at an earlier child.
-        if rows_back >= row {
-            break cursor.goto_first_child();
-        }
-        rows_back = rows_back * 2 + 1;
-    };
-    while has_child && cursor.node().start_position().row <= *rows.end() {
-        if cursor.node().is_named() {
-            collect(cursor.node(), text, &rows, &mut ranges);
-        }
-        has_child = cursor.goto_next_sibling();
-    }
+    collect(&mut tree.walk(), text, &rows, &mut ranges);
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
     ranges
@@ -587,6 +595,21 @@ mod tests {
         assert_eq!(
             fold_spans_at("rust", &source, 150),
             vec![(147, 149), (150, 152)]
+        );
+    }
+
+    #[test]
+    fn rows_select_the_nested_nodes_that_touch_them() {
+        let source = format!("[\n{}  0\n]", "  {\n    \"a\": 1\n  },\n".repeat(100));
+        // The array, and the object on rows 151 to 153.
+        assert_eq!(
+            fold_spans_at("json", &source, 152),
+            vec![(0, 302), (151, 153)]
+        );
+        // The row after a node counts as one of the node's.
+        assert_eq!(
+            fold_spans_at("json", &source, 151),
+            vec![(0, 302), (148, 150), (151, 153)]
         );
     }
 
