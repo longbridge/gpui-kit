@@ -316,14 +316,19 @@ impl ShellRuntime {
         };
 
         let arena = std::mem::take(&mut *self.arena.borrow_mut());
+        let changes = scope::host_changes();
         owner.run(self, window, cx, |window, cx| {
             drain_runtime_jobs(self, window, cx)
         });
         *self.arena.borrow_mut() = arena;
 
-        if matches!(phase, ScopePhase::Render | ScopePhase::Layout) {
-            // GPUI drops a notify made while it draws, so what the jobs changed
-            // needs a frame of its own.
+        // GPUI drops a notify made while it draws, so what the jobs changed
+        // needs a frame of its own. Jobs that changed nothing must not ask for
+        // one: rows that `await` leave jobs again each time they are drawn, and
+        // the window would never come to rest.
+        if matches!(phase, ScopePhase::Render | ScopePhase::Layout)
+            && scope::host_changes() != changes
+        {
             let handle = window.window_handle();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.refresh());
@@ -859,7 +864,7 @@ fn host(ctx: &Ctx<'_>, api: &str) -> JsResult<Host> {
 
     let runtime = scope::current_runtime()
         .ok_or_else(|| js_error::type_error(ctx, &format!("{api} has no owning shell runtime")))?;
-    scope::with_context(generation, |window, app| Host {
+    scope::read_context(generation, |window, app| Host {
         window: window.window_handle(),
         app: app.to_async(),
         foreground: app.foreground_executor().clone(),
@@ -1705,7 +1710,7 @@ fn owner_from_options<'js>(
 
     let is_current = current
         .as_ref()
-        .and_then(|view| scope::with_current_app(|app| view.read(app).object().clone()))
+        .and_then(|view| scope::read_current_app(|app| view.read(app).object().clone()))
         .and_then(|object| object.restore(ctx).ok())
         .is_some_and(|object| &object == owner);
 

@@ -2602,7 +2602,7 @@ impl ShellRuntime {
                  view's init(), event handler or task",
             )
         })?;
-        let (parent_object, policy) = scope::with_current_app(|cx| {
+        let (parent_object, policy) = scope::read_current_app(|cx| {
             let parent = parent.read(cx);
             (parent.object().clone(), parent.policy())
         })
@@ -2828,6 +2828,7 @@ impl ShellRuntime {
             let Some(operation) = operation else {
                 break;
             };
+            scope::note_host_change();
             let result = (|| -> Result<()> {
                 match operation {
                     PendingNestedOperation::Create {
@@ -10017,22 +10018,31 @@ pub(crate) enum ContextBinding {
 impl ContextBinding {
     /// Refuses a `cx` that cannot speak for a live call, before any member acts.
     fn check(self, ctx: &Ctx<'_>) -> JsResult<()> {
-        self.with_app(ctx, |_| ())
+        match self {
+            Self::Call(generation) => scope::read_context(generation, |_, _| ()).ok(),
+            Self::Ambient => scope::read_current(|_, _| ()),
+        }
+        .ok_or_else(|| self.refusal(ctx))
     }
 
     /// The `App` of the call this `cx` speaks for.
     fn with_app<R>(self, ctx: &Ctx<'_>, body: impl FnOnce(&mut App) -> R) -> JsResult<R> {
         match self {
-            Self::Call(generation) => scope::with_context(generation, |_, app| body(app))
-                .map_err(|error| js_error::type_error(ctx, &error.to_string())),
-            Self::Ambient => scope::with_current_app(body).ok_or_else(|| {
-                js_error::type_error(
-                    ctx,
-                    "this cx has no host call to speak for. An async cx works inside the task \
-                     that owns it — from a handler the scheduler resumed — not from a bare \
-                     promise callback or after the task was cancelled.",
-                )
-            }),
+            Self::Call(generation) => scope::with_context(generation, |_, app| body(app)).ok(),
+            Self::Ambient => scope::with_current_app(body),
+        }
+        .ok_or_else(|| self.refusal(ctx))
+    }
+
+    fn refusal(self, ctx: &Ctx<'_>) -> rquickjs::Error {
+        match self {
+            Self::Call(_) => js_error::type_error(ctx, &scope::StaleContext.to_string()),
+            Self::Ambient => js_error::type_error(
+                ctx,
+                "this cx has no host call to speak for. An async cx works inside the task \
+                 that owns it — from a handler the scheduler resumed — not from a bare \
+                 promise callback or after the task was cancelled.",
+            ),
         }
     }
 }

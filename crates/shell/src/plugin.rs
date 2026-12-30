@@ -2961,6 +2961,60 @@ mod tests {
         assert!(!log.iter().any(|line| line.contains("a:b")), "{log:?}");
     }
 
+    /// Rows that leave a job each time they are drawn, beside another plugin's
+    /// rows. The jobs may read the host, and change nothing.
+    #[gpui::test]
+    fn rows_that_await_let_the_window_rest(cx: &mut TestAppContext) {
+        let rows = |body: &str| {
+            leaver(&format!(
+                r#"
+                render() {{
+                  return v_flex().size_full().child(
+                    v_virtual_list("rows", 1, 40, (index) => String(index), () => {{
+                      {body}
+                      return ["row"];
+                    }}));
+                }}
+                "#
+            ))
+        };
+        // Stops leaving jobs at some point, so that a failure is not a hang.
+        let awaits = rows(
+            r#"
+            globalThis.__drawn = (globalThis.__drawn ?? 0) + 1;
+            if (__drawn < 100) {
+              Promise.resolve().then(() => {
+                this.field.value();
+                this.cx.theme;
+                globalThis.__ran = (globalThis.__ran ?? 0) + 1;
+              });
+            }
+            "#,
+        );
+        let plain = rows("");
+        for (first, second) in [(&awaits, &plain), (&plain, &awaits), (&awaits, &awaits)] {
+            let mut stage = Stage::new(cx, first, second);
+            let drawn = "globalThis.__drawn";
+            let before = stage.runtime.evaluate::<u32>(drawn).expect("a count");
+            stage.context.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            stage.context.run_until_parked();
+            let after = stage.runtime.evaluate::<u32>(drawn).expect("a count");
+            assert!(before < 20 && after - before < 10, "{before}, then {after}");
+            // The frame above is the only one: another draw leaves its jobs to
+            // the next, so all but the last have run.
+            assert!(
+                stage
+                    .runtime
+                    .evaluate::<u32>("globalThis.__ran")
+                    .expect("a count")
+                    > 0
+            );
+        }
+    }
+
     #[gpui::test]
     fn a_throwing_job_does_not_stop_the_others_or_the_event(cx: &mut TestAppContext) {
         let a = leaver(
@@ -3060,7 +3114,9 @@ mod tests {
     fn a_job_left_in_a_closed_window_keeps_its_authority(cx: &mut TestAppContext) {
         let mut stage = Stage::new(cx, &leaver(LEAVES_IN_RENDER), &clicked(""));
         let a = stage.a.clone();
-        let other = cx.add_window(move |_, _| SideBySide(vec![a]));
+        // Untyped, as the typed handle keeps the root view borrowed while it is
+        // drawn below.
+        let other: gpui::AnyWindowHandle = cx.add_window(move |_, _| SideBySide(vec![a])).into();
         stage.context.run_until_parked();
         stage.take_log();
         let a = stage.a.clone();

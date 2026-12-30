@@ -667,12 +667,14 @@ OS process   strong security and crash-isolation boundary
 The default deployment is one runtime per independent application, with
 multiple mutually trusting views or plugins sharing it under separate policies.
 They share its globals too, so a policy decides which grant each host call uses
-and does not protect one plugin from another that sets out to misuse it. A host
-uses separate runtimes when applications need independent globals, memory
-ceilings, module caches, reload teardown or shutdown. Separate runtimes are
-stronger VM-state isolation, but they are not a security sandbox: all VMs and
-Rust bridges still live in one native process. Truly untrusted code needs a
-process boundary.
+and does not protect one plugin from another that sets out to misuse it. State
+handles of `gpui-base` answer only their own plugin; those of `gpui-component`,
+such as `CommandState`, cannot be guessed, but one passed on through a global
+works in the plugin that receives it. A host uses separate runtimes when
+applications need independent globals, memory ceilings, module caches, reload
+teardown or shutdown. Separate runtimes are stronger VM-state isolation, but they
+are not a security sandbox: all VMs and Rust bridges still live in one native
+process. Truly untrusted code needs a process boundary.
 
 #### The two sides
 
@@ -1684,6 +1686,11 @@ costs a check. If the window has closed the jobs keep their policy but have no
 host call; if the application was unloaded they run under a policy that permits
 nothing. The guarantee ends where a drain does: jobs beyond the bound below run in
 whichever call drains next.
+
+Jobs that run while a window draws ask for one more frame when they were given the
+host to change, as GPUI drops a notify made while it draws. Jobs that only read, or
+that never touch the host, ask for none. Rows that `await` leave a job each time
+they are drawn, and one more frame for each would keep the window drawing forever.
 
 A job that throws is reported and the drain continues; one broken continuation
 must not stop the others. The drain is bounded at 100,000 jobs so that

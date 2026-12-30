@@ -99,6 +99,21 @@ thread_local! {
     static STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static NEXT_GENERATION: Cell<u64> = const { Cell::new(1) };
     static HOST_CONTEXT_BORROWED: Cell<bool> = const { Cell::new(false) };
+    static HOST_CHANGES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How often script code was given the host to change.
+///
+/// Two equal answers mean that nothing between them can have notified a view:
+/// that takes a `&mut App`, and every way to one counts here. The reading calls
+/// ([`read_current`], [`read_context`]) hand out shared references and do not.
+pub(crate) fn host_changes() -> u64 {
+    HOST_CHANGES.with(Cell::get)
+}
+
+/// Counts a change the engine makes for script code with a context of its own.
+pub(crate) fn note_host_change() {
+    HOST_CHANGES.with(|changes| changes.set(changes.get().wrapping_add(1)));
 }
 
 struct HostContextBorrow;
@@ -150,19 +165,19 @@ pub fn enter(
     // host's default.
     let policy = view
         .as_ref()
-        .and_then(|view| with_current_app(|cx| view.read(cx).policy()))
+        .and_then(|view| read_current_app(|cx| view.read(cx).policy()))
         .or_else(current_policy)
         .unwrap_or_else(crate::policy::default);
 
     let runtime = view
         .as_ref()
-        .and_then(|view| with_current_app(|cx| view.read(cx).runtime()))
+        .and_then(|view| read_current_app(|cx| view.read(cx).runtime()))
         .or_else(current_runtime)
         .or_else(|| ShellRuntime::global(app));
 
     let application = view
         .as_ref()
-        .and_then(|view| with_current_app(|cx| view.read(cx).application_generation()))
+        .and_then(|view| read_current_app(|cx| view.read(cx).application_generation()))
         .flatten()
         .or_else(current_application_generation);
     enter_with_runtime_opt(
@@ -382,10 +397,7 @@ pub fn current_phase() -> Option<ScopePhase> {
 /// Used by conversions that need to read globals (theme tokens) while a script
 /// call is in progress. Returns `None` outside any scope.
 pub fn with_current_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    let host = STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.host))?;
-    let _borrow = HostContextBorrow::acquire()?;
-    // SAFETY: see the module header.
-    Some(f(unsafe { &mut *host.app }))
+    with_current(|_, app| f(app))
 }
 
 /// Runs `f` with the innermost scope's `Window` and `App`.
@@ -398,8 +410,25 @@ pub fn with_current_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 pub fn with_current<R>(f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
     let host = STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.host))?;
     let _borrow = HostContextBorrow::acquire()?;
+    note_host_change();
     // SAFETY: see the module header.
     Some(f(unsafe { &mut *host.window }, unsafe { &mut *host.app }))
+}
+
+/// Runs `f` with the innermost scope's `Window` and `App`, to read only.
+///
+/// For whatever changes nothing: a call made this way is known not to need
+/// another frame. See [`host_changes`].
+pub(crate) fn read_current<R>(f: impl FnOnce(&Window, &App) -> R) -> Option<R> {
+    let host = STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.host))?;
+    let _borrow = HostContextBorrow::acquire()?;
+    // SAFETY: see the module header.
+    Some(f(unsafe { &*host.window }, unsafe { &*host.app }))
+}
+
+/// [`read_current`] for what needs only the `App`.
+pub(crate) fn read_current_app<R>(f: impl FnOnce(&App) -> R) -> Option<R> {
+    read_current(|_, app| f(app))
 }
 
 /// The policy the innermost scope runs under, if there is one.
@@ -476,7 +505,7 @@ pub(crate) struct JobOwner {
 
 /// The innermost call as an owner of promise jobs, if there is one.
 pub(crate) fn job_owner() -> Option<JobOwner> {
-    let window = with_current(|window, _| window.window_handle());
+    let window = read_current(|window, _| window.window_handle());
     STACK.with(|stack| {
         stack.borrow().last().map(|frame| JobOwner {
             application: frame.application.clone(),
@@ -587,6 +616,25 @@ pub fn with_context<R>(
     generation: u64,
     f: impl FnOnce(&mut Window, &mut App) -> R,
 ) -> Result<R, StaleContext> {
+    let (host, _borrow) = context_of(generation)?;
+    note_host_change();
+    // SAFETY: see the module header. The frame is the innermost one, its guard
+    // is therefore still alive, and nothing else can be holding these borrows
+    // on this thread while the script is running.
+    Ok(f(unsafe { &mut *host.window }, unsafe { &mut *host.app }))
+}
+
+/// [`with_context`], to read only. See [`read_current`].
+pub(crate) fn read_context<R>(
+    generation: u64,
+    f: impl FnOnce(&Window, &App) -> R,
+) -> Result<R, StaleContext> {
+    let (host, _borrow) = context_of(generation)?;
+    // SAFETY: as in `with_context`.
+    Ok(f(unsafe { &*host.window }, unsafe { &*host.app }))
+}
+
+fn context_of(generation: u64) -> Result<(HostPointers, HostContextBorrow), StaleContext> {
     let host = STACK.with(|stack| {
         stack
             .borrow()
@@ -594,16 +642,7 @@ pub fn with_context<R>(
             .filter(|frame| frame.generation == generation || frame.adopted == Some(generation))
             .and_then(|frame| frame.host)
     });
-
-    match (host, HostContextBorrow::acquire()) {
-        // SAFETY: see the module header. The frame is the innermost one, its
-        // guard is therefore still alive, and nothing else can be holding these
-        // borrows on this thread while the script is running.
-        (Some(host), Some(_borrow)) => {
-            Ok(f(unsafe { &mut *host.window }, unsafe { &mut *host.app }))
-        }
-        _ => Err(StaleContext),
-    }
+    host.zip(HostContextBorrow::acquire()).ok_or(StaleContext)
 }
 
 /// The script used a `cx` that belongs to a call which has already returned.
