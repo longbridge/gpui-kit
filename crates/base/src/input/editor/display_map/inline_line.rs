@@ -1,6 +1,7 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
 use std::{ops::Range, rc::Rc};
+use unicode_bidi::Level;
 
 use super::bidi_caret::{BidiCaretMap, has_rtl, x_for_index_in_order};
 use super::cell_index::CellIndex;
@@ -55,7 +56,13 @@ enum Content {
 }
 impl From<ShapedLine> for InputLine {
     fn from(line: ShapedLine) -> Self {
-        let bidi = BidiCaretMap::new(&line, &line.text);
+        Self::in_paragraph(line, None)
+    }
+}
+impl InputLine {
+    /// A row shaped in the direction of `paragraph`, or in its own for `None`.
+    pub(crate) fn in_paragraph(line: ShapedLine, paragraph: Option<Level>) -> Self {
+        let bidi = BidiCaretMap::new(&line, &line.text, paragraph);
         Self {
             len: line.len,
             width: line.width,
@@ -64,8 +71,6 @@ impl From<ShapedLine> for InputLine {
             bidi,
         }
     }
-}
-impl InputLine {
     pub(crate) fn inline(text: SharedString, fragments: Vec<InlineFragment>) -> Self {
         let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
         Self {
@@ -176,6 +181,17 @@ impl InputLine {
             content: Content::Inline(Vec::new()),
             bidi: None,
         }
+    }
+    /// The source offset and left edge of each glyph of a row shaped in one piece.
+    #[cfg(all(test, any(not(windows), feature = "gpui-fast")))]
+    pub(crate) fn glyphs(&self) -> Vec<(usize, Pixels)> {
+        let Content::Text(line) = &self.content else {
+            return Vec::new();
+        };
+        let glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter());
+        glyphs
+            .map(|glyph| (glyph.index, glyph.position.x))
+            .collect()
     }
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
         if let Some(bidi) = &self.bidi {

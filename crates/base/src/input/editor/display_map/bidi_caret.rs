@@ -66,17 +66,19 @@ pub(crate) struct BidiCaretMap {
 }
 
 impl BidiCaretMap {
-    /// Builds the map for `layout`, shaped from `text`.
+    /// Builds the map for `layout`, shaped from `text` in a paragraph of the
+    /// direction of `paragraph`, or in that of `text` itself for `None`.
     ///
     /// Returns `None` for a line without right-to-left text whose glyphs are
     /// already in byte order: there GPUI's own lookups are exact and cheaper.
-    pub(crate) fn new(layout: &LineLayout, text: &str) -> Option<Self> {
+    pub(crate) fn new(layout: &LineLayout, text: &str, paragraph: Option<Level>) -> Option<Self> {
         let len = layout.len;
         if len == 0 {
             return None;
         }
 
-        let has_rtl = has_rtl(text);
+        // Punctuation of a right-to-left paragraph reads right to left on its own too.
+        let has_rtl = has_rtl(text) || paragraph.is_some_and(|level| level.is_rtl());
         let in_byte_order = layout
             .runs
             .iter()
@@ -87,7 +89,7 @@ impl BidiCaretMap {
             return None;
         }
 
-        let bidi = BidiInfo::new(text, None);
+        let bidi = BidiInfo::new(text, paragraph);
         if bidi.levels.is_empty() {
             return None;
         }
@@ -267,7 +269,8 @@ mod tests {
     }
 
     fn map(text: &str, glyphs: &[(usize, f32)], advance: f32) -> BidiCaretMap {
-        BidiCaretMap::new(&layout(text, glyphs, advance), text).expect("a bidi line has a map")
+        BidiCaretMap::new(&layout(text, glyphs, advance), text, None)
+            .expect("a bidi line has a map")
     }
 
     #[test]
@@ -279,7 +282,7 @@ mod tests {
         let empty = layout(text, &[], 0.);
         line.runs.extend(empty.runs.into_iter().chain(end.runs));
         line.width = end.width;
-        assert!(BidiCaretMap::new(&line, text).is_none());
+        assert!(BidiCaretMap::new(&line, text, None).is_none());
         for index in 0..=text.len() {
             assert_eq!(x_for_index_in_order(&line, index), line.x_for_index(index));
         }
@@ -289,7 +292,12 @@ mod tests {
     #[test]
     fn left_to_right_lines_need_no_map() {
         assert!(
-            BidiCaretMap::new(&layout("abc", &[(0, 0.), (1, 10.), (2, 20.)], 10.), "abc").is_none()
+            BidiCaretMap::new(
+                &layout("abc", &[(0, 0.), (1, 10.), (2, 20.)], 10.),
+                "abc",
+                None
+            )
+            .is_none()
         );
     }
 
@@ -302,6 +310,15 @@ mod tests {
         assert_eq!(map.x_for_index(2), px(0.));
         assert_eq!(map.closest_index_for_x(px(2.)), 2);
         assert_eq!(map.closest_index_for_x(px(8.)), 0);
+    }
+
+    #[test]
+    fn a_row_without_letters_follows_its_paragraph() {
+        let line = layout(".", &[(0, 0.)], 10.);
+        let map = BidiCaretMap::new(&line, ".", Some(Level::rtl())).unwrap();
+        assert_eq!(map.x_for_index(0), px(10.));
+        assert_eq!(map.x_for_index(1), px(0.));
+        assert!(BidiCaretMap::new(&line, ".", Some(Level::ltr())).is_none());
     }
 
     #[test]

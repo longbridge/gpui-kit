@@ -18,7 +18,8 @@ use gpui::{
 };
 use ropey::Rope;
 use smallvec::SmallVec;
-use std::{collections::BTreeSet, ops::Range, rc::Rc, time::Duration};
+use std::{collections::BTreeSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use unicode_bidi::{Direction, Level};
 use web_time::Instant;
 
 use crate::{
@@ -41,6 +42,10 @@ use super::{
 #[cfg(test)]
 #[path = "diagnostic_tests.rs"]
 mod diagnostic_tests;
+// On Windows official GPUI lays every line out from left to right.
+#[cfg(all(test, any(not(windows), feature = "gpui-fast")))]
+#[path = "wrapped_direction_tests.rs"]
+mod wrapped_direction_tests;
 
 const UNNECESSARY_DIAGNOSTIC_FADE_OUT: f32 = 0.5;
 
@@ -3780,7 +3785,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .display_map
                 .buffer_line_to_display_row_range(buffer_line)
                 .map(|rows| rows.start);
-            let mut shape = |range: &Range<usize>, window: &mut Window| {
+            let mut shape = |range: &Range<usize>,
+                             paragraph: Option<Level>,
+                             window: &mut Window| {
                 let line_runs = run_index.runs_for_range(run_offset, range);
                 let line_runs = if bg_segments.is_empty() {
                     line_runs
@@ -3795,15 +3802,19 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let sub_line: SharedString = line_text[range.clone()].to_string().into();
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
-                let mut shaped_line = window
-                    .text_system()
-                    .shape_line(sub_line, font_size, &line_runs, None);
+                let mut shaped_line = shape_row(sub_line, paragraph, font_size, &line_runs, window);
                 expand_tabs(&mut shaped_line, tab_stop);
 
                 line_has_background |= has_background(&line_runs);
                 shaped_line
             };
             let line_start = display_text.line_start_offset(buffer_line);
+            // A line in one row is a whole paragraph: the text system finds its direction.
+            let paragraph = if line_item.wrapped_lines.len() > 1 {
+                paragraph_level(&line_text)
+            } else {
+                None
+            };
 
             for (row, range) in line_item.wrapped_lines.iter().enumerate() {
                 let near_viewport = row == 0
@@ -3820,7 +3831,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let from = inlays.partition_point(|inlay| inlay.offset < line_start + range.start);
                 let to = inlays.partition_point(|inlay| inlay.offset < row_end);
                 if from == to {
-                    wrapped_lines.push(InputLine::from(shape(range, window)));
+                    // Tabs are only widened from left to right, so a row with one is not turned.
+                    let paragraph = paragraph
+                        .filter(|level| level.is_ltr() || !line_text[range.clone()].contains('\t'));
+                    let shaped_line = shape(range, paragraph, window);
+                    wrapped_lines.push(InputLine::in_paragraph(shaped_line, paragraph));
                     continue;
                 }
 
@@ -3834,7 +3849,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .chain([(range.end, None)]);
                 for (at, inlay) in stops {
                     if start < at {
-                        let text = shape(&(start..at), window);
+                        let text = shape(&(start..at), None, window);
                         let width = text.width;
                         fragments.push(InlineFragment {
                             range: start - range.start..at - range.start,
@@ -5796,6 +5811,61 @@ fn placeholder_line_runs<'a>(
     }
 
     result
+}
+
+/// The direction of a paragraph, from its first strong character (UAX #9, P2 and P3).
+/// `None` when it has none, or when the platform cannot shape a row in it.
+fn paragraph_level(text: &str) -> Option<Level> {
+    // On Windows official GPUI lays every line out from left to right.
+    if cfg!(all(windows, not(feature = "gpui-fast"))) {
+        return None;
+    }
+    match unicode_bidi::get_base_direction(text) {
+        Direction::Rtl => Some(Level::rtl()),
+        Direction::Ltr => Some(Level::ltr()),
+        Direction::Mixed => None,
+    }
+}
+
+/// Shape a row in the direction of its `paragraph`.
+///
+/// The text system takes the direction from the first strong character of what it is given.
+/// A row that would get another one is shaped after an invisible mark, which is taken out again.
+fn shape_row(
+    row: SharedString,
+    paragraph: Option<Level>,
+    font_size: Pixels,
+    runs: &[TextRun],
+    window: &Window,
+) -> ShapedLine {
+    let text_system = window.text_system();
+    let is_rtl = || unicode_bidi::get_base_direction(row.as_ref()) == Direction::Rtl;
+    let mark = match paragraph {
+        Some(level) if !row.is_empty() && level.is_rtl() != is_rtl() => {
+            if level.is_rtl() {
+                "\u{200F}"
+            } else {
+                "\u{200E}"
+            }
+        }
+        _ => return text_system.shape_line(row, font_size, runs, None),
+    };
+
+    let mut runs = runs.to_vec();
+    if let Some(run) = runs.first_mut() {
+        run.len += mark.len();
+    }
+    let marked = text_system.shape_line(format!("{mark}{row}").into(), font_size, &runs, None);
+    let (before, mut shaped_line) = marked.split_at(mark.len());
+    // The split moves the row to start at zero, but the last spaces of a right-to-left
+    // row can hang over that edge. Keep the row where it was shaped.
+    if let Some(layout) = Arc::get_mut(&mut *shaped_line) {
+        layout.width = marked.width;
+        for run in &mut layout.runs {
+            run.glyphs.translate(0, before.width);
+        }
+    }
+    shaped_line
 }
 
 /// Shape a line of the placeholder, which ends in an ellipsis when it is wider
