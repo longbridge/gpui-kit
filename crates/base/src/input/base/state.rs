@@ -6,10 +6,10 @@ use gpui::TextAlign;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UTF16Selection, WeakFocusHandle, Window, actions, div, point,
-    prelude::FluentBuilder as _, px,
+    KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UTF16Selection, WeakFocusHandle,
+    Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
 use ropey::{Rope, RopeSlice};
@@ -999,6 +999,23 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[inline]
     pub fn is_single_line(&self) -> bool {
         !M::MULTI_LINE
+    }
+
+    /// The key context of this input. `readonly` leaves Enter and Space to
+    /// whatever an input that cannot be edited is the trigger of.
+    ///
+    /// Built from its entries, as this runs every frame and parsing the same
+    /// text would copy each of them.
+    fn key_context(&self) -> KeyContext {
+        let mut context = KeyContext::default();
+        context.add(CONTEXT);
+        if self.is_code_editor() {
+            context.set("mode", "editor");
+        }
+        if !self.is_editable() {
+            context.add("readonly");
+        }
+        context
     }
 
     /// Whether this input is a source-code editor.
@@ -6588,7 +6605,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let element = div()
             .id(EDITOR_ELEMENT_ID)
-            .key_context(CONTEXT)
+            .key_context(self.key_context())
             .when_some(self.accessibility.as_ref(), |this, accessibility| {
                 this.when_some(accessibility.role, |this, role| this.role(role))
                     .when_some(accessibility.label.clone(), |this, label| {
@@ -6835,14 +6852,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Actions only one mode handles are registered by that mode, where
         // `Self` is concrete enough to name its own entity type.
         M::register_actions(element, &entity, window)
-            // Leaves Enter and Space to whatever the input is the trigger of.
-            .when(!self.is_editable(), |this| {
-                this.key_context(if self.is_code_editor() {
-                    "Input mode=editor readonly"
-                } else {
-                    "Input readonly"
-                })
-            })
             .test_support()
             .track_focus(&self.focus_handle.clone().tab_stop(!self.disabled))
     }
