@@ -4,6 +4,7 @@ use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::{ExtendBeyondWindow as _, extends_beyond_window, popup_room_height};
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
+use crate::sheet::in_sheet;
 use crate::styled::concentric_radius;
 use crate::window_border::{popup_must_avoid_shadow, window_frame_bounds};
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -12,14 +13,15 @@ use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
     Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, WindowId, anchored, canvas, deferred,
+    div, prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription, Task};
 use gpui_base::{
     Align, LayoutDirection, LogicalStyledExt as _, Placement, Positioner, TestSupportExt as _,
 };
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,7 +33,7 @@ const CONTEXT: &str = "PopupMenu";
 const SCROLL_TO_CHECKED_FRAMES: u8 = 4;
 
 /// Menus with more items than this count as `scrollable`: they stop at half
-/// the window's height. Shorter ones grow as tall as the window allows.
+/// the window's height. Shorter ones have no limit of their own.
 const SCROLLABLE_ITEM_COUNT: usize = 20;
 
 /// Distance kept between a menu and the window edge, as its popup keeps it.
@@ -410,6 +412,13 @@ pub struct PopupMenu {
     _type_select_timeout: Option<Task<()>>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
+    /// Whether this library shows the menu in a popup that no `Positioner`
+    /// places, as [`gpui_base::in_popup`] cannot tell that.
+    shown_in_popup: bool,
+    /// Whether the menu has to stay inside the window, as last rendered. A menu
+    /// that is part of the page may be what the window is sized to, and would
+    /// shrink with it on every draw.
+    limited_by_window: bool,
     /// The height the menu had room for when last drawn, where its layer may
     /// extend beyond the window: only known once it is placed.
     room_height: Option<Pixels>,
@@ -435,6 +444,69 @@ pub struct PopupMenu {
     priority: usize,
 
     _subscriptions: Vec<Subscription>,
+}
+
+thread_local! {
+    /// The windows with a [`WholeFrame`].
+    static WHOLE_FRAMES: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// One frame that draws all of a window, from the request until it is drawn.
+///
+/// A window has one at a time, so a page that builds its menu anew on every
+/// render does not ask for another in the frame it asked for, without end. The
+/// callbacks of the window own it: it goes with them when the window closes.
+struct WholeFrame(WindowId);
+
+impl WholeFrame {
+    fn request(window: &Window) {
+        let id = window.window_handle().window_id();
+        let is_new = WHOLE_FRAMES.with_borrow_mut(|windows| {
+            let is_new = !windows.contains(&id);
+            if is_new {
+                windows.push(id);
+            }
+            is_new
+        });
+        if is_new {
+            let frame = Self(id);
+            window.on_next_frame(move |window, _| {
+                window.refresh();
+                window.on_next_frame(move |_, _| drop(frame));
+            });
+        }
+    }
+}
+
+impl Drop for WholeFrame {
+    fn drop(&mut self) {
+        // The thread may be ending, with the list gone before the window.
+        let _ = WHOLE_FRAMES.try_with(|windows| windows.borrow_mut().retain(|id| *id != self.0));
+    }
+}
+
+/// Whether a `Positioner` places the menu that is rendering right now.
+///
+/// GPUI Fast can draw a menu again without the `Positioner` around it, so there
+/// the answer is kept for as long as the menu is drawn at the same path. It is
+/// wrong for a menu that moves to the page at that path.
+fn placed_in_popup(window: &mut Window) -> bool {
+    let placed = gpui_base::in_popup();
+    if !cfg!(feature = "gpui-fast") {
+        return placed;
+    }
+    window.with_global_id("placed-in-popup".into(), |id, window| {
+        window.with_element_state(id, |kept: Option<bool>, window| {
+            // A menu in a sheet is limited anyway and has nothing to find out.
+            if kept.is_none() && !placed && !in_sheet(window) {
+                // The menu is new here, and may be in a popup that is not drawn
+                // with it. Once all of the window is drawn, the menu knows.
+                WholeFrame::request(window);
+            }
+            let placed = placed || kept.unwrap_or(false);
+            (placed, placed)
+        })
+    })
 }
 
 impl PopupMenu {
@@ -468,6 +540,8 @@ impl PopupMenu {
             typed_prefix: String::new(),
             _type_select_timeout: None,
             scroll_handle: ScrollHandle::default(),
+            shown_in_popup: false,
+            limited_by_window: false,
             room_height: None,
             external_link_icon: true,
             size: Size::default(),
@@ -577,10 +651,16 @@ impl PopupMenu {
         self
     }
 
-    /// Set max height of the popup menu. The default is the height of the
-    /// window, and for a [`Self::scrollable`] menu half of it, at most
-    /// 28.125rem (450px at the default 16px rem). A menu taller than this or
-    /// than the window scrolls.
+    /// Set max height of the popup menu, from where it scrolls. The default for
+    /// a [`Self::scrollable`] menu is half the window's height, at most
+    /// 28.125rem (450px at the default 16px rem).
+    ///
+    /// A menu in a popup (a dropdown, a context menu, a submenu, the content of
+    /// a popover or of a [`Positioner`]) or in the body of a sheet is also never
+    /// taller than the window.
+    /// One that is part of the page, or that the application shows with GPUI's
+    /// `anchored`, has no such limit; set this on a scrollable one whose window
+    /// is sized to fit it.
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
         self
@@ -1159,10 +1239,18 @@ impl PopupMenu {
         }
     }
 
-    /// The tallest the menu may be, or `None` until that is known: a menu shown
-    /// beyond the window learns its room as it is drawn.
+    /// Mark the menu as shown in a popup, for one that no `Positioner` places.
+    pub(crate) fn set_shown_in_popup(&mut self) {
+        self.shown_in_popup = true;
+    }
+
+    /// The tallest the menu may be, or `None` if nothing limits it or that is
+    /// not known yet: a menu shown beyond the window learns its room as it is
+    /// drawn.
     fn height_limit(&self, window: &Window, cx: &App) -> Option<Pixels> {
-        let room = if extends_beyond_window(cx) {
+        let room = if !self.limited_by_window {
+            None
+        } else if extends_beyond_window(cx) {
             self.room_height
         } else {
             Some(window_frame_bounds(window).size.height)
@@ -2017,6 +2105,14 @@ impl Render for PopupMenu {
             .count();
         let mut position = 0;
 
+        self.limited_by_window = self.shown_in_popup
+            || self.parent_menu.is_some()
+            || placed_in_popup(window)
+            || in_sheet(window);
+        if !self.limited_by_window {
+            // Measured again in the next popup, which may have other room.
+            self.room_height = None;
+        }
         let height_limit = self.height_limit(window, cx);
 
         let has_left_icon = self
@@ -2096,13 +2192,14 @@ impl Render for PopupMenu {
             // scrollable content there and, with the container's padding added
             // on top, leave a menu that fits scrollable by that padding.
             .on_prepaint(move |bounds, window, cx| {
-                let room = extends_beyond_window(cx).then(|| popup_room_height(window));
                 let resizes = view.update(cx, |menu, cx| {
                     menu.bounds = bounds;
                     if let Some(parent) = menu.parent_menu.as_ref().and_then(|p| p.upgrade()) {
                         menu.side = side_of(bounds, parent.read(cx).bounds);
                     }
-                    room.is_some_and(|room| menu.update_room_height(room))
+                    menu.limited_by_window
+                        && extends_beyond_window(cx)
+                        && menu.update_room_height(popup_room_height(window))
                 });
                 if resizes {
                     let view = view.downgrade();
@@ -2517,9 +2614,8 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().child(
                     deferred(
-                        anchored()
-                            .position(point(px(20.), px(20.)))
-                            .snap_to_window_with_margin(WINDOW_MARGIN)
+                        Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                            .margin(WINDOW_MARGIN)
                             .child(self.menu.clone()),
                     )
                     .extend_beyond_window(cx),
@@ -2568,6 +2664,97 @@ mod tests {
         let (height, overflow) = open(None);
         assert_eq!(height, px(100.) - WINDOW_MARGIN * 2.);
         assert_eq!(height + overflow, full);
+    }
+
+    /// A menu that was in the page between two popups takes the room of the
+    /// second from its first frame, and keeps its highlighted item.
+    ///
+    /// The page needs another path for that. At the same path GPUI Fast cannot
+    /// tell the move from drawing the menu again on its own, so the menu stays
+    /// limited by the window.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_menu_back_from_the_page_takes_the_room_of_its_new_popup(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, size};
+
+        struct MenuHost {
+            menu: Entity<PopupMenu>,
+            in_popup: bool,
+            other_path: bool,
+        }
+
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let menu = self.menu.clone();
+                div().size_full().map(|this| {
+                    if self.in_popup {
+                        this.child(
+                            deferred(
+                                Positioner::corner(Anchor::TopLeft, point(px(20.), px(20.)))
+                                    .margin(WINDOW_MARGIN)
+                                    .child(menu),
+                            )
+                            .extend_beyond_window(cx),
+                        )
+                    } else if self.other_path {
+                        this.child(div().id("page").child(menu))
+                    } else {
+                        this.child(menu)
+                    }
+                })
+            }
+        }
+
+        cx.update(crate::init);
+        for other_path in [true, false] {
+            let (host, cx) = cx.add_window_view(|_, cx| MenuHost {
+                menu: cx.new(|cx| {
+                    (0..10).fold(PopupMenu::new(cx), |menu, ix| {
+                        menu.menu(format!("Item {ix}"), Box::new(CheckItem))
+                    })
+                }),
+                in_popup: true,
+                other_path,
+            });
+            cx.simulate_resize(size(px(400.), px(100.)));
+            let menu = host.read_with(cx, |host, _| host.menu.clone());
+            menu.update(cx, |menu, _| menu.selected_index = Some(3));
+
+            // The height on each of three frames after the move.
+            let mut show = |in_popup: bool, room: Pixels| {
+                cx.update(|window, cx| {
+                    let room = Bounds::new(Point::default(), size(px(800.), room));
+                    window.simulate_popup_room(Some(room));
+                    host.update(cx, |host, cx| {
+                        host.in_popup = in_popup;
+                        cx.notify();
+                    });
+                    window.refresh();
+                });
+                [(); 3].map(|_| {
+                    cx.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                        let height = menu.read(cx).bounds.size.height;
+                        window.simulate_next_frame(cx);
+                        height
+                    })
+                })
+            };
+
+            let limited = px(200.) - WINDOW_MARGIN * 2.;
+            assert_eq!(show(true, px(200.))[1..], [limited; 2]);
+            let in_page = show(false, px(200.))[2];
+            let in_roomy_popup = show(true, px(800.));
+            let full = in_roomy_popup[2];
+            assert!(full > limited, "{full:?}");
+            if other_path {
+                assert_eq!(in_page, full);
+                assert_eq!(in_roomy_popup, [full; 3]);
+            } else {
+                assert_eq!(in_page, px(100.) - WINDOW_MARGIN * 2.);
+            }
+            assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(3));
+        }
     }
 
     /// With room for the submenu but not for its parent's width on the
