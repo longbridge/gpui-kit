@@ -76,6 +76,16 @@ impl RenderOnce for Link {
         let href = self.href.clone();
         let on_click = self.on_click;
         let disabled = self.disabled;
+        let link = cx.theme().link;
+        // A missing state token resolves to the base link color. Preserve
+        // the existing pointer feedback when a state color equals the base.
+        let state_color = |color, fade| {
+            if color == link {
+                link.opacity(fade)
+            } else {
+                color
+            }
+        };
 
         div()
             .id(self.id)
@@ -85,12 +95,12 @@ impl RenderOnce for Link {
             .when(disabled, |this| this.opacity(0.5).cursor_not_allowed())
             .when(!disabled, |this| {
                 this.hover(|this| {
-                    this.text_color(cx.theme().link.opacity(0.8))
+                    this.text_color(state_color(cx.theme().link_hover, 0.8))
                         .text_decoration_1()
                         .text_decoration_color(cx.theme().link)
                 })
                 .active(|this| {
-                    this.text_color(cx.theme().link.opacity(0.6))
+                    this.text_color(state_color(cx.theme().link_active, 0.6))
                         .text_decoration_1()
                         .text_decoration_color(cx.theme().link)
                 })
@@ -142,6 +152,108 @@ mod tests {
                 )
                 .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
         }
+    }
+
+    #[gpui::test]
+    fn link_text_uses_the_hover_and_active_theme_colors(cx: &mut TestAppContext) {
+        assert_link_text_colors(
+            cx,
+            serde_json::json!({
+                "link": "#123456",
+                "link.hover": "#234567",
+                "link.active": "#345678"
+            }),
+            [
+                gpui::rgb(0x123456).into(),
+                gpui::rgb(0x234567).into(),
+                gpui::rgb(0x345678).into(),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn link_text_fades_when_state_colors_are_omitted(cx: &mut TestAppContext) {
+        let link: gpui::Hsla = gpui::rgb(0x123456).into();
+        assert_link_text_colors(
+            cx,
+            serde_json::json!({ "link": "#123456" }),
+            [link, link.opacity(0.8), link.opacity(0.6)],
+        );
+    }
+
+    #[gpui::test]
+    fn link_text_fades_when_state_colors_equal_the_base(cx: &mut TestAppContext) {
+        let link: gpui::Hsla = gpui::rgb(0x123456).into();
+        assert_link_text_colors(
+            cx,
+            serde_json::json!({
+                "link": "#123456",
+                "link.hover": "#123456",
+                "link.active": "#123456"
+            }),
+            [link, link.opacity(0.8), link.opacity(0.6)],
+        );
+    }
+
+    #[gpui::test]
+    fn link_text_uses_each_state_color_independently(cx: &mut TestAppContext) {
+        let link: gpui::Hsla = gpui::rgb(0x123456).into();
+        assert_link_text_colors(
+            cx,
+            serde_json::json!({ "link": "#123456", "link.hover": "#234567" }),
+            [link, gpui::rgb(0x234567).into(), link.opacity(0.6)],
+        );
+    }
+
+    fn assert_link_text_colors(
+        cx: &mut TestAppContext,
+        colors: serde_json::Value,
+        [rest, hover, active]: [gpui::Hsla; 3],
+    ) {
+        struct Probe(Rc<Cell<Option<gpui::Hsla>>>);
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let color = self.0.clone();
+                Link::new("link").size(px(100.)).child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| color.set(Some(window.text_style().color)),
+                    )
+                    .size_full(),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            let config = serde_json::from_value::<crate::ThemeConfig>(serde_json::json!({
+                "name": "Link colors",
+                "mode": "light",
+                "colors": colors
+            }))
+            .unwrap();
+            crate::Theme::global_mut(cx).apply_config(&Rc::new(config));
+        });
+        let color = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let color = color.clone();
+            move |_, _| Probe(color)
+        });
+        let draw =
+            |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let inside = point(px(10.), px(10.));
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, Modifiers::default());
+        draw(cx);
+        assert_eq!(color.get(), Some(rest));
+
+        cx.simulate_mouse_move(inside, None, Modifiers::default());
+        draw(cx);
+        assert_eq!(color.get(), Some(hover));
+
+        cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert_eq!(color.get(), Some(active));
     }
 
     #[gpui::test]
