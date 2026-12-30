@@ -175,6 +175,7 @@ pub struct SliderState {
     dragging: bool,
     /// The touch drag this slider claimed, while one is live.
     touch_drag: Option<TouchDrag>,
+    stacked_value: Option<SliderValue>,
 }
 
 /// A touch drag claimed by a slider.
@@ -199,6 +200,7 @@ impl SliderState {
             mapping: ValueMapping::default(),
             dragging: false,
             touch_drag: None,
+            stacked_value: None,
         }
     }
 
@@ -455,6 +457,27 @@ impl SliderState {
                     self.value_to_percentage(clamped_start)..self.value_to_percentage(clamped_end);
             }
         }
+    }
+
+    fn start_thumb_drag(&mut self) {
+        let stacked = self.value.is_range() && self.percentage.start == self.percentage.end;
+        self.stacked_value = stacked.then_some(self.value);
+    }
+
+    fn drag_thumb(
+        &mut self,
+        axis: Axis,
+        position: Point<Pixels>,
+        mut is_start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(value) = self.stacked_value {
+            self.value = value;
+            self.update_thumb_pos();
+            is_start = self.is_nearer_start(axis, position, cx);
+        }
+        self.update_value_by_position(axis, position, is_start, window, cx);
     }
 
     /// Update value by mouse position
@@ -949,6 +972,7 @@ impl RenderOnce for SliderTrack {
                                 window.prevent_default();
                                 let is_start = is_range
                                     && state.is_nearer_start(axis, event.start_position, cx);
+                                state.start_thumb_drag();
                                 state.touch_drag = Some(TouchDrag {
                                     start_position: event.start_position,
                                     is_start,
@@ -963,7 +987,7 @@ impl RenderOnce for SliderTrack {
                             cx.stop_propagation();
                             match event.phase {
                                 TouchPhase::Started | TouchPhase::Moved => {
-                                    state.update_value_by_position(
+                                    state.drag_thumb(
                                         axis,
                                         event.position,
                                         drag.is_start,
@@ -1155,26 +1179,26 @@ impl RenderOnce for SliderThumb {
             .test_support()
             .children(self.children)
             .when(!self.disabled, |this| {
-                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_drag(DragThumb((entity_id, start)), |drag, _, _, cx| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(&self.state, |state, _, _, cx| {
+                        state.start_thumb_drag();
                         cx.stop_propagation();
-                        cx.new(|_| drag.clone())
-                    })
-                    .on_drag_move(window.listener_for(
-                        &self.state,
-                        move |state, event: &DragMoveEvent<DragThumb>, window, cx| {
-                            let DragThumb((id, start)) = event.drag(cx);
-                            if *id == entity_id {
-                                state.update_value_by_position(
-                                    axis,
-                                    event.event.position,
-                                    *start,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        },
-                    ))
+                    }),
+                )
+                .on_drag(DragThumb((entity_id, start)), |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                })
+                .on_drag_move(window.listener_for(
+                    &self.state,
+                    move |state, event: &DragMoveEvent<DragThumb>, window, cx| {
+                        let DragThumb((id, start)) = event.drag(cx);
+                        if *id == entity_id {
+                            state.drag_thumb(axis, event.event.position, *start, window, cx);
+                        }
+                    },
+                ))
             })
             // A caller can give a thumb a role of its own, as for a range's thumbs.
             .a11y_disabled(self.disabled)
