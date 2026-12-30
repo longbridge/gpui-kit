@@ -190,6 +190,7 @@ fn fast_wrap(
     measured_wrap_ends(
         text,
         width,
+        px(0.),
         wrapping_indent,
         ends,
         &mut scratch.opportunities,
@@ -205,7 +206,7 @@ fn measured_wrap(
     scratch: &mut WrapScratch,
     mut measure: impl FnMut(&str) -> Pixels,
 ) -> MeasuredWrap {
-    measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
+    measured_wrap_ranges(text, width, px(0.), wrapping_indent, scratch, |range| {
         measure(&text[range])
     })
 }
@@ -214,6 +215,7 @@ fn measured_wrap(
 fn measured_wrap_ranges(
     text: &str,
     width: Pixels,
+    first_row_inset: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
     measure: impl FnMut(Range<usize>) -> Pixels,
@@ -222,6 +224,7 @@ fn measured_wrap_ranges(
     measured_wrap_ends(
         text,
         width,
+        first_row_inset,
         wrapping_indent,
         ends,
         &mut scratch.opportunities,
@@ -233,6 +236,7 @@ fn measured_wrap_ranges(
 fn measured_wrap_ends(
     text: &str,
     width: Pixels,
+    first_row_inset: Pixels,
     wrapping_indent: WrappingIndent,
     ends: GraphemeEnds<'_>,
     opportunities: &mut Vec<usize>,
@@ -261,11 +265,12 @@ fn measured_wrap_ends(
     let mut first = 0;
     let mut start = 0;
     while first < ends.len() {
-        let available = if start == 0 {
-            width
+        let reserved = if start == 0 {
+            first_row_inset
         } else {
-            width - indent_width
+            indent_width
         };
+        let available = width - reserved;
         // Probe legal word breaks first. Character-fit changes inside the same word do not
         // change the result, so they must not invalidate a cached line during a divider drag.
         // Bound word probes before shaping: a single word can span the entire remaining line.
@@ -280,11 +285,7 @@ fn measured_wrap_ends(
             if limit.is_some_and(|limit| end > limit) {
                 return None;
             }
-            Some(valid_widths.fits(
-                measure(start..end),
-                available,
-                if start == 0 { px(0.) } else { indent_width },
-            ))
+            Some(valid_widths.fits(measure(start..end), available, reserved))
         };
         let first_word =
             opportunities.partition_point(|&ix| ix <= start || (start == 0 && ix <= indent));
@@ -764,6 +765,7 @@ pub(crate) struct TextWrapper {
     font_size: Pixels,
     /// If is none, it means the text is not wrapped
     wrap_width: Option<Pixels>,
+    pub(super) first_row_inset: Pixels,
     wrapping_indent: WrappingIndent,
     /// Spaces per tab stop, so tabs are measured as they are drawn.
     tab_size: usize,
@@ -806,6 +808,7 @@ impl TextWrapper {
             font,
             font_size,
             wrap_width,
+            first_row_inset: px(0.),
             wrapping_indent: WrappingIndent::default(),
             tab_size: TabSize::default().tab_size,
             lines: SumTree::new(&()),
@@ -1153,6 +1156,20 @@ impl TextWrapper {
         stopped_at
     }
 
+    pub(super) fn set_first_row_inset(&mut self, inset: Pixels, cx: &mut App) {
+        self.first_row_inset = inset;
+        if self._initialized && self.wrap_width.is_some() {
+            // A zero-length edit rewraps just the first logical line.
+            self.update_wrapped(
+                &self.text.clone(),
+                &(0..0),
+                &Rope::new(),
+                Reuse::Measurements,
+                cx,
+            );
+        }
+    }
+
     pub(crate) fn set_wrapping_indent(&mut self, wrapping_indent: WrappingIndent, cx: &mut App) {
         if wrapping_indent == self.wrapping_indent {
             return;
@@ -1430,7 +1447,13 @@ impl TextWrapper {
         let mut char_widths = std::mem::take(&mut self.char_widths);
         #[cfg(test)]
         let fast_non_ascii = self.fast_non_ascii;
+        let first_row_inset = self.first_row_inset;
         let mut wrap_line = |line_str: &str, wrap_width: Pixels, line_start: usize| {
+            let inset = if line_start == 0 {
+                first_row_inset
+            } else {
+                px(0.)
+            };
             let mut fragments = Vec::new();
             let mut offset = 0;
             let mut inlays = Vec::new();
@@ -1468,10 +1491,13 @@ impl TextWrapper {
                 let first = spans.partition_point(|span| span.range.end <= line_start);
                 let last = spans.partition_point(|span| span.range.start < line_end);
                 let line_spans = &spans[first..last.max(first)];
-                if (!line_spans.is_empty() || !inlays.is_empty()) && !line_str.is_empty() {
+                if (inset > px(0.) || !line_spans.is_empty() || !inlays.is_empty())
+                    && !line_str.is_empty()
+                {
                     return measured_wrap_ranges(
                         line_str,
                         wrap_width,
+                        inset,
                         wrapping_indent,
                         &mut scratch,
                         |range| {
@@ -1547,6 +1573,10 @@ impl TextWrapper {
             }
             if offset < line_str.len() {
                 fragments.push(LineFragment::text(&line_str[offset..]));
+            }
+            if inset > px(0.) {
+                // Charge the first row without shifting any buffer offsets.
+                fragments.insert(0, LineFragment::element(inset, 0));
             }
             // Inline element widths retain the original wrapper; no safe interval is inferred.
             MeasuredWrap::uncached(
@@ -2296,6 +2326,7 @@ pub(crate) struct LineLayout {
     /// Extra left offset applied to continuation wrapped lines, used to reserve the first line's
     /// indentation when [`WrappingIndent::Same`] is used.
     pub(crate) wrap_indent: Pixels,
+    pub(crate) first_row_inset: Option<(crate::Side, Pixels)>,
     pub(crate) longest_width: Pixels,
     /// The edge this line's rows are aligned to.
     pub(crate) align: TextAlign,
@@ -2319,6 +2350,7 @@ impl LineLayout {
             is_placeholder: false,
             wrapped_lines: SmallVec::new(),
             wrap_indent: px(0.),
+            first_row_inset: None,
             whitespace_chars: Vec::new(),
             whitespace_indicators: None,
             has_background: false,
@@ -2373,12 +2405,21 @@ impl LineLayout {
             .wrapped_lines
             .get(line_index)
             .map_or(px(0.), |line| line.width);
-        self.line_indent(line_index) + self.aligned_x(width, content_width)
+        self.line_indent(line_index) + self.aligned_x(line_index, width, content_width)
     }
 
     /// Where a row of this `width` starts in `content_width`, by its alignment.
-    fn aligned_x(&self, width: Pixels, content_width: Pixels) -> Pixels {
-        match self.align {
+    fn aligned_x(&self, row: usize, width: Pixels, mut content_width: Pixels) -> Pixels {
+        let mut left = px(0.);
+        if row == 0
+            && let Some((side, inset)) = self.first_row_inset
+        {
+            if side.is_left() {
+                left = inset.min(content_width);
+            }
+            content_width -= inset;
+        }
+        left + match self.align {
             TextAlign::Left => px(0.),
             TextAlign::Center => (content_width - width).half().max(px(0.)),
             TextAlign::Right => (content_width - width).max(px(0.)),
@@ -2492,7 +2533,7 @@ impl LineLayout {
             if matches {
                 let content_width = last_layout.content_width;
                 let x = if self.is_placeholder {
-                    self.aligned_x(px(0.), content_width)
+                    self.aligned_x(i, px(0.), content_width)
                 } else {
                     line.x_for_index(offset.saturating_sub(acc_len)) + self.row_x(i, content_width)
                 };
@@ -3785,6 +3826,17 @@ mod tests {
         assert_eq!(english.start_align(), TextAlign::Left);
         let neutral = LineLayout::new().inline_lines(smallvec::smallvec![row("12 !", 30.)]);
         assert_eq!(neutral.start_align(), TextAlign::Left);
+    }
+
+    #[test]
+    fn first_row_inset_centers_text_in_the_remaining_space() {
+        let mut line = LineLayout::new();
+        line.align = TextAlign::Center;
+        for (side, x) in [(crate::Side::Left, 100.), (crate::Side::Right, 60.)] {
+            line.first_row_inset = Some((side, px(40.)));
+            assert_eq!(line.aligned_x(0, px(80.), px(240.)), px(x));
+            assert_eq!(line.aligned_x(1, px(80.), px(240.)), px(80.));
+        }
     }
 
     #[test]

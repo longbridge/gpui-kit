@@ -131,6 +131,50 @@ fn cached_resize_matches_cold_unicode_wrapping_at_fractional_thresholds() {
     }
 }
 
+#[gpui::test]
+fn first_row_inset_survives_resize_and_moves_with_the_start_of_the_document(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        let text = Rope::from("e\u{301}clair 世界\ne\u{301}clair 世界");
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(200.)));
+        wrapper.prepare_if_need(&text, cx);
+        wrapper.set_first_row_inset(px(250.5), cx);
+        let first = rows(&wrapper);
+        assert_eq!(
+            first[0].2,
+            [0.."e\u{301}".len(), "e\u{301}".len()..first[0].0]
+        );
+        assert_eq!(first[1].2.len(), 1);
+        for width in [400., 251., 100., 200.] {
+            wrapper.set_wrap_width(Some(px(width)), cx);
+            assert_cold(&wrapper, cx);
+        }
+        let mut edited = text.clone();
+        edited.replace(0..0, "\n");
+        wrapper.update(&edited, &(0..0), &Rope::from("\n"), cx);
+        assert_cold(&wrapper, cx);
+        assert_eq!(wrapper.len(), 3);
+        wrapper.update(&text, &(0..1), &Rope::new(), cx);
+        assert_eq!(rows(&wrapper), first);
+    });
+}
+
+#[gpui::test]
+fn first_row_inset_preserves_atomic_token_offsets(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = Rope::from("aTOKEN");
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(100.)));
+        wrapper.prepare_if_need(&text, cx);
+        wrapper.set_inline_metrics(vec![(1..6, px(70.))].into(), cx);
+        assert_eq!(wrapper.len(), 1);
+        wrapper.set_first_row_inset(px(50.), cx);
+        assert_eq!(rows(&wrapper)[0].2, [0..1, 1..6]);
+        wrapper.set_first_row_inset(px(0.), cx);
+        assert_eq!(wrapper.len(), 1);
+    });
+}
+
 /// A short changed line invalidates only itself while distant rows retain their measured decisions.
 #[gpui::test]
 fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
@@ -204,6 +248,7 @@ fn a_width_change_rewraps_only_the_lines_it_breaks_differently(cx: &mut TestAppC
 fn assert_cold(cached: &TextWrapper, cx: &mut App) {
     let mut cold = TextWrapper::new(cached.font.clone(), cached.font_size, cached.wrap_width);
     cold.wrapping_indent = cached.wrapping_indent;
+    cold.first_row_inset = cached.first_row_inset;
     cold.tab_size = cached.tab_size;
     cold.inline_metrics = cached.inline_metrics.clone();
     cold.update(&cached.text, &(0..0), &cached.text, cx);

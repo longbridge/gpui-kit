@@ -603,6 +603,15 @@ impl DisplayMap {
         next
     }
 
+    pub(crate) fn first_row_inset(&self) -> Pixels {
+        self.wrap_map.wrapper().first_row_inset
+    }
+
+    pub(crate) fn set_first_row_inset(&mut self, inset: Pixels, cx: &mut App) {
+        self.wrap_map.set_first_row_inset(inset, cx);
+        self.rebuild_fold_projection();
+    }
+
     /// Set the wrapping indent for continuation lines.
     pub fn set_wrapping_indent(&mut self, wrapping_indent: WrappingIndent, cx: &mut App) {
         self.wrap_map.set_wrapping_indent(wrapping_indent, cx);

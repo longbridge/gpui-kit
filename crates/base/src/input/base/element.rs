@@ -3696,15 +3696,27 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let mut line_has_background = false;
 
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
+                let inset = if placeholder_lines.is_empty() && state.soft_wrap {
+                    state.display_map.first_row_inset()
+                } else {
+                    px(0.)
+                };
+                let width = (last_layout.text_width - inset).max(px(0.));
                 let shaped_line = shape_placeholder_line(
                     line.to_string().into(),
-                    last_layout.text_width,
+                    width,
                     font_size,
                     &line_runs,
                     window,
                 );
                 line_has_background |= has_background(&line_runs);
-                placeholder_lines.push(shaped_line);
+                // The normal placeholder fallback preserves the original text when even
+                // the ellipsis does not fit. Keep it out of the reserved space instead.
+                placeholder_lines.push(if inset > px(0.) && shaped_line.width > width {
+                    ShapedLine::default()
+                } else {
+                    shaped_line
+                });
             }
 
             // Keep placeholder lines in a single layout to stay parallel with visible_* metadata.
@@ -4840,6 +4852,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             window,
             cx,
         );
+        // The inset belongs to the document, even when the viewport starts further down.
+        if state.soft_wrap
+            && state.display_map.first_row_inset() > px(0.)
+            && last_layout.visible_buffer_lines.first() == Some(&0)
+            && let Some(first) = lines.first_mut()
+        {
+            first.first_row_inset = Some((
+                state.first_row_inset_side,
+                state.display_map.first_row_inset(),
+            ));
+        }
         // A text area starts each paragraph at the edge it reads from, the way
         // a native text view's natural alignment does; a field and a code
         // editor keep one alignment for the whole.
@@ -6109,6 +6132,143 @@ mod tests {
                     .w(px(240.))
                     .child(crate::input::Textarea::new(&self.0)),
             )
+        }
+    }
+
+    #[gpui::test]
+    fn textarea_first_row_inset_reflows_without_editing_the_buffer(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let text = "one two three four\none two three four";
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            FontSizeHarness(
+                cx.new(|cx| {
+                    crate::input::TextareaState::new(window, cx)
+                        .auto_grow(1, 8)
+                        .default_value(text)
+                }),
+                px(14.),
+            )
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        use crate::Side::{Left, Right};
+        for (side, inset, rows) in [
+            (Right, 0., 2),
+            (Right, 185.5, 3),
+            (Left, 185.5, 3),
+            (Left, 0., 2),
+            (Right, 185., 3),
+            (Right, -10., 2),
+        ] {
+            field.update(cx, |input, cx| {
+                input.set_first_row_inset(side, px(inset), cx)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            field.read_with(cx, |input, _| {
+                assert_eq!(input.value().as_ref(), text);
+                assert_eq!(input.display_map().wrap_row_count(), rows);
+                let layout = input.last_layout.as_ref().unwrap();
+                let first = &layout.lines[0];
+                let x = if side == Left { px(inset) } else { px(0.) };
+                assert_eq!(first.row_x(0, layout.content_width), x);
+                assert_eq!(layout.lines[1].row_x(0, layout.content_width), px(0.));
+                if rows == 3 {
+                    assert_eq!(first.row_x(1, layout.content_width), px(0.));
+                }
+                let selection = TextElement::<crate::input::TextareaMode>::layout_range_corners(
+                    &(0..first.len()),
+                    layout,
+                )
+                .unwrap();
+                assert_eq!(selection[0].top_left.x, x);
+                assert_eq!(selection[0].top_right.x, x + first.wrapped_lines[0].width);
+                for index in 0..=first.len() {
+                    let pos = first.position_for_index(index, layout, false).unwrap();
+                    assert_eq!(
+                        first.closest_index_for_position(pos, layout).unwrap().0,
+                        index
+                    );
+                }
+                let height = input.text_bounds().unwrap().size.height;
+                let expected = input.line_height().unwrap() * rows as f32;
+                assert!((height - expected).abs() < px(1.));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn first_row_inset_scrolls_with_the_document(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            FontSizeHarness(
+                cx.new(|cx| {
+                    let mut field = crate::input::TextareaState::new(window, cx)
+                        .rows(3)
+                        .default_value("Notes\n".repeat(50));
+                    field.set_first_row_inset(crate::Side::Left, px(48.), cx);
+                    field
+                }),
+                px(14.),
+            )
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            for (offset, at_start) in [(-30., false), (0., true)] {
+                field.update(cx, |state, cx| {
+                    let y = state.line_height().unwrap() * offset;
+                    state.set_scroll_offset(point(px(0.), y), cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let layout = field.read(cx).last_layout.as_ref().unwrap();
+                assert_eq!(layout.visible_buffer_lines[0] == 0, at_start);
+                assert_eq!(
+                    layout.lines[0].row_x(0, layout.content_width),
+                    if at_start { px(48.) } else { px(0.) }
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn first_row_inset_respects_placeholder_direction_and_soft_wrap(cx: &mut TestAppContext) {
+        use crate::Side::{Left, Right};
+        cx.update(crate::init);
+        for (placeholder, side, wrap, inset) in [
+            ("Notes", Left, true, 48.),
+            ("Notes", Left, false, 48.),
+            ("Notes", Right, true, 239.),
+            ("مرحبا", Right, true, 48.),
+        ] {
+            let (view, cx) = cx.add_window_view(move |window, cx| {
+                FontSizeHarness(
+                    cx.new(|cx| {
+                        let mut field = crate::input::TextareaState::new(window, cx)
+                            .placeholder(placeholder)
+                            .soft_wrap(wrap);
+                        field.set_first_row_inset(side, px(inset), cx);
+                        field
+                    }),
+                    px(14.),
+                )
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.read_with(cx, |view, cx| {
+                let layout = view.0.read(cx).last_layout.as_ref().unwrap();
+                let line = &layout.lines[0];
+                let caret = line.position_for_index(0, layout, false).unwrap();
+                let inset = if wrap { px(inset) } else { px(0.) };
+                let width = line.wrapped_lines[0].width;
+                assert!(width <= layout.content_width - inset);
+                let start = line.row_x(0, layout.content_width);
+                if line.align == TextAlign::Right {
+                    assert_eq!(caret.x, layout.content_width - inset);
+                    assert_eq!(start + width, caret.x);
+                } else {
+                    assert_eq!(caret.x, if side == Left { inset } else { px(0.) });
+                    assert_eq!(start, caret.x);
+                }
+            });
         }
     }
 

@@ -167,6 +167,10 @@ impl WrapMap {
         self.wrapper.wrap_stale_rows(rows, deadline, cx)
     }
 
+    pub(super) fn set_first_row_inset(&mut self, inset: Pixels, cx: &mut App) {
+        self.wrapper.set_first_row_inset(inset, cx);
+    }
+
     /// Set the wrapping indent mode for continuation lines.
     pub(super) fn set_wrapping_indent(&mut self, wrapping_indent: WrappingIndent, cx: &mut App) {
         self.wrapper.set_wrapping_indent(wrapping_indent, cx);

@@ -39,6 +39,20 @@ let message = cx.new(|cx| {
 Textarea::new(&message)
 ```
 
+## 首行留白
+
+启用自动换行时，可在文档首个可视行的左侧或右侧预留空间。
+留白随文档开头一起滚动。再次设置会替换原来的留白，传入零即可清除。
+左右两侧不随书写方向改变。叠加控件由应用自行放置。
+
+```rust
+use gpui_kit::{base::Side, px};
+
+message.update(cx, |state, cx| {
+    state.set_first_row_inset(Side::Right, px(48.), cx);
+});
+```
+
 ## 编辑值
 
 ```rust

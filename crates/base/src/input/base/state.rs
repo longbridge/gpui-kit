@@ -526,6 +526,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) searchable: bool,
     pub(super) replaceable: bool,
     pub(super) soft_wrap: bool,
+    pub(super) first_row_inset_side: Side,
     pub(super) wrapping_indent: WrappingIndent,
     /// When false, Tab inserts a literal tab instead of indenting.
     pub(super) indent_with_tab: bool,
@@ -1146,6 +1147,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             searchable: false,
             replaceable: true,
             soft_wrap: true,
+            first_row_inset_side: Side::Right,
             wrapping_indent: WrappingIndent::default(),
             indent_with_tab: true,
             scroll_beyond_last_line: None,
@@ -19140,6 +19142,23 @@ impl InputBaseState<crate::input::TextareaMode> {
     /// default plain-text layout needs no adjustment here.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_in_mode(window, cx)
+    }
+
+    /// Reserve space on one side of the document's first visual row when soft wrapping.
+    ///
+    /// The side is physical, independent of text direction. Setting a new inset replaces
+    /// the previous one. Pass zero to clear it. Negative values are treated as zero.
+    /// Continuations and subsequent paragraphs keep their usual width and indentation.
+    pub fn set_first_row_inset(&mut self, side: Side, inset: Pixels, cx: &mut Context<Self>) {
+        let inset = inset.max(px(0.));
+        if self.display_map.first_row_inset() != inset {
+            self.display_map.set_first_row_inset(inset, cx);
+            self.mode.update_auto_grow(&self.display_map);
+        } else if inset == px(0.) || self.first_row_inset_side == side {
+            return;
+        }
+        self.first_row_inset_side = side;
+        cx.notify();
     }
 
     pub fn set_auto_grow(&mut self, min_rows: usize, max_rows: usize, cx: &mut Context<Self>) {

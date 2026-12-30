@@ -45,6 +45,22 @@ let message = cx.new(|cx| {
 Textarea::new(&message)
 ```
 
+## First-row inset
+
+Reserve space on the left or right of the first visual row when soft wrapping.
+The inset stays with the start of the document as it scrolls. A new inset
+replaces the previous one. Pass zero to clear it.
+Left and right are physical sides, independent of writing direction.
+The application positions any controls in the reserved space.
+
+```rust
+use gpui_kit::{base::Side, px};
+
+message.update(cx, |state, cx| {
+    state.set_first_row_inset(Side::Right, px(48.), cx);
+});
+```
+
 ## Editing the value
 
 ```rust
