@@ -3,7 +3,7 @@ use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 use std::time::Duration;
 use web_time::Instant;
 
-use crate::scroll_bounce::{scroll_taken_since, taken_scroll_count};
+use crate::scroll_bounce::{note_taken_scroll, scroll_taken_since, taken_scroll_count};
 use crate::{
     AxisExt,
     animation::{ease_in_cubic, ease_out_cubic},
@@ -143,6 +143,14 @@ impl ScrollbarHandle for ListState {
     fn end_drag(&self) {
         self.scrollbar_drag_ended();
     }
+}
+
+/// Take the next change of the offset of `handle` as the user's, so that its
+/// scrollbar shows for it. A component calls this when a key moves its
+/// selection, right before or after it asks for the scroll and the redraw.
+#[doc(hidden)]
+pub fn reveal_scrollbar(handle: &dyn ScrollbarHandle, window: &Window, cx: &mut App) {
+    note_taken_scroll(handle, window, cx);
 }
 
 #[doc(hidden)]
@@ -1500,7 +1508,8 @@ impl Element for Scrollbar {
         });
 
         // Only a scroll the user makes reveals the scrollbar: a wheel or
-        // touch scroll, a drag, a press on the track. The first frame adopts
+        // touch scroll, a drag, a press on the track, a key that moves the
+        // selection, the caret or the focus. The first frame adopts
         // the offset the content opens at, and the application's own scrolls
         // (`scroll_to_item`, following a growing list, rows measured again)
         // move the thumb without showing it, as AppKit's overlay scrollers do.

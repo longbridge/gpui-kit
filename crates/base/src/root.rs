@@ -141,7 +141,6 @@ pub struct Root {
     /// context, so the bindings below match nothing there.
     _unfocused_keys: Subscription,
     _keyboard_focus: Subscription,
-    _key_scrolls: Subscription,
 }
 
 impl Root {
@@ -253,7 +252,6 @@ impl Root {
                 .collect(),
             _unfocused_keys: unfocused_keys,
             _keyboard_focus: crate::reveal_tab_focus::observe_navigation(window, cx),
-            _key_scrolls: crate::reveal_tab_focus::observe_key_scrolls(window, cx),
         }
     }
 

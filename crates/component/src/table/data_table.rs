@@ -7,16 +7,15 @@ use crate::{
         SelectPageUp, SelectPrevColumn, SelectUp,
     },
     input::SelectAll,
-    scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode},
+    scroll::ScrollbarMode,
     table::{TableDelegate, TableState},
 };
 use gpui::{
-    App, Edges, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    App, Context, Edges, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder,
 };
 use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
-use std::rc::Rc;
 
 const CONTEXT: &'static str = "DataTable";
 pub(super) fn init(cx: &mut App) {
@@ -241,6 +240,22 @@ where
     }
 }
 
+/// A key that moves the selection: the scrollbars show if the table follows it.
+fn by_key<D: TableDelegate, A>(
+    handler: impl Fn(&mut TableState<D>, &A, &mut Window, &mut Context<TableState<D>>),
+) -> impl Fn(&mut TableState<D>, &A, &mut Window, &mut Context<TableState<D>>) {
+    move |state, action, window, cx| {
+        state.scroll_requested = false;
+        handler(state, action, window, cx);
+        // Without a scroll nothing may be drawn to read the note, which would
+        // then claim a later scroll of the application.
+        if state.scroll_requested {
+            gpui_base::reveal_scrollbar(&state.vertical_scroll_handle, window, cx);
+            gpui_base::reveal_scrollbar(&state.horizontal_scroll_handle, window, cx);
+        }
+    }
+}
+
 impl<D> RenderOnce for DataTable<D>
 where
     D: TableDelegate,
@@ -249,9 +264,6 @@ where
         let bordered = self.options.bordered;
         let focus_ring_enabled = self.focus_ring_enabled;
         let focus_handle = self.state.focus_handle(cx);
-        let state = self.state.read(cx);
-        let vertical_scroll = Rc::new(state.vertical_scroll_handle.clone());
-        let horizontal_scroll = Rc::new(state.horizontal_scroll_handle.clone());
         let (role, rows_count, columns_count, multiple) = self.state.update(cx, |state, cx| {
             state.options = self.options;
             // A table that selects rows or cells is a grid.
@@ -286,37 +298,47 @@ where
             .aria_column_count(columns_count)
             .size_full()
             .key_context(CONTEXT)
-            // The keys arrive here, around the viewports they scroll.
-            .map(|this| {
-                let this =
-                    Scrollbar::bind_scroll_parent(this, vertical_scroll, ScrollbarAxis::Vertical);
-                Scrollbar::bind_scroll_parent(this, horizontal_scroll, ScrollbarAxis::Horizontal)
-            })
             .on_action(window.listener_for(&self.state, TableState::action_cancel))
-            .on_action(window.listener_for(&self.state, TableState::action_select_next))
-            .on_action(window.listener_for(&self.state, TableState::action_select_prev))
-            .on_action(window.listener_for(&self.state, TableState::action_select_next_col))
-            .on_action(window.listener_for(&self.state, TableState::action_select_prev_col))
-            .on_action(window.listener_for(&self.state, TableState::action_select_first_column))
-            .on_action(window.listener_for(&self.state, TableState::action_select_last_column))
-            .on_action(window.listener_for(&self.state, TableState::action_select_page_up))
-            .on_action(window.listener_for(&self.state, TableState::action_select_page_down))
+            .on_action(window.listener_for(&self.state, by_key(TableState::action_select_next)))
+            .on_action(window.listener_for(&self.state, by_key(TableState::action_select_prev)))
+            .on_action(window.listener_for(&self.state, by_key(TableState::action_select_next_col)))
+            .on_action(window.listener_for(&self.state, by_key(TableState::action_select_prev_col)))
+            .on_action(
+                window.listener_for(&self.state, by_key(TableState::action_select_first_column)),
+            )
+            .on_action(
+                window.listener_for(&self.state, by_key(TableState::action_select_last_column)),
+            )
+            .on_action(window.listener_for(&self.state, by_key(TableState::action_select_page_up)))
+            .on_action(
+                window.listener_for(&self.state, by_key(TableState::action_select_page_down)),
+            )
             .on_action(window.listener_for(&self.state, TableState::action_show_context_menu))
             // Registered only for a multiple selection, so these keys keep
             // propagating from a single-selection table.
             .when(multiple, |this| {
-                this.on_action(window.listener_for(&self.state, TableState::action_extend_up))
-                    .on_action(window.listener_for(&self.state, TableState::action_extend_down))
-                    .on_action(window.listener_for(&self.state, TableState::action_extend_left))
-                    .on_action(window.listener_for(&self.state, TableState::action_extend_right))
-                    .on_action(window.listener_for(&self.state, TableState::action_extend_to_first))
-                    .on_action(window.listener_for(&self.state, TableState::action_extend_to_last))
-                    .on_action(window.listener_for(&self.state, TableState::action_extend_page_up))
-                    .on_action(
-                        window.listener_for(&self.state, TableState::action_extend_page_down),
-                    )
-                    .on_action(window.listener_for(&self.state, TableState::action_select_all))
-                    .on_action(window.listener_for(&self.state, TableState::action_copy))
+                this.on_action(
+                    window.listener_for(&self.state, by_key(TableState::action_extend_up)),
+                )
+                .on_action(window.listener_for(&self.state, by_key(TableState::action_extend_down)))
+                .on_action(window.listener_for(&self.state, by_key(TableState::action_extend_left)))
+                .on_action(
+                    window.listener_for(&self.state, by_key(TableState::action_extend_right)),
+                )
+                .on_action(
+                    window.listener_for(&self.state, by_key(TableState::action_extend_to_first)),
+                )
+                .on_action(
+                    window.listener_for(&self.state, by_key(TableState::action_extend_to_last)),
+                )
+                .on_action(
+                    window.listener_for(&self.state, by_key(TableState::action_extend_page_up)),
+                )
+                .on_action(
+                    window.listener_for(&self.state, by_key(TableState::action_extend_page_down)),
+                )
+                .on_action(window.listener_for(&self.state, TableState::action_select_all))
+                .on_action(window.listener_for(&self.state, TableState::action_copy))
             })
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {

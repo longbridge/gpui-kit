@@ -456,15 +456,6 @@ pub(crate) fn note_taken_scroll_in(viewport: Bounds<Pixels>, window: &Window, cx
     });
 }
 
-/// Drop the notes of the first `count` scrolls, for a key that scrolled
-/// nothing: no frame may have come to read its note.
-pub(crate) fn forget_taken_scrolls(count: u64, cx: &mut App) {
-    cx.default_global::<ScrollOwner>()
-        .taken
-        .recent
-        .retain(|scroll| scroll.count > count);
-}
-
 /// How many scrolls areas have made in the capture phase.
 pub(crate) fn taken_scroll_count(cx: &App) -> u64 {
     cx.try_global::<ScrollOwner>()

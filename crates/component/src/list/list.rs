@@ -10,7 +10,7 @@ use crate::list::cache::{ItemHeights, MeasuredEntrySize, RowEntry, RowsCache};
 use crate::{
     ActiveTheme, IconName, Size,
     input::{Input, InputEvent},
-    scroll::{Scrollbar, ScrollbarAxis},
+    scroll::Scrollbar,
     v_flex,
 };
 use crate::{ElementExt as _, Icon, IndexPath, Selectable, SelectionKey, Sizable, StyledExt};
@@ -523,6 +523,7 @@ where
         self.change_selection(ix, window, cx, |selection, rows, row| {
             selection.extend_to(row, false, rows)
         });
+        gpui_base::reveal_scrollbar(&self.scroll_handle, window, cx);
         self.scroll_to_selected_item(window, cx);
     }
 
@@ -965,6 +966,7 @@ where
         if !self.selectable {
             return;
         }
+        gpui_base::reveal_scrollbar(&self.scroll_handle, window, cx);
 
         if self.is_multiple() {
             self.change_selection(ix, window, cx, |selection, rows, row| {
@@ -1673,11 +1675,6 @@ where
                                 .appearance(false),
                         ),
                 )
-            })
-            // The keys arrive here, around the viewport they scroll.
-            .when(self.options.scrollbar_visible, |this| {
-                let scroll_handle = Rc::new(self.scroll_handle.clone());
-                Scrollbar::bind_scroll_parent(this, scroll_handle, ScrollbarAxis::Vertical)
             })
             .when(!loading, |this| {
                 this.on_action(cx.listener(Self::on_action_cancel))

@@ -24,7 +24,7 @@ use crate::{
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
-    scroll::{Scrollbar, ScrollbarAxis},
+    scroll::Scrollbar,
     styled::concentric_radius,
     v_flex, v_virtual_list,
 };
@@ -677,6 +677,7 @@ impl CommandState {
             && self.selected_index != Some(next)
         {
             self.pending_scroll = self.matched.get(next).map(|matched| matched.row_ix);
+            gpui_base::reveal_scrollbar(&self.scroll_handle, window, cx);
             self.select(next, window, cx);
         }
     }
@@ -1389,11 +1390,6 @@ impl Render for CommandState {
             .test_support()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            // The keys arrive here, around the viewport they scroll.
-            .map(|this| {
-                let scroll_handle = Rc::new(self.scroll_handle.clone());
-                Scrollbar::bind_scroll_parent(this, scroll_handle, ScrollbarAxis::Vertical)
-            })
             .on_action(cx.listener(Self::on_action_select_up))
             .on_action(cx.listener(Self::on_action_select_down))
             .on_action(cx.listener(Self::on_action_confirm))

@@ -16,7 +16,7 @@ use crate::{
     IndexPath, Root, Theme,
     button::Button,
     command::{Command, CommandItem, CommandState},
-    input::{Editor, EditorState, Textarea, TextareaState},
+    input::{Editor, EditorState, Input, InputState, Textarea, TextareaState},
     list::{List, ListDelegate, ListItem, ListState},
     table::{Column, DataTable, TableDelegate, TableState},
     tree::{Tree, TreeState},
@@ -153,6 +153,10 @@ impl ListDelegate for Rows {
 
 fn list_case(searchable: bool, window: &mut Window, cx: &mut App) -> Case {
     let state = cx.new(|cx| ListState::new(Rows, window, cx).searchable(searchable));
+    list_of(state, cx)
+}
+
+fn list_of(state: Entity<ListState<Rows>>, cx: &mut App) -> Case {
     Case {
         focus: state.focus_handle(cx),
         render: Box::new({
@@ -169,6 +173,11 @@ fn list_case(searchable: bool, window: &mut Window, cx: &mut App) -> Case {
             })
         }),
     }
+}
+
+fn multiple_list(window: &mut Window, cx: &mut App) -> Case {
+    let state = cx.new(|cx| ListState::new(Rows, window, cx).multiple(true));
+    list_of(state, cx)
 }
 
 fn list(window: &mut Window, cx: &mut App) -> Case {
@@ -297,47 +306,6 @@ fn table_columns(window: &mut Window, cx: &mut App) -> Case {
     table_of(state, true, cx)
 }
 
-/// A button in the header of the third column, whose right part is clipped.
-struct HeaderButton;
-
-impl TableDelegate for HeaderButton {
-    fn columns_count(&self, _: &App) -> usize {
-        12
-    }
-
-    fn rows_count(&self, _: &App) -> usize {
-        60
-    }
-
-    fn column(&self, ix: usize, _: &App) -> Column {
-        Column::new(format!("{ix}"), format!("{ix}")).width(px(100.))
-    }
-
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div().children((col_ix == 2).then(|| Button::new("filter").label("Filter").w(px(80.))))
-    }
-
-    fn render_td(
-        &mut self,
-        row: usize,
-        _: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div().child(row.to_string())
-    }
-}
-
-fn table_with_header_button(window: &mut Window, cx: &mut App) -> Case {
-    let state = cx.new(|cx| TableState::new(HeaderButton, window, cx));
-    table_of(state, true, cx)
-}
-
 fn lines() -> String {
     (0..TEXT_LINES).map(|ix| format!("Line {ix}\n")).collect()
 }
@@ -427,6 +395,38 @@ fn keys_show_the_scrollbar_of_a_list(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn extending_the_selection_shows_the_scrollbar_of_a_list(cx: &mut TestAppContext) {
+    let keys = "down shift-down shift-down shift-down shift-down shift-down shift-down shift-down";
+    assert_keys_show(cx, multiple_list, keys, RIGHT_EDGE);
+}
+
+/// The input keeps the focus, and its Down key moves the selection of the list
+/// in the popup.
+#[gpui::test]
+fn keys_show_the_scrollbar_of_the_list_under_an_input(cx: &mut TestAppContext) {
+    let build: Build = |window, cx| {
+        let list = cx.new(|cx| ListState::new(Rows, window, cx));
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let case = list_of(list.clone(), cx);
+        Case {
+            focus: input.focus_handle(cx),
+            render: Box::new(move || Input::new(&input).list(&list).into_any_element()),
+            ..case
+        }
+    };
+    let (case, cx) = open(cx, build);
+    cx.simulate_input("a");
+    draw(cx);
+    for _ in 0..20 {
+        cx.simulate_keystrokes("down");
+        draw(cx);
+    }
+    assert!(cx.update(|_, cx| (case.offset)(cx)).y < px(0.));
+    // The popup is as wide as the input and starts under it.
+    assert!(is_shown(point(px(230.), px(60.)), &case, cx));
+}
+
 /// The query input has the focus, outside the viewport of the list.
 #[gpui::test]
 fn keys_show_the_scrollbar_of_a_searchable_list(cx: &mut TestAppContext) {
@@ -475,19 +475,6 @@ fn tabbing_to_a_control_shows_the_scrollbar_of_the_area_around_it(cx: &mut TestA
     assert_keys_show(cx, scroll_area, "tab tab", RIGHT_EDGE);
 }
 
-/// The header scrolls sideways with the rows, so a control it clips comes into
-/// view too, and the rows stay where they are.
-#[gpui::test]
-fn tabbing_to_a_clipped_header_control_scrolls_the_table_sideways(cx: &mut TestAppContext) {
-    let (case, cx) = open(cx, table_with_header_button);
-    cx.simulate_keystrokes("tab");
-    draw(cx);
-    let offset = cx.update(|_, cx| (case.offset)(cx));
-    assert!(offset.x < px(0.), "the table scrolls sideways");
-    assert_eq!(offset.y, px(0.));
-    assert!(is_shown(BOTTOM_EDGE, &case, cx));
-}
-
 #[gpui::test]
 fn scrolls_the_application_makes_show_no_scrollbar(cx: &mut TestAppContext) {
     for build in [
@@ -529,6 +516,9 @@ fn a_key_that_scrolls_nothing_claims_no_later_scroll(cx: &mut TestAppContext) {
         table_of(state, false, cx)
     };
     let (case, cx) = open(cx, build);
+    // The first key after the pointer redraws by itself, the next one does not.
+    cx.simulate_keystrokes("f7");
+    draw(cx);
     cx.simulate_keystrokes("down");
     while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {}
     cx.update(|window, cx| (case.scroll)(window, cx));

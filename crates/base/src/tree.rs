@@ -17,6 +17,7 @@ use crate::{
         SelectUp,
     },
     input::SelectAll,
+    scroll_bounce::note_taken_scroll,
     selection::{SelectionEvents, SelectionKey, SelectionModel, SelectionSource},
     styled::StyledExt as _,
 };
@@ -26,7 +27,7 @@ const CONTEXT: &str = "Tree";
 /// Select the first or the last entry.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = tree, no_json)]
-pub(crate) enum SelectEdge {
+enum SelectEdge {
     First,
     Last,
 }
@@ -638,20 +639,25 @@ impl TreeState {
 
     // The arrow toward the end edge expands and the one toward the start
     // collapses: Right and Left in LTR, Left and Right in RTL.
-    fn on_action_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_action_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
         let expand = LayoutDirection::global(cx).is_rtl();
-        self.set_selected_expanded(expand, cx);
+        self.set_selected_expanded(expand, window, cx);
     }
 
-    fn on_action_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_action_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
         let expand = !LayoutDirection::global(cx).is_rtl();
-        self.set_selected_expanded(expand, cx);
+        self.set_selected_expanded(expand, window, cx);
     }
 
     /// Expands (or collapses) the selected folder. Collapsing a leaf, or a
     /// folder that is already closed, moves the selection to its parent
     /// instead, as a tree view does.
-    fn set_selected_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+    fn set_selected_expanded(
+        &mut self,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((ix, entry)) = self
             .selected_ix
             .and_then(|ix| Some((ix, self.entries.get(ix)?)))
@@ -679,45 +685,50 @@ impl TreeState {
             !entry.is_disabled()
         });
         if let Some(parent) = parent {
-            self.select_entry(parent, false, cx);
+            self.select_entry(parent, false, window, cx);
         }
     }
 
-    fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_adjacent_entry(false, cx);
+    fn on_action_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_adjacent_entry(false, window, cx);
     }
 
-    fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_adjacent_entry(true, cx);
+    fn on_action_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_adjacent_entry(true, window, cx);
     }
 
-    fn on_action_select_edge(&mut self, edge: &SelectEdge, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_action_select_edge(
+        &mut self,
+        edge: &SelectEdge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut entries = self.entries.iter();
         let ix = match edge {
             SelectEdge::First => entries.position(|entry| !entry.is_disabled()),
             SelectEdge::Last => entries.rposition(|entry| !entry.is_disabled()),
         };
         if let Some(ix) = ix {
-            self.select_entry(ix, *edge == SelectEdge::Last, cx);
+            self.select_entry(ix, *edge == SelectEdge::Last, window, cx);
         }
     }
 
     fn on_action_extend_up(
         &mut self,
         _: &ExtendSelectionUp,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.extend_to_adjacent_entry(false, cx);
+        self.extend_to_adjacent_entry(false, window, cx);
     }
 
     fn on_action_extend_down(
         &mut self,
         _: &ExtendSelectionDown,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.extend_to_adjacent_entry(true, cx);
+        self.extend_to_adjacent_entry(true, window, cx);
     }
 
     fn on_action_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -732,10 +743,15 @@ impl TreeState {
     /// Moves the lead to the next enabled entry and selects the range from
     /// the anchor to it. Stops at the ends instead of wrapping, so a range
     /// never jumps across the whole tree.
-    fn extend_to_adjacent_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn extend_to_adjacent_entry(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let len = self.entries.len();
         let Some(lead) = self.selected_ix.filter(|ix| *ix < len) else {
-            self.select_adjacent_entry(forward, cx);
+            self.select_adjacent_entry(forward, window, cx);
             return;
         };
         let next = if forward {
@@ -750,6 +766,7 @@ impl TreeState {
             .selection
             .extend_to(ix, false, &TreeRows(&self.entries));
         self.selected_ix = Some(ix);
+        note_taken_scroll(&self.scroll_handle, window, cx);
         self.scroll_handle.scroll_to_item(
             ix,
             if forward {
@@ -768,7 +785,12 @@ impl TreeState {
     /// widgets (`Tabs`, `RadioGroup`, the menu) already skip theirs: the
     /// selection must not rest on an entry nothing can activate. When every
     /// entry is disabled the selection stays where it is.
-    fn select_adjacent_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn select_adjacent_entry(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let len = self.entries.len();
         if len == 0 {
             return;
@@ -783,7 +805,7 @@ impl TreeState {
         };
         for _ in 0..len {
             if !self.entries[ix].is_disabled() {
-                self.select_entry(ix, forward, cx);
+                self.select_entry(ix, forward, window, cx);
                 return;
             }
             ix = (ix + step) % len;
@@ -792,7 +814,13 @@ impl TreeState {
 
     /// Selects only the entry at `ix` from the keyboard and scrolls it into
     /// view at the edge it was reached from.
-    fn select_entry(&mut self, ix: usize, forward: bool, cx: &mut Context<Self>) {
+    fn select_entry(
+        &mut self,
+        ix: usize,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_multiple() {
             let changed = self.selection.select_only(ix, &TreeRows(&self.entries));
             if changed {
@@ -801,6 +829,7 @@ impl TreeState {
             }
         }
         self.selected_ix = Some(ix);
+        note_taken_scroll(&self.scroll_handle, window, cx);
         self.scroll_handle.scroll_to_item(
             ix,
             if forward {
@@ -1006,9 +1035,8 @@ impl RenderOnce for Tree {
             (state.right_clicked_ix.is_some(), state.is_multiple())
         });
         let state = Rc::new(self.state.downgrade());
-        let scroll_handle = Rc::new(self.state.read(cx).scroll_handle.clone());
 
-        crate::Scrollbar::bind_scroll_parent(div(), scroll_handle, crate::ScrollbarAxis::Vertical)
+        div()
             .id(self.id)
             .when(right_clicked, |this| {
                 let state = self.state.clone();
