@@ -1864,7 +1864,8 @@ fn parse_content(
 /// for a source that has to be parsed whole (see
 /// [`ParsedContent::parses_whole`]).
 ///
-/// Each block that comes out as it was is kept, with its selection and the
+/// Each block that comes out as it was, but for the addresses its reference
+/// links take from their definitions, is kept, with its selection and the
 /// layout drawn for it, as an append keeps the blocks it does not parse
 /// again.
 fn parse_whole_append(
@@ -1883,6 +1884,13 @@ fn parse_whole_append(
     {
         if block == old {
             *block = old.clone();
+        } else if block.span() == old.span() {
+            // A definition still arriving gives the links to it another
+            // address on each update, and nothing else.
+            let mut kept = old.clone();
+            if kept.take_reference_links(block) && kept == *block {
+                *block = kept;
+            }
         }
     }
     content.document = document;
@@ -2814,6 +2822,134 @@ mod tests {
                 "{text}: the definitions differ"
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_copied_reference_link_has_the_address_it_points_to(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let source =
+            "See [the docs][Guide] or [this].\n\n[this]: /here 'Here'\n[guide]: https://exa";
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(source, cx)));
+        cx.run_until_parked();
+        let copied = |cx: &mut TestAppContext| {
+            state.read_with(cx, |state, _| {
+                state.parsed_content.document.blocks[0].to_markdown()
+            })
+        };
+        assert_eq!(
+            copied(cx),
+            "See [the docs](https://exa) or [this](/here \"Here\")."
+        );
+
+        // The rest of the definition arrives after the link was parsed.
+        state.update(cx, |state, cx| state.push_str("mple.com", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            copied(cx),
+            "See [the docs](https://example.com) or [this](/here \"Here\")."
+        );
+    }
+
+    /// A definition arrives over several updates, each of which gives every
+    /// link to it another address. What is drawn stays the same, so the
+    /// blocks keep what was laid out for them.
+    #[gpui::test]
+    fn an_arriving_definition_keeps_the_blocks_that_refer_to_it(cx: &mut TestAppContext) {
+        use crate::text::inline::InlineState;
+
+        cx.update(crate::init);
+        let source = "\
+# A [heading][g]
+
+See [the docs][g] and [![alt](a.png)][g].
+
+> - in a [list][g]
+
+| a |
+|---|
+| [cell][g] |
+
+<div align=center>
+
+A [centered][g] one.
+
+</div>
+
+[g]: https://e";
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(source, cx)));
+        cx.run_until_parked();
+        let states = |cx: &mut TestAppContext| {
+            fn collect(block: &BlockNode, states: &mut Vec<Arc<Mutex<InlineState>>>) {
+                match block {
+                    BlockNode::Paragraph(paragraph)
+                    | BlockNode::Heading {
+                        children: paragraph,
+                        ..
+                    } => states.push(paragraph.state.clone()),
+                    BlockNode::Root { children, .. }
+                    | BlockNode::Blockquote { children, .. }
+                    | BlockNode::List { children, .. }
+                    | BlockNode::ListItem { children, .. } => {
+                        children.iter().for_each(|child| collect(child, states))
+                    }
+                    BlockNode::Table(table) => states.extend(
+                        (table.children.iter().flat_map(|row| &row.children))
+                            .map(|cell| cell.children.state.clone()),
+                    ),
+                    _ => {}
+                }
+            }
+            state.read_with(cx, |state, _| {
+                let mut states = Vec::new();
+                for block in state.parsed_content.document.blocks.iter() {
+                    collect(block, &mut states);
+                }
+                states
+            })
+        };
+
+        let table_actions = |cx: &mut TestAppContext| {
+            state.read_with(cx, |state, _| {
+                let table = |block: &BlockNode| match block {
+                    BlockNode::Table(table) => Some(table.cached_table_data().markdown.clone()),
+                    _ => None,
+                };
+                (state.parsed_content.document.blocks.iter())
+                    .find_map(table)
+                    .unwrap()
+            })
+        };
+
+        // The first append follows a synchronous parse, whose blocks the
+        // background parser never had.
+        state.update(cx, |state, cx| state.push_str("xam", cx));
+        cx.run_until_parked();
+        let before = states(cx);
+        assert_eq!(before.len(), 6);
+        assert!(table_actions(cx).contains("(https://exam)"));
+        for chunk in ["ple", ".com", " 'Title'"] {
+            state.update(cx, |state, cx| state.push_str(chunk, cx));
+            cx.run_until_parked();
+        }
+
+        let after = states(cx);
+        assert_eq!(after.len(), before.len());
+        assert!(before.iter().zip(&after).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(table_actions(cx).contains("(https://example.com \"Title\")"));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.parsed_content.document.to_markdown()),
+            {
+                let whole = format!("{source}xample.com 'Title'");
+                let whole = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&whole, cx)));
+                cx.run_until_parked();
+                whole.read_with(cx, |whole, _| whole.parsed_content.document.to_markdown())
+            }
+        );
+
+        // Text that makes the definition a paragraph again takes the links back.
+        state.update(cx, |state, cx| state.push_str(" more", cx));
+        cx.run_until_parked();
+        assert!(!Arc::ptr_eq(&before[0], &states(cx)[0]));
     }
 
     #[gpui::test]

@@ -1518,11 +1518,16 @@ fn parse_paragraph(
             }
         }
         Node::LinkReference(link) => {
-            let link_mark = LinkMark {
+            // With its address, which a copy of the link takes along.
+            let definition = cx
+                .link_refs
+                .as_ref()
+                .and_then(|refs| refs.get(link.identifier.as_str()));
+            let link_mark = definition.cloned().unwrap_or_else(|| LinkMark {
                 url: "".into(),
                 title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
-            };
+            });
 
             text = merge_children_with_mark(
                 source,
