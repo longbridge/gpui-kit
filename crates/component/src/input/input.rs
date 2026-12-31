@@ -57,6 +57,7 @@ fn is_native_touch_selection(cx: &App) -> bool {
 /// falling back to the theme's base hues.
 struct ThemeHighlightStyles {
     highlight: std::sync::Arc<crate::highlighter::HighlightTheme>,
+    base_hues: [Hsla; 3],
     bracket_pair_colors: [Hsla; 3],
 }
 
@@ -70,36 +71,39 @@ impl gpui_base::input::HighlightStyleResolver for ThemeHighlightStyles {
     }
 }
 
-/// Return a cached `SharedHighlightStyleResolver` for the active theme so
-/// `Input::render` does not allocate a new `Arc` per frame.
+/// Cache by highlight theme and base hues so repeated `Input` renders skip
+/// syntax color lookups and reuse the same `Arc`.
 fn editor_highlight_styles(theme: &crate::Theme) -> gpui_base::input::SharedHighlightStyleResolver {
     thread_local! {
         static CACHE: std::cell::RefCell<Option<std::sync::Arc<ThemeHighlightStyles>>> =
             const { std::cell::RefCell::new(None) };
     }
-    let color = |name: &str, fallback| {
-        theme
-            .highlight_theme
-            .style(name)
-            .and_then(|style| style.color)
-            .unwrap_or(fallback)
-    };
-    let palette = [
-        color("function", theme.yellow),
-        color("string", theme.magenta),
-        color("number", theme.blue),
-    ];
+    let base_hues = [theme.yellow, theme.magenta, theme.blue];
     CACHE.with(|cache| {
         let mut slot = cache.borrow_mut();
         if let Some(cached) = slot.as_ref()
             && std::sync::Arc::ptr_eq(&cached.highlight, &theme.highlight_theme)
-            && cached.bracket_pair_colors == palette
+            && cached.base_hues == base_hues
         {
             return cached.clone();
         }
+
+        let color = |name: &str, fallback| {
+            theme
+                .highlight_theme
+                .style(name)
+                .and_then(|style| style.color)
+                .unwrap_or(fallback)
+        };
+        let [yellow, magenta, blue] = base_hues;
         let next = std::sync::Arc::new(ThemeHighlightStyles {
             highlight: theme.highlight_theme.clone(),
-            bracket_pair_colors: palette,
+            base_hues,
+            bracket_pair_colors: [
+                color("function", yellow),
+                color("string", magenta),
+                color("number", blue),
+            ],
         });
         *slot = Some(next.clone());
         next
@@ -2144,11 +2148,10 @@ mod tests {
         );
         assert_eq!(first.bracket_pair_colors(), &expected_default);
 
-        // Changing base hues has no effect while syntax colors are defined.
+        // Changing a base hue leaves the palette unchanged when syntax colors are defined.
         theme.colors.yellow = gpui::red();
-        let unchanged = editor_highlight_styles(&theme);
-        assert!(std::sync::Arc::ptr_eq(&second, &unchanged));
-        assert_eq!(unchanged.bracket_pair_colors(), &expected_default);
+        let after_hue_change = editor_highlight_styles(&theme);
+        assert_eq!(after_hue_change.bracket_pair_colors(), &expected_default);
 
         // Updating highlight_theme syntax colors invalidates the cache and uses the new palette.
         let mut custom = (*theme.highlight_theme).clone();
@@ -2162,7 +2165,7 @@ mod tests {
             gpui::rgb(0x778899).into(),
         ];
         let custom_resolved = editor_highlight_styles(&theme);
-        assert!(!std::sync::Arc::ptr_eq(&unchanged, &custom_resolved));
+        assert!(!std::sync::Arc::ptr_eq(&after_hue_change, &custom_resolved));
         assert_eq!(custom_resolved.bracket_pair_colors(), &syntax_palette);
         assert!(std::sync::Arc::ptr_eq(
             &custom_resolved,
