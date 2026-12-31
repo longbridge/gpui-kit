@@ -2817,6 +2817,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_copied_reference_link_has_the_address_it_points_to(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let source =
+            "See [the docs][Guide] or [this].\n\n[this]: /here 'Here'\n[guide]: https://exa";
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(source, cx)));
+        cx.run_until_parked();
+        let copied = |cx: &mut TestAppContext| {
+            state.read_with(cx, |state, _| {
+                state.parsed_content.document.blocks[0].to_markdown()
+            })
+        };
+        assert_eq!(
+            copied(cx),
+            "See [the docs](https://exa) or [this](/here \"Here\")."
+        );
+
+        // The rest of the definition arrives after the link was parsed.
+        state.update(cx, |state, cx| state.push_str("mple.com", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            copied(cx),
+            "See [the docs](https://example.com) or [this](/here \"Here\")."
+        );
+    }
+
+    #[gpui::test]
     fn an_append_to_footnotes_keeps_the_blocks_it_left_unchanged(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let state = cx.update(|cx| {
