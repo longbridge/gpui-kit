@@ -442,6 +442,8 @@ fn keys_show_the_scrollbar_of_a_tree(cx: &mut TestAppContext) {
         "down down down down down down down down",
         RIGHT_EDGE,
     );
+    // The first letters of a label select its entry.
+    assert_keys_show(cx, tree, "3 0", RIGHT_EDGE);
 }
 
 #[gpui::test]

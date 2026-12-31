@@ -779,7 +779,8 @@ impl TreeState {
         });
 
         if let Some(ix) = found {
-            self.select_entry(ix, selected.is_none_or(|selected| ix >= selected), cx);
+            let forward = selected.is_none_or(|selected| ix >= selected);
+            self.select_entry(ix, forward, window, cx);
             cx.stop_propagation();
         }
     }
