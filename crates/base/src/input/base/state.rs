@@ -1146,7 +1146,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                     }
                 }
             }),
-            cx.observe_window_bounds(window, |input, _, cx| input.cancel_mouse_gesture(cx)),
+            // GPUI also notifies when the window is activated, which on Windows
+            // comes after the press that did it and would end its drag.
+            cx.observe_window_bounds(window, {
+                let mut bounds = window.bounds();
+                move |input, window, cx| {
+                    if std::mem::replace(&mut bounds, window.bounds()) != window.bounds() {
+                        input.cancel_mouse_gesture(cx);
+                    }
+                }
+            }),
             cx.on_focus(&focus_handle, window, Self::on_focus),
             cx.on_blur(&focus_handle, window, Self::on_blur),
         ];
@@ -14860,6 +14869,36 @@ mod tests {
             assert!(!state.selecting);
             assert_eq!(state.selected_value(), selected);
         });
+    }
+
+    #[gpui::test]
+    fn test_drag_goes_on_when_its_press_activates_the_window(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "|alpha bravo charlie delta");
+        let (start, end) = view.input.read_with(&cx, |state, _| {
+            (
+                state.range_to_bounds(&(0..1)).unwrap().center(),
+                state.range_to_bounds(&(6..7)).unwrap().center(),
+            )
+        });
+        cx.deactivate_window();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        // Windows reports the activation after the press that caused it.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        cx.simulate_mouse_move(end, MouseButton::Left, gpui::Modifiers::default());
+        view.input.read_with(&cx, |state, _| {
+            assert!(state.selecting);
+            assert!(!state.selected_value().is_empty());
+        });
+
+        // A resize still ends it.
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        view.input
+            .read_with(&cx, |state, _| assert!(!state.selecting));
     }
 
     #[gpui::test]

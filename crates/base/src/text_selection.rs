@@ -4269,8 +4269,15 @@ fn retain_text_selection_state(
     }
     state.update(cx, |state, cx| {
         if state.mouse_lifecycle.is_empty() {
+            let mut bounds = window.bounds();
             state.mouse_lifecycle = vec![
-                cx.observe_window_bounds(window, |state, _, cx| state.end(cx)),
+                // GPUI also notifies when the window is activated, which on Windows
+                // comes after the press that did it and would end its drag.
+                cx.observe_window_bounds(window, move |state, window, cx| {
+                    if std::mem::replace(&mut bounds, window.bounds()) != window.bounds() {
+                        state.end(cx);
+                    }
+                }),
                 cx.observe_window_activation(window, |state, window, cx| {
                     if !window.is_window_active() {
                         state.end(cx);
@@ -7069,6 +7076,41 @@ mod tests {
             assert!(!snapshot.is_selecting());
             assert_eq!((snapshot.anchor(), snapshot.cursor()), before);
         });
+    }
+
+    #[gpui::test]
+    fn a_drag_goes_on_when_its_press_activates_the_window(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
+            .pop()
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| DoubleSelectionElementView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+        });
+        let is_selecting = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let snapshot = view.read(cx).selection.snapshot(cx);
+                snapshot.is_some_and(|snapshot| snapshot.is_selecting())
+            })
+        };
+        let start = layout.position_for_index(1).unwrap();
+        let end = layout.position_for_index(7).unwrap();
+        cx.deactivate_window();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        // Windows reports the activation after the press that caused it.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        cx.simulate_mouse_move(end, MouseButton::Left, gpui::Modifiers::default());
+        assert!(is_selecting(cx));
+
+        // A resize still ends it.
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        assert!(!is_selecting(cx));
     }
 
     #[gpui::test]
