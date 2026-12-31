@@ -513,20 +513,38 @@ fn typing_shows_no_scrollbar(cx: &mut TestAppContext) {
 /// application's, as when a table follows a new row.
 #[gpui::test]
 fn a_key_that_scrolls_nothing_claims_no_later_scroll(cx: &mut TestAppContext) {
-    let build: Build = |window, cx| {
+    let unselectable: Build = |window, cx| {
         let state = cx.new(|cx| TableState::new(Cells, window, cx).row_selectable(false));
         table_of(state, false, cx)
     };
-    let (case, cx) = open(cx, build);
-    // The first key after the pointer redraws by itself, the next one does not.
-    cx.simulate_keystrokes("f7");
-    draw(cx);
-    cx.simulate_keystrokes("down");
-    while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {}
-    cx.update(|window, cx| (case.scroll)(window, cx));
-    draw(cx);
-    assert!(cx.update(|_, cx| (case.offset)(cx)).y < px(0.));
-    assert!(!is_shown(RIGHT_EDGE, &case, cx));
+    // The first row is selected already.
+    let multiple: Build = |window, cx| {
+        let state = cx.new(|cx| TableState::new(Cells, window, cx).multiple(true));
+        table_of(state, false, cx)
+    };
+    // The caret is at the start already, and does not blink.
+    let text: Build = |window, cx| {
+        Theme::update(cx, |theme| {
+            theme.cursor_blink = crate::input::CursorBlink::steady()
+        });
+        textarea(window, cx)
+    };
+    for (build, first, key) in [
+        (unselectable, "f7", "down"),
+        (multiple, "down", "shift-up"),
+        (text, "f7", "left"),
+    ] {
+        let (case, cx) = open(cx, build);
+        // The first key after the pointer redraws by itself, the next one does not.
+        cx.simulate_keystrokes(first);
+        draw(cx);
+        cx.simulate_keystrokes(key);
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {}
+        cx.update(|window, cx| (case.scroll)(window, cx));
+        draw(cx);
+        assert!(cx.update(|_, cx| (case.offset)(cx)).y < px(0.), "{key}");
+        assert!(!is_shown(RIGHT_EDGE, &case, cx), "{key}");
+    }
 }
 
 /// A key in one text and a scroll the application makes in another, in the

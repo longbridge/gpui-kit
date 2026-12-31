@@ -3658,7 +3658,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// A key moved the caret, so the scrollbar shows if the text follows it.
-    fn note_key_scroll(&self, window: &Window, cx: &mut App) {
+    pub(in crate::input) fn note_key_scroll(&self, window: &Window, cx: &mut App) {
         if self.is_multi_line()
             && let Some(snapshot) = self.editor_scrollbar_snapshot.get()
         {
@@ -6543,8 +6543,13 @@ pub(in crate::input) fn by_key<M: InputModeKind, A>(
     handler: impl Fn(&mut InputBaseState<M>, &A, &mut Window, &mut Context<InputBaseState<M>>),
 ) -> impl Fn(&mut InputBaseState<M>, &A, &mut Window, &mut Context<InputBaseState<M>>) {
     move |state, action, window, cx| {
+        let before = *state.active_selection();
         handler(state, action, window, cx);
-        state.note_key_scroll(window, cx);
+        // A key that moved nothing may draw no frame to read the note, which
+        // would then claim a later scroll of the application.
+        if state.deferred_scroll_offset.is_some() || *state.active_selection() != before {
+            state.note_key_scroll(window, cx);
+        }
     }
 }
 

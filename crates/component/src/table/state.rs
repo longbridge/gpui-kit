@@ -910,6 +910,9 @@ where
         }
         if changed || repaint {
             cx.notify();
+        } else {
+            // Nothing is drawn, so no key scrolls the table.
+            self.scroll_requested = false;
         }
     }
 
