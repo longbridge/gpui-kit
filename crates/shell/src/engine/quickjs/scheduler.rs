@@ -174,7 +174,7 @@ fn drain_runtime_job_batch(
 ) -> bool {
     for _ in 0..MAX_JOBS_PER_DRAIN {
         let pending_checkpoint = runtime.pending_nested.borrow().len();
-        match runtime.js_runtime.execute_pending_job() {
+        match runtime.running_job(|runtime| runtime.js_runtime.execute_pending_job()) {
             Ok(true) => {
                 if let Err(error) = runtime.flush_pending_nested_views(window, cx) {
                     tracing::error!("error applying a nested view operation: {error}");
@@ -238,7 +238,7 @@ pub(crate) fn drain_jobs_transactionally(
     }
     for _ in 0..MAX_TRANSACTIONAL_JOBS {
         let pending_checkpoint = runtime.pending_nested.borrow().len();
-        match runtime.js_runtime.execute_pending_job() {
+        match runtime.running_job(|runtime| runtime.js_runtime.execute_pending_job()) {
             Ok(true) => {
                 if let Err(error) = runtime.flush_pending_nested_views(window, cx) {
                     if let Some(terminal) = runtime.job_queue_error() {
@@ -268,6 +268,81 @@ pub(crate) fn drain_jobs_transactionally(
     }
 }
 
+impl ShellRuntime {
+    /// `JobException` cannot be named here, so the caller passes the call.
+    fn running_job<R>(&self, execute: impl FnOnce(&Self) -> R) -> R {
+        self.running_job.set(true);
+        let executed = execute(self);
+        self.running_job.set(false);
+        executed
+    }
+
+    /// Runs the jobs another application left queued, as that application,
+    /// before a call belonging to `application` begins.
+    ///
+    /// The job queue is one per runtime and does not say whose job is whose. A
+    /// call that drains it would otherwise run another application's
+    /// continuation under its own policy. Every call into script passes here;
+    /// with one application, or nothing left behind, it costs a check.
+    ///
+    /// Returns whether the queue is clear of other applications' jobs.
+    pub(crate) fn settle_jobs_before(
+        self: &Rc<Self>,
+        application: Option<&Rc<ApplicationGeneration>>,
+        policy: &Rc<Policy>,
+        phase: ScopePhase,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if self.job_owner.borrow().is_none() || !self.js_runtime.is_job_pending() {
+            return true;
+        }
+        // The queue cannot run while script does, and must not while another
+        // description is being recorded: a handler registered by a job would
+        // join it.
+        if self.active_context.get().is_some()
+            || self.running_job.get()
+            || self.callbacks.borrow().is_building()
+            || self.job_queue_error().is_some()
+        {
+            return false;
+        }
+        let Some(owner) = self
+            .job_owner
+            .borrow_mut()
+            .take_if(|owner| !owner.is_same(application, policy))
+        else {
+            return true;
+        };
+
+        let arena = std::mem::take(&mut *self.arena.borrow_mut());
+        let changes = scope::host_changes();
+        owner.run(self, window, cx, |window, cx| {
+            drain_runtime_jobs(self, window, cx)
+        });
+        *self.arena.borrow_mut() = arena;
+
+        // GPUI drops a notify made while it draws, so what the jobs changed
+        // needs a frame of its own. Jobs that changed nothing must not ask for
+        // one: rows that `await` leave jobs again each time they are drawn, and
+        // the window would never come to rest.
+        if matches!(phase, ScopePhase::Render | ScopePhase::Layout)
+            && scope::host_changes() != changes
+        {
+            let handle = window.window_handle();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.refresh());
+            });
+        }
+
+        let settled = !self.js_runtime.is_job_pending();
+        if !settled {
+            *self.job_owner.borrow_mut() = Some(owner);
+        }
+        settled
+    }
+}
+
 /// Queues a drain on GPUI's event loop instead of running one here.
 ///
 /// A promise continuation is application code that has already started, and its
@@ -285,6 +360,9 @@ pub(crate) fn drain_jobs_transactionally(
 /// rendering when it was queued. A notify from there marks the view for the
 /// *next* frame, which is exactly right: the snapshot just published is not
 /// invalidated by work that had not finished when it was built.
+///
+/// One thing brings the jobs forward: another application entering script
+/// first. See [`ShellRuntime::settle_jobs_before`].
 pub fn drain_after_render(
     runtime: &Rc<ShellRuntime>,
     view: Entity<ScriptView>,
@@ -322,13 +400,26 @@ pub fn drain_after_render(
                     tracing::debug!("deferred drain dropped: its owner or policy was cancelled");
                     return;
                 };
+                // Another application may have rendered since, and left jobs
+                // that are its own to run.
+                let policy = task.policy();
+                let application = view.read(cx).application_generation();
+                if !runtime.settle_jobs_before(
+                    application.as_ref(),
+                    &policy,
+                    ScopePhase::Task,
+                    window,
+                    cx,
+                ) {
+                    return;
+                }
                 let (guard, _) = scope::enter_with_runtime(
                     &runtime,
                     window,
                     cx,
                     ScopePhase::Task,
                     Some(view),
-                    task.policy(),
+                    policy,
                 );
                 drain_runtime_jobs(&runtime, window, cx);
                 drop(guard);
@@ -773,7 +864,7 @@ fn host(ctx: &Ctx<'_>, api: &str) -> JsResult<Host> {
 
     let runtime = scope::current_runtime()
         .ok_or_else(|| js_error::type_error(ctx, &format!("{api} has no owning shell runtime")))?;
-    scope::with_context(generation, |window, app| Host {
+    scope::read_context(generation, |window, app| Host {
         window: window.window_handle(),
         app: app.to_async(),
         foreground: app.foreground_executor().clone(),
@@ -1619,7 +1710,7 @@ fn owner_from_options<'js>(
 
     let is_current = current
         .as_ref()
-        .and_then(|view| scope::with_current_app(|app| view.read(app).object().clone()))
+        .and_then(|view| scope::read_current_app(|app| view.read(app).object().clone()))
         .and_then(|object| object.restore(ctx).ok())
         .is_some_and(|object| &object == owner);
 

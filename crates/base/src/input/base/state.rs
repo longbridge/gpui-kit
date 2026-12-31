@@ -6,10 +6,10 @@ use gpui::TextAlign;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UTF16Selection, WeakFocusHandle, Window, actions, div, point,
-    prelude::FluentBuilder as _, px,
+    KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UTF16Selection, WeakFocusHandle,
+    Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
 use ropey::{Rope, RopeSlice};
@@ -1003,6 +1003,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         !M::MULTI_LINE
     }
 
+    /// The key context of this input. `readonly` leaves Enter and Space to
+    /// whatever an input that cannot be edited is the trigger of.
+    ///
+    /// Built from its entries, as this runs every frame and parsing the same
+    /// text would copy each of them.
+    fn key_context(&self) -> KeyContext {
+        let mut context = KeyContext::default();
+        context.add(CONTEXT);
+        if self.is_code_editor() {
+            context.set("mode", "editor");
+        }
+        if !self.is_editable() {
+            context.add("readonly");
+        }
+        context
+    }
+
     /// Whether this input is a source-code editor.
     #[inline]
     pub fn is_code_editor(&self) -> bool {
@@ -1478,10 +1495,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         let line_height = last_layout.line_height;
         let target_row = self.text.offset_to_point(offset.min(self.text.len())).row;
 
-        let mut y_offset = last_layout.visible_top;
-        for (vi, line) in last_layout.lines.iter().enumerate() {
-            let (spacer_above, spacer_below) = last_layout.spacers(vi);
-            y_offset += spacer_above;
+        for (vi, (line, (top, _))) in last_layout
+            .lines
+            .iter()
+            .zip(last_layout.row_extents())
+            .enumerate()
+        {
             let buffer_line = last_layout.visible_buffer_lines[vi];
             if buffer_line == target_row {
                 let prev_lines_offset = last_layout.visible_line_byte_offsets[vi];
@@ -1493,11 +1512,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .position_for_index(local_offset, last_layout, false)
                     .unwrap_or_else(|| point(px(0.), px(0.)));
                 let sub_line_index = (pos.y / line_height) as usize;
-                let adjusted_pos = point(pos.x + last_layout.text_origin_x, pos.y + y_offset);
+                let adjusted_pos = point(pos.x + last_layout.text_origin_x, pos.y + top);
                 return (vi, sub_line_index, Some(adjusted_pos));
             }
-
-            y_offset += line.size(line_height).height + spacer_below;
         }
         (0, 0, None)
     }
@@ -4762,29 +4779,27 @@ impl<M: InputModeKind> InputBaseState<M> {
         // - included the scroll offset.
         let inner_position = position - bounds.origin - point(text_origin_x, px(0.));
 
-        let mut y_offset = last_layout.visible_top;
         // Position relative to the last line walked, kept for a pointer that ends up
         // below every line.
         let mut last_line_pos = None;
 
         // Traverse visible buffer lines (compact, no hidden entries)
-        for (vi, (line_layout, &buffer_line)) in last_layout
+        for (vi, ((line_layout, &buffer_line), (top, height))) in last_layout
             .lines
             .iter()
             .zip(last_layout.visible_buffer_lines.iter())
+            .zip(last_layout.row_extents())
             .enumerate()
         {
             let line_start_offset = last_layout.visible_line_byte_offsets[vi];
             let (spacer_above, spacer_below) = last_layout.spacers(vi);
-            y_offset += spacer_above;
-            let height = line_layout.size(line_height).height;
             let ghost_height = match last_layout.ghost_lines {
                 Some((ghost_row, ghost_height)) if ghost_row == buffer_line => ghost_height,
                 _ => px(0.),
             };
 
             // Calculate line origin for this display row
-            let line_origin = point(px(0.), y_offset);
+            let line_origin = point(px(0.), top);
             let mut pos = inner_position - line_origin;
             // A pointer on a spacer row, or on the ghost lines, is on the row
             // of text it stands beside.
@@ -4819,7 +4834,6 @@ impl<M: InputModeKind> InputBaseState<M> {
                 return (self.resolve_index(line_start_offset), false, 0);
             }
 
-            y_offset += height + ghost_height + spacer_below;
             last_line_pos = Some(pos);
         }
 
@@ -6417,7 +6431,6 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         let mut start_origin = None;
         let mut end_origin = None;
         let text_origin = point(last_layout.text_origin_x, px(0.));
-        let mut y_offset = last_layout.visible_top;
 
         let start_row = self
             .text
@@ -6428,13 +6441,16 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             .offset_to_point(range.end.min(self.text.len()))
             .row;
 
-        for (vi, line) in last_layout.lines.iter().enumerate() {
+        for (vi, (line, (top, _))) in last_layout
+            .lines
+            .iter()
+            .zip(last_layout.row_extents())
+            .enumerate()
+        {
             if start_origin.is_some() && end_origin.is_some() {
                 break;
             }
 
-            let (spacer_above, spacer_below) = last_layout.spacers(vi);
-            y_offset += spacer_above;
             let buffer_line = last_layout.visible_buffer_lines[vi];
             let index_offset = last_layout.visible_line_byte_offsets[vi];
 
@@ -6446,7 +6462,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 let p = line
                     .position_for_index(local_offset, last_layout, false)
                     .unwrap_or_else(|| point(px(0.), px(0.)));
-                start_origin = Some(p + point(px(0.), y_offset));
+                start_origin = Some(p + point(px(0.), top));
             }
 
             if end_origin.is_none() && buffer_line == end_row {
@@ -6457,10 +6473,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 let p = line
                     .position_for_index(local_offset, last_layout, false)
                     .unwrap_or_else(|| point(px(0.), px(0.)));
-                end_origin = Some(p + point(px(0.), y_offset));
+                end_origin = Some(p + point(px(0.), top));
             }
-
-            y_offset += line.size(line_height).height + spacer_below;
         }
 
         let start_origin = start_origin.or_else(|| {
@@ -6489,21 +6503,21 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let last_layout = self.last_layout.as_ref()?;
-        // The same origin as `resolve_mouse_position`: past the gutter, at the first
-        // visible line.
-        let inner_point = self.last_bounds?.localize(&point)?
-            - gpui::point(last_layout.text_origin_x, last_layout.visible_top);
+        // The same origin as `resolve_mouse_position`: past the gutter.
+        let inner_point =
+            self.last_bounds?.localize(&point)? - gpui::point(last_layout.text_origin_x, px(0.));
 
-        let mut line_top = px(0.);
-        for (vi, line) in last_layout.lines.iter().enumerate() {
-            let (spacer_above, spacer_below) = last_layout.spacers(vi);
-            line_top += spacer_above;
+        for (vi, (line, (top, _))) in last_layout
+            .lines
+            .iter()
+            .zip(last_layout.row_extents())
+            .enumerate()
+        {
             let offset = last_layout.visible_line_byte_offsets[vi];
-            let line_point = inner_point - gpui::point(px(0.), line_top);
+            let line_point = inner_point - gpui::point(px(0.), top);
             if let Some(utf8_index) = line.index_for_position(line_point, last_layout) {
                 return Some(self.offset_to_utf16(self.resolve_index(offset + utf8_index)));
             }
-            line_top += line.size(last_layout.line_height).height + spacer_below;
         }
 
         None
@@ -6610,7 +6624,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let element = div()
             .id(EDITOR_ELEMENT_ID)
-            .key_context(CONTEXT)
+            .key_context(self.key_context())
             .when_some(self.accessibility.as_ref(), |this, accessibility| {
                 this.when_some(accessibility.role, |this, role| this.role(role))
                     .when_some(accessibility.label.clone(), |this, label| {

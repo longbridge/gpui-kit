@@ -1157,6 +1157,11 @@ impl RenderOnce for TabBar {
             .when(self.menu, |this| {
                 this.child(
                     Button::new("more")
+                        // Looked up only when it is read: the bar draws every frame.
+                        .when(
+                            window.is_a11y_active() || cfg!(feature = "test-support"),
+                            |this| this.accessibility_label(t!("Dock.All Tabs")),
+                        )
                         .debug_selector(|| "tab-bar-menu".into())
                         .xsmall()
                         .ghost()
@@ -1629,6 +1634,35 @@ mod tests {
         assert_eq!(
             choose_first_menu_item(true, |cx| cx.simulate_keystrokes("down enter"), cx).0,
             vec!["bar 0".to_string()]
+        );
+    }
+
+    /// The menu button shows only a caret, so a screen reader has nothing but
+    /// the name the tab bar gives it.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_menu_button_is_named_for_assistive_technology(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| MenuHarness {
+            group_handler: false,
+            clicks: Rc::default(),
+            events: Rc::default(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx
+            .update(|window, _| {
+                gpui_base::test_support::find_all(window, &[], &ElementId::from("more"))
+                    .into_iter()
+                    .find(|node| node.role() == Some(gpui::Role::Button))
+            })
+            .expect("a tab bar with a menu draws the menu button");
+        let expected = t!("Dock.All Tabs").to_string();
+        assert_eq!(button.label(), Some(expected.as_str()));
+        assert_eq!(button.description(), None);
+        assert_ne!(
+            t!("Dock.All Tabs", locale = "zh-CN"),
+            t!("Dock.All Tabs", locale = "en"),
+            "the name is translated"
         );
     }
 

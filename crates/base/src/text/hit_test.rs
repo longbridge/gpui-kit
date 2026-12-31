@@ -99,6 +99,7 @@ fn pieces<'a>(
         .iter()
         .filter_map(move |(projection, _)| match projection {
             CopyProjection::Text(text) => Some(Piece::Text(text)),
+            CopyProjection::OffscreenText { .. } => None,
             CopyProjection::InlineObject(object) => atom(object.bounds(), object.key()),
             CopyProjection::CustomBlock(block) => atom(block.bounds(), Some(block.key())),
         })

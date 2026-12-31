@@ -450,6 +450,11 @@ impl TabGroupSkin {
                     this.child(
                         Button::new("menu")
                             .icon(IconName::Ellipsis)
+                            // Looked up only when it is read: the bar draws every frame.
+                            .when(
+                                window.is_a11y_active() || cfg!(feature = "test-support"),
+                                |this| this.accessibility_label(t!("Dock.Panel Menu")),
+                            )
                             .xsmall()
                             .ghost()
                             .tab_stop(false)
@@ -1504,6 +1509,15 @@ mod tests {
         cx: &mut TestAppContext,
         layout: impl FnOnce(&mut App) -> DockLayout,
     ) -> bool {
+        draw_menu_layout(cx, layout)
+            .debug_bounds(MENU_BUTTON_SELECTOR)
+            .is_some()
+    }
+
+    fn draw_menu_layout(
+        cx: &mut TestAppContext,
+        layout: impl FnOnce(&mut App) -> DockLayout,
+    ) -> &mut VisualTestContext {
         cx.update(|cx| {
             crate::init(cx);
         });
@@ -1518,7 +1532,7 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
-        cx.debug_bounds(MENU_BUTTON_SELECTOR).is_some()
+        cx
     }
 
     /// One group holding one panel. It is the dock's last panel, so the group
@@ -1561,6 +1575,32 @@ mod tests {
         );
 
         assert!(drew, "the panel's own entry needs the menu");
+    }
+
+    /// The ellipsis is an icon-only button with no tooltip, so a screen reader
+    /// has nothing but the name the tab bar gives it.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_menu_button_is_named_for_assistive_technology(cx: &mut TestAppContext) {
+        let cx = draw_menu_layout(
+            cx,
+            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Enabled),
+        );
+        let button = cx
+            .update(|window, _| {
+                gpui_base::test_support::find_all(window, &[], &gpui::ElementId::from("menu"))
+                    .into_iter()
+                    .find(|node| node.role() == Some(gpui::Role::Button))
+            })
+            .expect("a panel with its own entries draws the menu button");
+        let expected = t!("Dock.Panel Menu").to_string();
+        assert_eq!(button.label(), Some(expected.as_str()));
+        assert_eq!(button.description(), None);
+        assert_ne!(
+            t!("Dock.Panel Menu", locale = "zh-CN"),
+            t!("Dock.Panel Menu", locale = "en"),
+            "the name is translated"
+        );
     }
 
     #[gpui::test]

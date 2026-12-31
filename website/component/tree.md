@@ -386,6 +386,7 @@ The Tree component supports comprehensive keyboard navigation:
 | `Shift` + `↑/↓` | Extend the selection (with `multiple(true)`) |
 | `⌘A` / `Ctrl+A` | Select every entry, including those in collapsed folders (with `multiple(true)`) |
 | `Enter` | Toggle expand/collapse for folders        |
+| Letters | Select the next visible item whose label starts with them, skipping disabled items |
 | `Space` | Custom action (configurable)              |
 
 ```rust
@@ -396,6 +397,11 @@ tree(&tree_state)
         // Handle custom actions
     }))
 ```
+
+Type a letter to go to the next item that starts with it, and the same letter
+again for the one after. Letters typed less than a second apart are matched
+together, so `r` `e` finds `README.md`. The match is against `TreeItem::label`
+and ignores case.
 
 ### Showing keyboard focus
 

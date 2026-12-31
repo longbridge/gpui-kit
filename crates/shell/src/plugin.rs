@@ -1444,6 +1444,8 @@ fn load_view_with_policy(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<ScriptView>> {
+    // Evaluating the module queues jobs of its own.
+    runtime.settle_jobs_before(None, &policy, ScopePhase::Task, window, cx);
     let loaded = {
         let (_scope, _) =
             scope::enter_with_runtime(runtime, window, cx, ScopePhase::Task, None, policy.clone());
@@ -2437,6 +2439,117 @@ mod tests {
         snapshot_text(context, &view)
     }
 
+    const STATE_OWNER: &str = r#"
+        import { View, div } from "gpui-kit";
+        import { v_flex, Input, InputState, DockArea } from "gpui-base";
+        class Field extends View {
+          init(props) { this.field = props.field; }
+          render() { return div().child("child:" + this.field.value()).child(Input.new(this.field)); }
+        }
+        export default class Owner extends View {
+          init(_props, cx) {
+            this.field = InputState.new({ value: "owned" });
+            this.focus = cx.focus_handle();
+            this.dock = DockArea.new("owner");
+            this.child = cx.new(Field, { field: this.field });
+          }
+          render() {
+            return v_flex()
+              .track_focus(this.focus)
+              .child("parent:" + this.field.value())
+              .child(this.child);
+          }
+        }
+    "#;
+
+    #[gpui::test]
+    fn a_plugin_cannot_use_state_another_plugin_created(cx: &mut TestAppContext) {
+        const GUESSER: &str = r#"
+            import { View, div } from "gpui-kit";
+            import { v_flex, Input, InputState, DatePicker } from "gpui-base";
+            export default class Guesser extends View {
+              init() {
+                const own = InputState.new({ value: "mine" });
+                const first = own.__handle - (own.__handle % 2 ** 32);
+                this.log = [];
+                this.attempt = (name, body) => {
+                  let outcome;
+                  try { outcome = String(body()); } catch (_) { outcome = "refused"; }
+                  this.log.push(`<${name}=${outcome}>`);
+                };
+                this.guess = { field: first, focus: first + 1, dock: first + 2 };
+                const { field, dock } = this.guess;
+                this.attempt("own", () => __input_value(own.__handle));
+                this.attempt("read", () => __input_value(field));
+                this.attempt("write", () => __input_set_value(field, "taken"));
+                this.attempt("watch", () => __input_on(field, "change", () => {}));
+                this.attempt("panels", () => __dock_panels(dock));
+              }
+              render() {
+                const { field, focus, dock } = this.guess;
+                if (!this.drawn) {
+                  this.drawn = true;
+                  this.attempt("draw", () => Input.new({ __handle: field }) && "drawn");
+                  this.attempt("picker", () => DatePicker.new("p", { __handle: focus }) && "drawn");
+                  this.attempt("focus", () => div().track_focus({ __handle: focus }) && "tracked");
+                  this.attempt("command", () =>
+                    div().id("tab").select_tab({ __dock: dock, node: 0 }, 0) && "bound");
+                  this.attempt("release", () => __input_release(field));
+                }
+                return v_flex().child(this.log.join(""));
+              }
+            }
+        "#;
+
+        let (_trees, _runtime, manager, mut context) =
+            load_plugins(cx, &[("a-owner", STATE_OWNER), ("b-guesser", GUESSER)]);
+
+        let log = drawn_text(&mut context, &manager, "b-guesser");
+        assert!(log.contains("<own=mine>"), "{log}");
+        for name in [
+            "read=refused",
+            "write=refused",
+            "watch=refused",
+            "panels=refused",
+            "release=false",
+            "draw=refused",
+            "picker=refused",
+            "focus=refused",
+            "command=refused",
+        ] {
+            assert!(log.contains(&format!("<{name}>")), "missing {name}: {log}");
+        }
+
+        let owner = drawn_text(&mut context, &manager, "a-owner");
+        assert!(owner.contains("parent:owned"), "{owner}");
+    }
+
+    /// The owner check must not reach what one plugin's own views share, nor
+    /// what the host resolves for them while it draws.
+    #[gpui::test]
+    fn views_of_one_plugin_share_their_state(cx: &mut TestAppContext) {
+        let (_trees, runtime, manager, mut context) =
+            load_plugins(cx, &[("a-owner", STATE_OWNER), ("b-owner", STATE_OWNER)]);
+        for name in ["a-owner", "b-owner"] {
+            assert!(drawn_text(&mut context, &manager, name).contains("parent:owned"));
+        }
+
+        let children: Vec<_> = manager
+            .loaded()
+            .map(|plugin| plugin.view().entity_id())
+            .collect();
+        let trees: Vec<_> = runtime
+            .entities()
+            .views()
+            .into_iter()
+            .filter(|view| !children.contains(&view.entity_id()))
+            .collect();
+        assert_eq!(trees.len(), 2);
+        for child in &trees {
+            assert!(snapshot_text(&mut context, child).contains("child:owned"));
+        }
+    }
+
     /// A layout belongs to the plugin that made the dock, and its panels to
     /// whichever plugin registered them.
     #[gpui::test]
@@ -2526,6 +2639,508 @@ mod tests {
         );
         let provider = drawn_text(&mut context, &manager, "a-provider");
         assert!(provider.contains("saved-by:provider"), "{provider}");
+    }
+
+    /// Both plugins write what they saw here, as `<who>:<whose storage>`. A job
+    /// that ran as its own plugin names one plugin twice.
+    const LOG: &str = r#"
+        globalThis.__log ??= [];
+        const attempt = (body) => { try { return body(); } catch (_) { return "refused"; } };
+        const note = (who, state) => {
+          const store = attempt(() => localStorage.getItem("name"));
+          __log.push(`${who}:${store}` + (state ? "/" + attempt(state) : ""));
+        };
+    "#;
+
+    /// Draws `leaves()` and leaves whatever that returns to a promise job.
+    fn leaver(body: &str) -> String {
+        format!(
+            r#"
+            import {{ View, div }} from "gpui-kit";
+            import {{ InputState, DockArea, v_flex, v_virtual_list }} from "gpui-base";
+            {LOG}
+            export default class Leaver extends View {{
+              init(_props, cx) {{
+                localStorage.setItem("name", "a");
+                this.field = InputState.new({{ value: "own" }});
+                this.shown = "nothing yet";
+                cx.spawn(async (cx) => {{ this.cx = cx; }});
+              }}
+              {body}
+            }}
+            "#
+        )
+    }
+
+    const LEAVES_IN_RENDER: &str = r#"
+        render() {
+          Promise.resolve().then(() => note("a", () => this.field.value()));
+          return div();
+        }
+    "#;
+
+    /// A second plugin whose click handler queues a job of its own.
+    fn clicked(body: &str) -> String {
+        format!(
+            r#"
+            import {{ View, div }} from "gpui-kit";
+            import {{ DockArea, InputState }} from "gpui-base";
+            {LOG}
+            class Child extends View {{ render() {{ return div(); }} }}
+            export default class Clicked extends View {{
+              init(_props, cx) {{
+                localStorage.setItem("name", "b");
+                {body}
+              }}
+              render() {{
+                return div().id("hit").size_full().on_click(() => {{
+                  note("b");
+                  Promise.resolve().then(() => note("b"));
+                }});
+              }}
+            }}
+            "#
+        )
+    }
+
+    /// Two plugins in one window, one above the other.
+    struct SideBySide(Vec<Entity<ScriptView>>);
+
+    impl gpui::Render for SideBySide {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::ParentElement::children(
+                gpui::div().size_full().flex().flex_col(),
+                self.0
+                    .iter()
+                    .map(|view| gpui::div().w_full().h(gpui::px(100.)).child(view.clone())),
+            )
+        }
+    }
+
+    struct Stage {
+        _trees: [TempTree; 2],
+        runtime: Rc<ShellRuntime>,
+        manager: PluginManager,
+        context: VisualTestContext,
+        a: Entity<ScriptView>,
+    }
+
+    impl Stage {
+        fn new(cx: &mut TestAppContext, a: &str, b: &str) -> Self {
+            let (_trees, runtime, manager, mut context) = load_plugins(cx, &[("a", a), ("b", b)]);
+            let [a, b] = ["a", "b"].map(|name| {
+                let plugin = manager.plugin(&format!("com.example.{name}"));
+                plugin.expect("loaded plugin").view().clone()
+            });
+            context.update(|window, cx| {
+                let views = vec![a.clone(), b];
+                window.replace_root(cx, |_, _| SideBySide(views));
+                window.draw(cx).clear(cx);
+            });
+            context.run_until_parked();
+            let mut stage = Self {
+                _trees,
+                runtime,
+                manager,
+                context,
+                a,
+            };
+            stage.take_log();
+            stage
+        }
+
+        /// Draws the first plugin again, then runs `next` before the event loop
+        /// gets to the jobs that left.
+        fn after_a_drew(&mut self, next: impl FnOnce(&mut gpui::Window, &mut App)) {
+            let a = self.a.clone();
+            self.context.update(|window, cx| {
+                a.update(cx, |view, cx| view.refresh(cx));
+                window.draw(cx).clear(cx);
+                next(window, cx);
+            });
+        }
+
+        fn take_log(&mut self) -> Vec<String> {
+            let log: String = self
+                .runtime
+                .evaluate("globalThis.__log.splice(0).join(' ')")
+                .expect("the log");
+            log.split_whitespace().map(str::to_owned).collect()
+        }
+    }
+
+    fn click_the_second_plugin(window: &mut gpui::Window, cx: &mut App) {
+        let position = gpui::point(gpui::px(20.), gpui::px(150.));
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    }
+
+    /// Two plugins drawn in one frame each leave a job.
+    #[gpui::test]
+    fn jobs_left_by_a_render_run_as_their_own_plugin(cx: &mut TestAppContext) {
+        let a = leaver(LEAVES_IN_RENDER);
+        let b = a.replace("\"a\"", "\"b\"");
+        let mut stage = Stage::new(cx, &a, &b);
+        stage.context.update(|window, cx| {
+            for plugin in stage.manager.loaded() {
+                plugin.view().update(cx, |view, cx| view.refresh(cx));
+            }
+            window.draw(cx).clear(cx);
+        });
+        stage.context.run_until_parked();
+        assert_eq!(stage.take_log(), ["a:a/own", "b:b/own"]);
+    }
+
+    /// The first plugin's job runs while the second one's render is being drawn:
+    /// it builds a view there, and GPUI drops a notify made while it draws.
+    #[gpui::test]
+    fn a_job_run_before_another_render_still_reaches_the_screen(cx: &mut TestAppContext) {
+        let a = leaver(
+            r#"
+            render() {
+              if (this.shown === "nothing yet") {
+                Promise.resolve().then(() => {
+                  this.shown = "arrived";
+                  this.child = this.cx.new(class extends View { render() { return div(); } });
+                  this.cx.notify();
+                });
+              }
+              return this.child ? div().child(this.shown).child(this.child) : div();
+            }
+            "#,
+        );
+        let mut stage = Stage::new(cx, &a, &clicked(""));
+        assert!(snapshot_text(&mut stage.context, &stage.a.clone()).contains("arrived"));
+    }
+
+    #[gpui::test]
+    fn an_event_first_runs_the_jobs_another_plugin_left(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx, &leaver(LEAVES_IN_RENDER), &clicked(""));
+        stage.after_a_drew(click_the_second_plugin);
+        assert_eq!(stage.take_log(), ["a:a/own", "b:b", "b:b"]);
+        stage.context.run_until_parked();
+        assert!(stage.take_log().is_empty());
+    }
+
+    /// The timer is started before the first plugin draws, so it resumes ahead
+    /// of the drain that render deferred.
+    #[gpui::test]
+    fn a_timer_first_runs_the_jobs_another_plugin_left(cx: &mut TestAppContext) {
+        let b = clicked("").replace(
+            "on_click(() => {",
+            "on_click((_event, cx) => { return void cx.timer.after(0, () => note(\"b\"));",
+        );
+        let mut stage = Stage::new(cx, &leaver(LEAVES_IN_RENDER), &b);
+        stage.context.update(click_the_second_plugin);
+        stage.after_a_drew(|_, _| {});
+        stage.context.run_until_parked();
+        assert_eq!(stage.take_log(), ["a:a/own", "b:b"]);
+    }
+
+    /// Nothing drains after `init`, so the next plugin loads with the first
+    /// one's jobs still queued.
+    #[gpui::test]
+    fn a_plugin_loads_after_the_jobs_another_plugin_left(cx: &mut TestAppContext) {
+        let a = leaver("render() { return div(); }").replace(
+            "this.shown",
+            "Promise.resolve().then(() => note(\"a\", () => this.field.value())); this.shown",
+        );
+        let b = clicked("this.child = cx.new(Child);");
+        let (_trees, runtime, _manager, _context) = load_plugins(cx, &[("a", &a), ("b", &b)]);
+        let log: String = runtime
+            .evaluate("globalThis.__log.join(' ')")
+            .expect("the log");
+        assert_eq!(log, "a:a/own");
+    }
+
+    const PANELS: &str = r#"
+        DockArea.register_panel("inbox", class extends View {
+          init() { localStorage.setItem("name", "b"); }
+          deserialize() { Promise.resolve().then(() => note("b")); }
+          render() { return div(); }
+        });
+    "#;
+
+    /// A plugin whose dock holds a panel of the second one.
+    fn dock_owner() -> String {
+        leaver(LEAVES_IN_RENDER).replace(
+            "this.shown = \"nothing yet\";",
+            r#"
+            this.dock = globalThis.__dock = DockArea.new("workspace");
+            globalThis.__restore = () => this.dock.load({
+              version: null,
+              center: {
+                panel_name: "StackPanel",
+                children: [{
+                  panel_name: "TabPanel",
+                  children: [{
+                    panel_name: "shell:com.example.b/inbox",
+                    children: [],
+                    info: { panel: { text: "saved" } },
+                  }],
+                  info: { tabs: { active_index: 0 } },
+                }],
+                info: { stack: { sizes: [100], axis: 0 } },
+              },
+            });
+            cx.timer.after(1000, () => { __restore(); Promise.resolve().then(() => note("a")); });
+            "#,
+        )
+    }
+
+    #[gpui::test]
+    fn a_job_from_deserialize_runs_as_the_plugin_of_the_panel(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx, &dock_owner(), &clicked(PANELS));
+        stage
+            .context
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        stage.context.run_until_parked();
+        let mut log = stage.take_log();
+        log.sort();
+        assert_eq!(log, ["a:a", "b:b"]);
+    }
+
+    /// The host restores the layout itself, with no script call open.
+    #[gpui::test]
+    fn a_layout_the_host_restores_first_runs_the_jobs_left(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx, &dock_owner(), &clicked(PANELS));
+        stage
+            .context
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        stage.context.run_until_parked();
+        stage.take_log();
+        let handle: f64 = stage
+            .runtime
+            .evaluate("globalThis.__dock.__handle")
+            .expect("the dock");
+        let area = stage.runtime.entities().dock(handle as u64);
+        let area = area.expect("a live dock");
+        stage.after_a_drew(|window, cx| {
+            let state = area.read(cx).dump(cx);
+            area.update(cx, |area, cx| area.load(state, window, cx))
+                .expect("a layout");
+        });
+        assert_eq!(
+            stage.take_log().first().map(String::as_str),
+            Some("a:a/own")
+        );
+    }
+
+    /// Nothing drains after a row renderer, and no deferred drain is queued.
+    #[gpui::test]
+    fn a_job_left_by_a_row_renderer_runs_as_its_own_plugin(cx: &mut TestAppContext) {
+        let a = leaver(
+            r#"
+            render() {
+              return v_flex().size_full().child(
+                v_virtual_list("rows", 1, 40, (index) => String(index), () => {
+                  Promise.resolve().then(() => note("a", () => this.field.value()));
+                  return ["row"];
+                }));
+            }
+            "#,
+        );
+        let mut stage = Stage::new(cx, &a, &clicked(""));
+        stage.after_a_drew(click_the_second_plugin);
+        let log = stage.take_log();
+        assert!(log.contains(&"a:a/own".to_owned()), "{log:?}");
+        assert!(!log.contains(&"a:b".to_owned()), "{log:?}");
+        assert!(!log.iter().any(|line| line.contains("a:b")), "{log:?}");
+    }
+
+    /// Rows that leave a job each time they are drawn, beside another plugin's
+    /// rows. The jobs may read the host, and change nothing.
+    #[gpui::test]
+    fn rows_that_await_let_the_window_rest(cx: &mut TestAppContext) {
+        let rows = |body: &str| {
+            leaver(&format!(
+                r#"
+                render() {{
+                  return v_flex().size_full().child(
+                    v_virtual_list("rows", 1, 40, (index) => String(index), () => {{
+                      {body}
+                      return ["row"];
+                    }}));
+                }}
+                "#
+            ))
+        };
+        // Stops leaving jobs at some point, so that a failure is not a hang.
+        let awaits = rows(
+            r#"
+            globalThis.__drawn = (globalThis.__drawn ?? 0) + 1;
+            if (__drawn < 100) {
+              Promise.resolve().then(() => {
+                this.field.value();
+                this.cx.theme;
+                globalThis.__ran = (globalThis.__ran ?? 0) + 1;
+              });
+            }
+            "#,
+        );
+        let plain = rows("");
+        for (first, second) in [(&awaits, &plain), (&plain, &awaits), (&awaits, &awaits)] {
+            let mut stage = Stage::new(cx, first, second);
+            let drawn = "globalThis.__drawn";
+            let before = stage.runtime.evaluate::<u32>(drawn).expect("a count");
+            stage.context.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            stage.context.run_until_parked();
+            let after = stage.runtime.evaluate::<u32>(drawn).expect("a count");
+            assert!(before < 20 && after - before < 10, "{before}, then {after}");
+            // The frame above is the only one: another draw leaves its jobs to
+            // the next, so all but the last have run.
+            assert!(
+                stage
+                    .runtime
+                    .evaluate::<u32>("globalThis.__ran")
+                    .expect("a count")
+                    > 0
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_throwing_job_does_not_stop_the_others_or_the_event(cx: &mut TestAppContext) {
+        let a = leaver(
+            r#"
+            render() {
+              Promise.resolve().then(() => { note("a"); throw new Error("broken"); });
+              Promise.resolve().then(() => note("a"));
+              return div();
+            }
+            "#,
+        );
+        let mut stage = Stage::new(cx, &a, &clicked(""));
+        stage.after_a_drew(click_the_second_plugin);
+        assert_eq!(stage.take_log(), ["a:a", "a:a", "b:b", "b:b"]);
+    }
+
+    /// More jobs than one drain runs. The drain stops at its limit and the
+    /// event still runs.
+    #[gpui::test]
+    fn an_endless_job_does_not_keep_another_plugin_from_running(cx: &mut TestAppContext) {
+        let a = leaver(
+            r#"
+            render() {
+              if (globalThis.__spin) {
+                const again = () => { if (globalThis.__spin) Promise.resolve().then(again); };
+                again();
+                Promise.resolve().then(() => note("a"));
+              }
+              return div();
+            }
+            "#,
+        );
+        let mut stage = Stage::new(cx, &a, &clicked(""));
+        stage
+            .runtime
+            .evaluate::<bool>("globalThis.__spin = true")
+            .expect("start spinning");
+        stage.after_a_drew(click_the_second_plugin);
+        assert_eq!(stage.take_log(), ["a:a", "b:b", "b:b"]);
+        assert!(
+            stage.runtime.evaluate::<u32>("1").is_ok(),
+            "the runtime was disabled"
+        );
+        stage
+            .runtime
+            .evaluate::<bool>("globalThis.__spin = false")
+            .expect("stop spinning");
+        stage.context.run_until_parked();
+    }
+
+    /// The view is gone and its application is not, so the job keeps its
+    /// policy.
+    #[gpui::test]
+    fn a_job_outlives_the_view_that_left_it(cx: &mut TestAppContext) {
+        let a = leaver(LEAVES_IN_RENDER);
+        let mut stage = Stage::new(cx, &a, &clicked(""));
+        let object = stage
+            .context
+            .update(|_, cx| stage.a.read(cx).object().clone());
+        let policy = stage.context.update(|_, cx| stage.a.read(cx).policy());
+        let runtime = stage.runtime.clone();
+        stage.context.update(|window, cx| {
+            let view = cx.new(|cx| {
+                // A root view would take its application with it.
+                let id = cx.entity_id();
+                ScriptView::nested(runtime.clone(), object.clone(), policy.clone(), id)
+            });
+            let snapshot = runtime
+                .build_snapshot(&object, Some(view.clone()), policy, window, cx)
+                .expect("a snapshot");
+            drop((snapshot, view));
+        });
+        stage.context.update(click_the_second_plugin);
+        assert_eq!(stage.take_log(), ["a:a/own", "b:b", "b:b"]);
+    }
+
+    /// An unloaded application has no authority left to run under, and the next
+    /// caller's is not it.
+    #[gpui::test]
+    fn a_job_of_an_unloaded_plugin_runs_with_no_authority(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx, &leaver(LEAVES_IN_RENDER), &clicked(""));
+        stage.after_a_drew(|_, _| {});
+        let mut stage = {
+            assert!(stage.take_log().is_empty(), "the job already ran");
+            stage
+        };
+        assert!(stage.manager.unload("com.example.a"));
+        stage.context.update(click_the_second_plugin);
+        let log = stage.take_log();
+        assert_eq!(log[1..], ["b:b", "b:b"], "{log:?}");
+        assert_eq!(log[0], "a:refused/refused");
+    }
+
+    /// Drawn in a window that has closed since: the job keeps its authority and
+    /// has no window to call into.
+    #[gpui::test]
+    fn a_job_left_in_a_closed_window_keeps_its_authority(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx, &leaver(LEAVES_IN_RENDER), &clicked(""));
+        let a = stage.a.clone();
+        // Untyped, as the typed handle keeps the root view borrowed while it is
+        // drawn below.
+        let other: gpui::AnyWindowHandle = cx.add_window(move |_, _| SideBySide(vec![a])).into();
+        stage.context.run_until_parked();
+        stage.take_log();
+        let a = stage.a.clone();
+        stage.context.update(|_, cx| {
+            other
+                .update(cx, |_, window, cx| {
+                    a.update(cx, |view, cx| view.refresh(cx));
+                    window.draw(cx).clear(cx);
+                    window.remove_window();
+                })
+                .expect("the other window");
+        });
+        stage.context.update(click_the_second_plugin);
+        let log = stage.take_log();
+        assert!(!log.iter().any(|line| line.contains("a:b")), "{log:?}");
+        assert!(log.iter().any(|line| line.starts_with("a:a")), "{log:?}");
     }
 
     #[gpui::test]
