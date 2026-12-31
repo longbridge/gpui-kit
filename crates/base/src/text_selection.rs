@@ -22,6 +22,7 @@ use smallvec::SmallVec;
 use unicode_segmentation::UnicodeSegmentation as _;
 use web_time::Instant;
 
+use crate::event::observe_window_frame;
 use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
     EdgeDrag, SelectionEdge, TouchHandle, TouchSelectionSnapshot, caret_in_view, caret_line_box,
@@ -4407,7 +4408,7 @@ fn retain_text_selection_state(
     state.update(cx, |state, cx| {
         if state.mouse_lifecycle.is_empty() {
             state.mouse_lifecycle = vec![
-                cx.observe_window_bounds(window, |state, _, cx| state.end(cx)),
+                observe_window_frame(window, cx, |state, cx| state.end(cx)),
                 cx.observe_window_activation(window, |state, window, cx| {
                     if !window.is_window_active() {
                         state.end(cx);
@@ -7205,6 +7206,46 @@ mod tests {
             let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
             assert!(!snapshot.is_selecting());
             assert_eq!((snapshot.anchor(), snapshot.cursor()), before);
+        });
+    }
+
+    /// On Windows, the press that activates a window reaches it before the
+    /// activation does, and GPUI reports an activation as a bounds change (#5353).
+    #[gpui::test]
+    fn selection_layer_keeps_a_drag_that_activates_the_window(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
+            .pop()
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| DoubleSelectionElementView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+        });
+        cx.deactivate_window();
+        let start = layout.position_for_index(1).unwrap();
+        let selected_to = layout.position_for_index(7).unwrap();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, _| {
+            assert!(!window.is_window_active());
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(selected_to, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(window.is_window_active());
+            let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
+            assert!(snapshot.is_selecting());
+            assert_ne!(snapshot.anchor(), snapshot.cursor());
+        });
+
+        // A new size still ends the drag: its release may be lost.
+        let size = cx.update(|window, _| window.bounds().size);
+        cx.simulate_resize(gpui::size(size.width + px(10.), size.height));
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).selection.snapshot(cx).unwrap().is_selecting());
         });
     }
 

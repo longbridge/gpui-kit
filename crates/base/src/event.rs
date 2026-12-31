@@ -1,7 +1,24 @@
 use gpui::{
-    App, ClickEvent, InteractiveElement, OngoingScroll, Pixels, Point, ScrollDelta, Size, Stateful,
-    StatefulInteractiveElement, TouchPhase, Window,
+    App, ClickEvent, Context, InteractiveElement, OngoingScroll, Pixels, Point, ScrollDelta, Size,
+    Stateful, StatefulInteractiveElement, Subscription, TouchPhase, Window,
 };
+
+/// Calls `callback` when the window moves, resizes or changes scale. GPUI also
+/// reports a bounds change each time the window is activated, with nothing changed.
+pub(crate) fn observe_window_frame<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    mut callback: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    let mut last = (window.bounds(), window.scale_factor());
+    cx.observe_window_bounds(window, move |this, window, cx| {
+        let frame = (window.bounds(), window.scale_factor());
+        if frame != last {
+            last = frame;
+            callback(this, cx);
+        }
+    })
+}
 
 pub(crate) fn wheel_pixels(
     delta: ScrollDelta,
