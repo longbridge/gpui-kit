@@ -422,6 +422,10 @@ pub(super) struct Inline {
     styled_text: StyledText,
     /// The resolved style from a parent deferred layout, when there is one.
     text_style: Option<TextStyle>,
+    /// The alignment of the style this frame's layout resolved, kept because
+    /// resolving the whole style again at paint costs every paragraph. An
+    /// ancestor that realigns only at paint, as on hover, is not seen.
+    text_align: TextAlign,
     paint_origin: Option<Point<Pixels>>,
     selection_bounds: Option<Bounds<Pixels>>,
     /// Where the text cursor shows, when the text is one fragment of an
@@ -680,6 +684,7 @@ impl InlineState {
 /// The native lines and placement of a completed paint. `TextLayout::clone`
 /// shares mutable measurement state; these immutable shaped lines do not.
 struct PaintedSelectionLayout {
+    alignment: TextAlign,
     lines: smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
@@ -689,6 +694,7 @@ struct PaintedSelectionLayout {
 impl PaintedSelectionLayout {
     fn new(layout: &TextLayout) -> Self {
         Self {
+            alignment: TextAlign::Left,
             lines: layout.line_layouts(),
             bounds: layout.bounds(),
             line_height: layout.line_height(),
@@ -707,6 +713,9 @@ impl PaintedSelectionLayout {
 }
 
 impl caret::PaintedLines for PaintedSelectionLayout {
+    fn alignment(&self) -> TextAlign {
+        self.alignment
+    }
     fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
     }
@@ -848,7 +857,7 @@ impl Inline {
         let Some(key) = self.state.lock().ok().and_then(|state| state.editor_key) else {
             return;
         };
-        sink.report(key, self.styled_text.layout());
+        sink.report(key, self.styled_text.layout(), self.text_align);
         self.range_backgrounds.extend(
             sink.backgrounds(key)
                 .into_iter()
@@ -924,6 +933,7 @@ impl Inline {
             text: text.clone(),
             styled_text: StyledText::new(text),
             text_style: None,
+            text_align: TextAlign::Left,
             paint_origin: None,
             selection_bounds: None,
             cursor_bounds: None,
@@ -1475,6 +1485,7 @@ impl Element for Inline {
             .text_style
             .clone()
             .unwrap_or_else(|| window.text_style());
+        self.text_align = text_style.text_align;
         let hovered_link = self
             .state
             .lock()
@@ -1786,8 +1797,10 @@ impl Element for Inline {
                     .selection_adapter
                     .records_hit_test())
         {
-            let copy_layout = PaintedSelectionLayout::new(&text_layout);
             let adapter = &text_view_state.read(cx).selection_adapter;
+            let mut copy_layout = PaintedSelectionLayout::new(&text_layout);
+            // Left for a fragment, which `InlineFlow` has placed in its row.
+            copy_layout.alignment = self.text_align;
             if is_selectable {
                 let mask_bounds = window.content_mask().bounds;
                 let mut text_bounds =
