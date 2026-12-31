@@ -115,7 +115,7 @@ Textarea::new(&notes)
 
 Unlike `disabled`, a read-only textarea keeps the normal appearance and still
 can be focused, selected and copied, it only rejects the changes made by the
-user.
+user and shows no caret.
 
 `Textarea` deliberately does not expose Input-only adornments such as `prefix`,
 `suffix`, mask toggle, or the clear button. Compose related actions beside the

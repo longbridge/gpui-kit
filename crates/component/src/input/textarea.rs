@@ -113,7 +113,7 @@ impl Textarea {
     ///
     /// Unlike [`Self::disabled`], a read-only textarea keeps the normal appearance
     /// and still can be focused, selected and copied, it only rejects the changes
-    /// made by the user.
+    /// made by the user and shows no caret.
     pub fn readonly(mut self, readonly: bool) -> Self {
         self.readonly = readonly;
         self

@@ -5084,9 +5084,13 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Returns the true to let InputElement to render cursor, when Input is focused and current BlinkCursor is visible.
+    ///
+    /// A read-only input or textarea shows none, as nothing can be typed at it. A read-only code editor keeps it, as
+    /// commands start from it that change no text, like selecting the next occurrence.
     pub(crate) fn show_cursor(&self, window: &Window, cx: &App) -> bool {
         (self.focus_handle.is_focused(window) || M::is_context_menu_open(self, cx))
             && !self.disabled
+            && (!self.readonly || M::CODE_EDITOR)
             && self.blink_cursor.read(cx).visible()
             && window.is_window_active()
     }
@@ -9319,6 +9323,41 @@ mod tests {
                 assert!(!state.show_context_menu(window, cx));
             })
         });
+    }
+
+    #[gpui::test]
+    fn test_readonly_shows_a_caret_in_a_code_editor_only(cx: &mut TestAppContext) {
+        fn check<M: InputModeKind>(
+            view: InputView<M>,
+            shown_when_readonly: bool,
+            cx: &mut TestAppContext,
+        ) {
+            let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+            cx.update(|window, cx| {
+                window.activate_window();
+                view.input.update(cx, |state, cx| {
+                    state.set_value("hello", window, cx);
+                    state.focus(window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            for (readonly, shown) in [(false, true), (true, shown_when_readonly), (false, true)] {
+                cx.update(|window, cx| {
+                    view.input.update(cx, |state, cx| {
+                        state.set_readonly(readonly, cx);
+                        assert_eq!(state.show_cursor(window, cx), shown, "readonly: {readonly}");
+                        // The text can be selected and copied either way.
+                        state.select_all(window, cx);
+                        assert_eq!(state.selected_text().to_string(), "hello");
+                    });
+                });
+            }
+        }
+
+        check(InputView::build(cx, |state| state), false, cx);
+        check(InputView::build_textarea(cx, |state| state), false, cx);
+        check(InputView::build_editor(cx, |state| state), true, cx);
     }
 
     #[gpui::test]
