@@ -1575,23 +1575,38 @@ mod rendering {
         }
     }
 
+    fn set_bracket_test_palette(
+        theme: &mut Theme,
+        depth0: &str,
+        depth1: &str,
+        depth2: &str,
+        error: gpui_kit::Hsla,
+    ) {
+        let style = |hex: &str| -> gpui_kit::component::highlighter::ThemeStyle {
+            serde_json::from_value(serde_json::json!({ "color": hex })).unwrap()
+        };
+        let mut highlight = (*theme.highlight_theme).clone();
+        highlight.style.syntax.function = Some(style(depth0));
+        highlight.style.syntax.string = Some(style(depth1));
+        highlight.style.syntax.number = Some(style(depth2));
+        theme.highlight_theme = Arc::new(highlight);
+        theme.red = error;
+        theme.danger = error;
+    }
+
     /// Bracket pair colorization paints matched pairs by nesting depth, marks
     /// unmatched brackets with the error color, skips brackets in strings and
     /// comments, and leaves brackets uncolored while off.
     fn bracket_pair_colors_paint_nested_and_unmatched_brackets(mode: ThemeMode) {
         let mut cx = context(Arc::new(Assets));
-        let depth0 = hsla(0.14, 0.95, 0.45, 1.); // gold
-        let depth1 = hsla(0.83, 0.90, 0.50, 1.); // magenta
-        let depth2 = hsla(0.56, 0.95, 0.48, 1.); // cyan-blue
+        let depth0 = Rgba::from(gpui_kit::rgb(0xdfad06)); // gold
+        let depth1 = Rgba::from(gpui_kit::rgb(0xf20df2)); // magenta
+        let depth2 = Rgba::from(gpui_kit::rgb(0x07b3ee)); // cyan-blue
         let error = hsla(0.0, 0.95, 0.50, 1.); // red
         cx.update(|cx| {
             Theme::change(mode, None, cx);
             Theme::update(cx, |theme| {
-                theme.yellow = depth0;
-                theme.magenta = depth1;
-                theme.blue = depth2;
-                theme.red = error;
-                theme.danger = error;
+                set_bracket_test_palette(theme, "#dfad06", "#f20df2", "#07b3ee", error);
             });
             Theme::sync_base(cx);
         });
@@ -1647,7 +1662,7 @@ mod rendering {
         let off = Capture::take(&mut cx, handle);
         let b_depth1 = bounds_of(&mut cx, bracket_open);
         assert!(
-            !has_color_in_bounds(&off, b_depth1, Rgba::from(depth1)),
+            !has_color_in_bounds(&off, b_depth1, depth1),
             "{mode:?}: bracket should not use depth-1 color while off"
         );
 
@@ -1666,16 +1681,16 @@ mod rendering {
 
         let on = Capture::take(&mut cx, handle);
         assert!(
-            has_color_in_bounds(&on, bounds_of(&mut cx, brace_open), Rgba::from(depth0)),
-            "{mode:?}: depth-0 `{{` should paint in theme.yellow"
+            has_color_in_bounds(&on, bounds_of(&mut cx, brace_open), depth0),
+            "{mode:?}: depth-0 `{{` should paint in syntax.function color"
         );
         assert!(
-            has_color_in_bounds(&on, bounds_of(&mut cx, bracket_open), Rgba::from(depth1)),
-            "{mode:?}: depth-1 `[` should paint in theme.magenta"
+            has_color_in_bounds(&on, bounds_of(&mut cx, bracket_open), depth1),
+            "{mode:?}: depth-1 `[` should paint in syntax.string color"
         );
         assert!(
-            has_color_in_bounds(&on, bounds_of(&mut cx, paren_open), Rgba::from(depth2)),
-            "{mode:?}: depth-2 `(` should paint in theme.blue"
+            has_color_in_bounds(&on, bounds_of(&mut cx, paren_open), depth2),
+            "{mode:?}: depth-2 `(` should paint in syntax.number color"
         );
         assert!(
             has_color_in_bounds(&on, bounds_of(&mut cx, unmatched_close), Rgba::from(error)),
@@ -1710,18 +1725,12 @@ mod rendering {
         use gpui_kit::EntityInputHandler as _;
 
         let mut cx = context(Arc::new(Assets));
-        let depth0 = hsla(0.14, 0.95, 0.45, 1.); // gold
-        let depth1 = hsla(0.83, 0.90, 0.50, 1.); // magenta
-        let depth2 = hsla(0.56, 0.95, 0.48, 1.); // cyan-blue
+        let depth1 = Rgba::from(gpui_kit::rgb(0xf20df2)); // magenta
         let error = hsla(0.0, 0.95, 0.50, 1.); // red
         cx.update(|cx| {
             Theme::change(ThemeMode::Light, None, cx);
             Theme::update(cx, |theme| {
-                theme.yellow = depth0;
-                theme.magenta = depth1;
-                theme.blue = depth2;
-                theme.red = error;
-                theme.danger = error;
+                set_bracket_test_palette(theme, "#dfad06", "#f20df2", "#07b3ee", error);
             });
             Theme::sync_base(cx);
         });
@@ -1785,7 +1794,7 @@ mod rendering {
         let before_close = Capture::take(&mut cx, handle);
         let call_bounds = bounds_of(&mut cx, call_open);
         assert!(
-            has_color_in_bounds(&before_close, call_bounds, Rgba::from(depth1)),
+            has_color_in_bounds(&before_close, call_bounds, depth1),
             "unclosed `/*` leaves `call(123)` in code, so `(` must paint in depth-1 magenta"
         );
 
@@ -1802,11 +1811,7 @@ mod rendering {
         settle(&mut cx);
         let after_close = Capture::take(&mut cx, handle);
         assert!(
-            !has_color_in_bounds(
-                &after_close,
-                bounds_of(&mut cx, call_open),
-                Rgba::from(depth1)
-            ),
+            !has_color_in_bounds(&after_close, bounds_of(&mut cx, call_open), depth1),
             "closing `*/` at EOF must invalidate chunk 0 so `call(123)` stops painting in depth-1 magenta"
         );
 
@@ -1822,11 +1827,7 @@ mod rendering {
         settle(&mut cx);
         let after_reopen = Capture::take(&mut cx, handle);
         assert!(
-            has_color_in_bounds(
-                &after_reopen,
-                bounds_of(&mut cx, call_open),
-                Rgba::from(depth1)
-            ),
+            has_color_in_bounds(&after_reopen, bounds_of(&mut cx, call_open), depth1),
             "deleting `*/` at EOF must restore depth-1 magenta on `call(123)`"
         );
 
@@ -1858,7 +1859,7 @@ mod rendering {
             settle(&mut cx);
             let capture = Capture::take(&mut cx, handle);
             assert_eq!(
-                has_color_in_bounds(&capture, bounds_of(&mut cx, call), Rgba::from(depth1)),
+                has_color_in_bounds(&capture, bounds_of(&mut cx, call), depth1),
                 colored,
                 "call after the inner block comment with outer opener {opener}"
             );
