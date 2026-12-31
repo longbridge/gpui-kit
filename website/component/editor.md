@@ -606,8 +606,14 @@ next match, `Shift+Enter` to the previous one, `Escape` closes the panel.
 search field, reads the query as a regular expression in the syntax of the
 [`regex`](https://docs.rs/regex) crate. This is off by default. `^` and `$`
 match at every line unless the pattern sets other flags, and matches of no characters are left out. A pattern that
-is not valid matches nothing and marks the field. Replacements stay literal:
-`$1` inserts `$1`.
+is not valid matches nothing and marks the field.
+
+With this on, the replacement can refer to the capture groups of the match:
+`$1` or `${1}`, `$name`, `$0` for the whole match, and `$$` for a dollar sign.
+A group that is not in the match inserts nothing. `$1st` is group 1 and then
+`st`; a number ends at the last digit that still names a group, so in a pattern
+with two groups `$12` is group 1 and then `2`. A literal search inserts the
+replacement exactly as typed.
 
 ```rust
 // Open the find panel programmatically
@@ -1266,7 +1272,8 @@ Editor::new(&editor).gutter_style(
 Unspecified properties use the existing editor defaults: a fixed 6px gap,
 the editor's muted/normal foreground for
 normal/current line numbers, and the body font and size. Explicit transparent
-colors are preserved. The gap separates the number/folding lane from the body.
+colors are preserved. The gap separates the number/folding lane from the body,
+but remains part of the gutter: `editor.gutter.background` covers the gap too.
 Line-number typography controls both measurement and painting without changing
 body typography or row height.
 

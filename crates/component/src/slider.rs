@@ -502,6 +502,67 @@ mod tests {
         cx.update(|_, cx| assert!((state.read(cx).value().end() - 50.).abs() < 1.));
     }
 
+    fn dragged(
+        cx: &mut TestAppContext,
+        value: impl Into<SliderValue>,
+        from: f32,
+        to: &[f32],
+    ) -> SliderValue {
+        cx.update(crate::theme::init);
+        let state = cx.new(|_| SliderState::new().default_value(value));
+        let harness = Harness {
+            state: state.clone(),
+            disabled: false,
+        };
+        let (_, cx) = cx.add_window_view(move |_, _| harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let at = |x: f32| point(px(x), px(12.));
+        cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::default());
+        for x in to {
+            cx.simulate_mouse_move(at(*x), MouseButton::Left, Modifiers::default());
+        }
+        let end = to.last().copied().unwrap_or(from);
+        cx.simulate_mouse_up(at(end), MouseButton::Left, Modifiers::default());
+        cx.read_entity(&state, |state, _| state.value())
+    }
+
+    #[gpui::test]
+    fn stacked_thumb_drag(cx: &mut TestAppContext) {
+        assert_eq!(
+            dragged(cx, (100., 100.), 98., &[90., 40.]),
+            SliderValue::Range(40., 100.)
+        );
+        assert_eq!(
+            dragged(cx, (0., 0.), 2., &[10., 60.]),
+            SliderValue::Range(0., 60.)
+        );
+        assert_eq!(
+            dragged(cx, (50., 50.), 50., &[45., 30.]),
+            SliderValue::Range(30., 50.)
+        );
+        assert_eq!(
+            dragged(cx, (50., 50.), 50., &[55., 70.]),
+            SliderValue::Range(50., 70.)
+        );
+        assert_eq!(
+            dragged(cx, (50., 50.), 56., &[53., 30.]),
+            SliderValue::Range(30., 50.)
+        );
+    }
+
+    #[gpui::test]
+    fn separate_thumb_drag(cx: &mut TestAppContext) {
+        assert_eq!(
+            dragged(cx, (20., 60.), 60., &[40., 10., 5.]),
+            SliderValue::Range(20., 20.)
+        );
+        assert_eq!(
+            dragged(cx, (20., 60.), 20., &[40., 80., 90.]),
+            SliderValue::Range(60., 60.)
+        );
+    }
+
     /// Moves focus as Tab does, then presses `keys`.
     fn tab_then_press(cx: &mut gpui::VisualTestContext, keys: &str) {
         cx.update(|window, cx| {

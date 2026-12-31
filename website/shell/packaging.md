@@ -57,6 +57,8 @@ The names come from the manifest: `name` names the `.app`, the Windows executabl
 
 The application is copied without what only development needs: hidden files and directories, `node_modules/`, every `gpui-kit.d.ts`, and the root `jsconfig.json` and `AGENTS.md`. The output directory is left out too, so `dist/` may sit inside the application — `gpui-shell new` lists it in `.gitignore`. Everything else in the directory goes in, so keep tests and scripts that the application does not load elsewhere.
 
+A symbolic link inside the application is followed: the bundle holds a copy of what it points at, under the link's name. A link to a file or directory outside the application stops the bundle, because its target may not be meant for publishing; copy what the application needs into its directory instead.
+
 ### The runtime
 
 The macOS and Linux bundles need `gpui-shell` at the version that made them or later: a bundle made with `gpui-shell` 0.8.0 accepts 0.8.0 and anything newer. When the bundle is installed (Linux) or opened (macOS), it looks for one, in order: `~/.local/bin/gpui-shell`, `gpui-shell` on `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`.
@@ -95,14 +97,15 @@ curl -fsSL https://example.com/clock/install.sh | sh  # made with --download-url
 
 For the second form, publish `install.sh` and the archive together at that URL — a release's assets, or any static host. `install.sh` makes sure `gpui-shell` is available first, so the first launch does not wait for a download, then writes only under `~/.local`, without sudo:
 
-| Path                                                    | What                                       |
-| ------------------------------------------------------- | ------------------------------------------ |
-| `~/.local/share/com.example.clock/`                     | the launcher and `app/`                    |
-| `~/.local/bin/clock`                                    | a link to the launcher                     |
-| `~/.local/share/applications/com.example.clock.desktop` | the launcher entry                         |
-| `~/.local/share/icons/hicolor/<size>x<size>/apps/`      | the icon, with `--icon`                    |
+| Path                                                    | What                                         |
+| ------------------------------------------------------- | -------------------------------------------- |
+| `~/.local/share/gpui-shell/bundles/com.example.clock/`  | the launcher, `app/`, and the icon with `--icon` |
+| `~/.local/bin/clock`                                    | a link to the launcher                       |
+| `~/.local/share/applications/com.example.clock.desktop` | the launcher entry                           |
 
-Running it again updates the installed copy: the new copy is made first, and the old one is restored if the swap fails. It refuses to replace a linked installation or a `~/.local/bin/clock` it did not create. `sh install.sh --uninstall` removes these files; the application's saved data, kept under its `id`, and the shared `gpui-shell` stay.
+Running it again updates the installed copy: the new copy is made first, and the old one is restored if the swap fails. It refuses to replace a linked installation, or a `~/.local/bin/clock` or desktop entry it did not create. `sh install.sh --uninstall` removes these files; the application's saved data, kept under its `id`, and the shared `gpui-shell` stay.
+
+Bundles made with `gpui-shell` 1.2.0 or earlier installed into `~/.local/share/com.example.clock/` instead. Updating or uninstalling with a newer `install.sh` removes its launcher and `app/`, and leaves the other files in that directory alone. An older `install.sh` does not recognize the new location, so uninstall before going back to one.
 
 ### Windows
 

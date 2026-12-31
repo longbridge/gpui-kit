@@ -6,11 +6,11 @@
 //! handler differs, so it is a type parameter.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use anyhow::{Result, anyhow};
@@ -26,7 +26,7 @@ use gpui_base::{
 };
 use smallvec::SmallVec;
 
-use crate::{spec::CallbackId, view::ScriptView};
+use crate::{policy::Policy, spec::CallbackId, view::ScriptView};
 
 /// Where an application's data lives, given who it is.
 pub(crate) fn app_data_dir(id: &str) -> Result<PathBuf> {
@@ -211,6 +211,9 @@ Applications found below this directory:",
 pub(crate) struct ApplicationGeneration {
     id: u64,
     active: Cell<bool>,
+    /// The policy its calls run under, set when it first retains state. Weak, so
+    /// that state does not keep a policy alive.
+    policy: OnceCell<Weak<Policy>>,
 }
 
 impl ApplicationGeneration {
@@ -218,7 +221,18 @@ impl ApplicationGeneration {
         Rc::new(Self {
             id,
             active: Cell::new(true),
+            policy: OnceCell::new(),
         })
+    }
+
+    pub(crate) fn remember_policy(&self, policy: &Rc<Policy>) {
+        self.policy.get_or_init(|| Rc::downgrade(policy));
+    }
+
+    pub(crate) fn runs_under(&self, policy: &Rc<Policy>) -> bool {
+        self.policy
+            .get()
+            .is_some_and(|own| std::ptr::eq(own.as_ptr(), Rc::as_ptr(policy)))
     }
 
     pub(crate) fn is_active(&self) -> bool {

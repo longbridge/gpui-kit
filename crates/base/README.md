@@ -311,7 +311,7 @@ Platform support follows GPUI and GPUI Component:
 - macOS on Apple Silicon and Intel
 - Linux on x86_64
 - Windows on x86_64
-- WebAssembly support depends on the APIs in use and the GPUI Web runtime
+- Web browsers with WebGPU or WebGL2, through WebAssembly
 
 ## Development and Verification
 

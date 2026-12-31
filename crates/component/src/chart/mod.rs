@@ -4,7 +4,9 @@ mod candlestick_chart;
 mod line_chart;
 mod pie_chart;
 mod radar_chart;
+mod radial_bar_chart;
 mod sankey_chart;
+mod scatter_chart;
 
 pub use area_chart::AreaChart;
 pub use bar_chart::BarChart;
@@ -12,7 +14,9 @@ pub use candlestick_chart::CandlestickChart;
 pub use line_chart::LineChart;
 pub use pie_chart::PieChart;
 pub use radar_chart::{RadarChart, RadarLabel};
+pub use radial_bar_chart::RadialBarChart;
 pub use sankey_chart::{SankeyChart, SankeyLabel};
+pub use scatter_chart::ScatterChart;
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -122,6 +126,20 @@ pub(crate) fn reveal_mask(
             gpui::point(end, bounds.bottom() + bleed),
         ),
     })
+}
+
+/// Default series colors start at `chart_2`, the color of a single series.
+/// Alternate light and dark steps when the theme uses shades of one color.
+pub(crate) fn series_color(ix: usize, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let colors = [
+        theme.chart_2,
+        theme.chart_4,
+        theme.chart_1,
+        theme.chart_5,
+        theme.chart_3,
+    ];
+    colors[ix % colors.len()]
 }
 
 /// The size of the dot marking the hovered data point.
@@ -644,7 +662,7 @@ pub(crate) fn pinned_plot_mask(bounds: Bounds<Pixels>, height: f32) -> ContentMa
 pub(crate) fn build_point_x_labels<T, X>(
     data: &[T],
     x_fn: &dyn Fn(&T) -> X,
-    x_scale: &ScalePoint<X>,
+    x_scale: &ScalePoint<impl PartialEq>,
     point_count: usize,
     labeled: &[bool],
     color: Hsla,
@@ -669,6 +687,24 @@ where
             })
         })
         .collect()
+}
+
+/// The first datum in the hovered band and the band's center. Repeated
+/// categories share a slot, so slot n first occurs at row n or later.
+/// For distinct categories the first lookup succeeds. Reserved slots
+/// past the last category have no datum.
+fn hovered_band<T, X: Eq + Hash>(
+    data: &[T],
+    category: &dyn Fn(&T) -> X,
+    scale: &ScaleBand<X>,
+    position: f32,
+) -> Option<(usize, f32)> {
+    let band = scale.nearest_index(position);
+    let half = scale.band_width() / 2.;
+    data.iter().enumerate().skip(band).find_map(|(row, datum)| {
+        let center = scale.tick(&category(datum))? + half;
+        (scale.nearest_index(center) == band).then_some((row, center))
+    })
 }
 
 /// Build axis labels for band-based scales (`BarChart`, `CandlestickChart`).

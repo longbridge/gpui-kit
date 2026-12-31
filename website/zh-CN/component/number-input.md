@@ -55,9 +55,9 @@ NumberInput::new(&integer_input)
 
 ### 最小值 / 最大值 / 步进值
 
-默认情况下，NumberInput 以 `step(1.)` 在内部更新数值：`↑`/`↓` 键和 `+`/`-` 按钮按 1 步进并发出 `InputEvent::Change` 事件。可通过 `min`/`max` 限制范围，或设置自定义步进值。
+默认情况下，NumberInput 以 `step(1.)` 在内部更新数值：`↑`/`↓` 键和 `+`/`-` 按钮按 1 步进并发出 `InputEvent::Change` 事件，`Page Up`/`Page Down` 则一次移动十步。可通过 `min`/`max` 限制范围，或设置自定义步进值。
 
-如需仅发出 `NumberInputEvent::Step` 事件（由订阅方负责更新数值），可调用 `state.set_step(None, window, cx)`。
+如需仅发出 `NumberInputEvent::Step` 事件（由订阅方负责更新数值），可调用 `state.set_step(None, window, cx)`。此时 `Page Up`/`Page Down` 会发出十次事件。
 
 手动输入的越界值在输入过程中会被保留，失焦时自动收敛到范围内。步进遵循 Web 行为：无法朝按键方向移动数值的步进不会生效（例如数值已等于或低于 `min` 时按 `↓` 不会变化），对应方向的步进按钮也会禁用，直到数值或范围发生变化。设置了 `min` 时，空值同样无法向下步进：按 `↓` 保持为空，按 `↑` 则从范围内开始取值。
 
@@ -127,7 +127,7 @@ NumberInput::new(&input).small()
 
 ### 步进按钮
 
-默认会创建递增和递减按钮。调用 `.stepper(false)` 可省略按钮；仍可使用 `↑` 和 `↓` 键调整数值：
+默认会创建递增和递减按钮。调用 `.stepper(false)` 可省略按钮；仍可使用 `↑`/`↓` 和 `Page Up`/`Page Down` 键调整数值：
 
 ```rust
 NumberInput::new(&input).stepper(false)
@@ -283,6 +283,8 @@ NumberInput::decrement(&number_input, window, cx);
 | ----------- | -------------------------- |
 | `↑` | 增加数值 |
 | `↓` | 减少数值 |
+| `Page Up` | 增加十个步进 |
+| `Page Down` | 减少十个步进 |
 | `Tab` | 切换到下一个字段 |
 | `Shift+Tab` | 切换到上一个字段 |
 | `Enter` | 提交或确认当前值 |

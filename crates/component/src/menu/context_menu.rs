@@ -650,6 +650,7 @@ fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window
                 // Its checks are toggles, not a value to open on: keep the
                 // first command in view.
                 menu.set_opens_on_checked_item(false);
+                menu.set_shown_in_popup();
                 menu.set_trigger_focus(trigger_focus_handle, cx);
                 menu.set_previous_focus(previous_focus_handle, cx);
             });

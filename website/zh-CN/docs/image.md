@@ -23,7 +23,7 @@ GPUI 用两个元素绘制图片。`img()` 绘制全彩图片：照片、截图�
 
 字符串只要能解析为 URL 就按 URL 处理，否则就是资源键。`"images/a.png"` 这样看起来像相对路径的字符串，不会从工作目录读取。磁盘上的文件请传 `Path`，这样既不会被当成 URL，也不会被当成资源键。
 
-在原生平台上，默认的 `HttpClient` 会让所有请求失败，所以应用要先用 `cx.set_http_client(...)` 或 `Application::with_http_client(...)` 安装客户端，URL 图片才能加载。在 Web 上，`gpui_kit::application()` 会安装基于浏览器 Fetch API 的客户端。
+默认的 `HttpClient` 会让所有请求失败，所以应用要先用 `cx.set_http_client(...)` 或 `Application::with_http_client(...)` 安装客户端，URL 图片才能加载。在 Web 上，请使用 `WebPlatform::fetch_http_client()` 返回的客户端，它基于浏览器的 Fetch API；写法见[浏览器 Canvas 回退](./fonts.md#浏览器-canvas-回退)。
 
 `Custom` 加载器在每一帧的布局和绘制阶段都会运行。图片还在加载时返回 `None`，结果要自己保存，例如用 `window.use_asset::<YourAsset>(...)`，否则每一帧都会重新开始加载。
 

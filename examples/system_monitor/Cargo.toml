@@ -1,7 +1,7 @@
 [package]
 name = "system_monitor"
 description = "A real-time system resource monitor using GPUI Component charts."
-version = "1.1.0"
+version = "1.2.0"
 publish = false
 edition = "2024"
 
@@ -9,7 +9,7 @@ edition = "2024"
 gpui-kit.workspace = true
 sysinfo = "0.37"
 smol = "2"
-battery = "0.7"
+battery = { package = "starship-battery", version = "0.12" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.33"

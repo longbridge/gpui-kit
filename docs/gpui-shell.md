@@ -76,7 +76,7 @@ let runtime = gpui_shell::ShellRuntime::new(cx)?;
 ```
 
 The shell uses the matching crates.io releases of `quickjs-jit`,
-`quickjs-jit-runtime` and `quickjs-jit-stdlib` (0.14.1). The standard modules
+`quickjs-jit-runtime` and `quickjs-jit-stdlib` (0.15.5). The standard modules
 are vendored into `quickjs-jit-stdlib` and share the same VM and binding types,
 without Git-only LLRT dependencies or a local compatibility facade. LLRT supplies
 Standard Runtime implementations and data types;
@@ -665,12 +665,16 @@ OS process   strong security and crash-isolation boundary
 ```
 
 The default deployment is one runtime per independent application, with
-multiple trusted views or plugins sharing it under separate policies. A host
-uses separate runtimes when applications need independent globals, memory
-ceilings, module caches, reload teardown or shutdown. Separate runtimes are
-stronger VM-state isolation, but they are not a security sandbox: all VMs and
-Rust bridges still live in one native process. Truly untrusted code needs a
-process boundary.
+multiple mutually trusting views or plugins sharing it under separate policies.
+They share its globals too, so a policy decides which grant each host call uses
+and does not protect one plugin from another that sets out to misuse it. State
+handles of `gpui-base` answer only their own plugin; those of `gpui-component`,
+such as `CommandState`, cannot be guessed, but one passed on through a global
+works in the plugin that receives it. A host uses separate runtimes when
+applications need independent globals, memory ceilings, module caches, reload
+teardown or shutdown. Separate runtimes are stronger VM-state isolation, but they
+are not a security sandbox: all VMs and Rust bridges still live in one native
+process. Truly untrusted code needs a process boundary.
 
 #### The two sides
 
@@ -738,7 +742,8 @@ The render path no longer drains inline. A snapshot build checks whether QuickJS
 has jobs queued and, if it does, hands the drain to the foreground executor;
 otherwise it does nothing at all, which is the usual case. That keeps
 continuations — application code of unbounded length — off the path a render
-took. Every other entry point still drains inline, because an event handler
+took, with one exception: when another application enters script before that
+drain runs, the jobs run first, as the application that left them (§12.2). Every other entry point still drains inline, because an event handler
 resuming its own `await` promptly is what an author expects.
 
 ---
@@ -1667,6 +1672,26 @@ entry point's scope guard, because a resumed continuation is script code that
 will ask for a `cx` of its own — which is why a render pass opens a fresh
 `ScopePhase::Task` scope around its drain rather than draining under `Render`.
 
+**A job runs as the application that queued it.** The queue is one per runtime and
+QuickJS does not say whose job is whose, while several calls return without
+draining: a render, a row renderer, `init`. So the runtime remembers which call
+left the queue non-empty, and every entry into script by _another_ application —
+a render, an event, a timer or other resumption, a load, a new view, a dock
+panel's `deserialize()` — first runs those jobs under the policy, application,
+view and window they came from. A drain that render deferred does the same when it
+finds that the queue has changed hands. This can put one application's
+continuations on the path of another's render. It happens only when jobs of
+another application are waiting; with one application, or an empty queue, an entry
+costs a check. If the window has closed the jobs keep their policy but have no
+host call; if the application was unloaded they run under a policy that permits
+nothing. The guarantee ends where a drain does: jobs beyond the bound below run in
+whichever call drains next.
+
+Jobs that run while a window draws ask for one more frame when they were given the
+host to change, as GPUI drops a notify made while it draws. Jobs that only read, or
+that never touch the host, ask for none. Rows that `await` leave a job each time
+they are drawn, and one more frame for each would keep the window drawing forever.
+
 A job that throws is reported and the drain continues; one broken continuation
 must not stop the others. The drain is bounded at 100,000 jobs so that
 `for(;;) Promise.resolve().then(f)` cannot wedge the frame loop, and hitting the
@@ -2329,9 +2354,10 @@ render that drops one stops its delivery. The channel's senders live in the
 native webview, so the task ends when the state is released.
 
 **Only `http` and `https` load.** The rule applies to `load_url`, the initial
-URL, and the page's own navigation, through wry's navigation handler; `about:`
-is let through because the engines use `about:blank` while setting up. Without
-it a page or a script could open `file:` URLs and read the disk past every
+URL, and the page's own navigation, through wry's navigation handler. That
+handler lets `about:` through because the engines use `about:blank` while
+setting up; a script can neither load an `about:` page nor evaluate script in
+one, since code there could request any address. Without the rule a page or a script could open `file:` URLs and read the disk past every
 `fs` grant.
 
 **A page needs the network grant a `fetch` of it would.** The script runs code
@@ -2348,6 +2374,19 @@ script nor run its code. A navigation that is not granted is cancelled rather
 than handed to the system browser, because a page can navigate without a
 gesture. On macOS the handler also sees frame navigations, so an iframe from an
 ungranted host does not load either.
+
+**Granting a page trusts the requests it sends.** The page's own images,
+scripts, `fetch` calls and other subresources go wherever the browser lets them,
+because wry offers no hook to refuse one.
+
+**On Linux a frame's message is dropped by a mark, not by its address.** wry adds
+`window.ipc` to the main frame only, but WebKitGTK gives every frame the message
+handler behind it and reports the top document for all of them. A script that
+runs in the main frame only wraps that handler and puts a per-WebView secret in
+front of each message; once it has reported itself, a message without the secret
+is dropped. If the engine refuses the wrapping, messages are delivered as before
+and a frame's cannot be told apart. A frame of the page's own origin can reach
+the page's objects and is treated as the page.
 
 **Platform limits come from `gpui-webview`.** GPUI overlays render above the
 page only with GPUI Fast, so the feature selects GPUI Fast for the whole runtime. On Linux the page needs an X11
@@ -2460,7 +2499,9 @@ reads it afterwards.
 ### 15.5 Re-entering the VM for `serialize()`
 
 `Panel::dump` is a read with only an `&App`, so `PanelScript::serialize` opens no
-call scope and a script `serialize()` must be a plain value-returning method.
+host call and a script `serialize()` must be a plain value-returning method. What
+it does open is a scope with the panel's own policy and application, so storage
+and grants are the panel's own even when another application's dock is dumped.
 But `dock.dump()` is itself a call _from_ script, so reaching the panel's
 `serialize()` means entering the VM while its runtime lock is already held —
 which `Context::with` answers with a re-entrant borrow panic.
@@ -2717,10 +2758,9 @@ and it stays on the calling thread, so **a denial throws at the call site rather
 than rejecting**: a rejected promise nobody awaited is a denial nobody sees. That
 split is also why the symlink and denial tests need no executor at all.
 
-`readFile` refuses a file over 64 MiB by name. The alternative to a ceiling is a
-string that has to fit in the JavaScript heap, which is itself capped — so the
-failure without one is an out-of-memory inside the VM instead of a sentence
-naming the file. `writeFile` is capped at 8 MiB per call. `readdir` stops at
+`readFile` refuses a file over 64 MiB by name. Read as text, the whole file
+becomes one JavaScript string, and in a runtime with a heap limit the failure without this
+ceiling is an out-of-memory error that does not name the file. `writeFile` is capped at 8 MiB per call. `readdir` stops at
 10,000 entries or 1 MiB of UTF-8 name bytes, whichever comes first.
 
 Storage is deliberately not like this: it is a cache with a write-through, so
@@ -3132,6 +3172,13 @@ credentialed request onto an unlisted path or host. An HTTP-only grant does not
 also grant TCP or WebSocket access to its host. A `WebView` page is a `GET` of
 its URL and needs the same grant (§14.8).
 
+**A host is granted by name, not by address.** The name is compared as written
+and then resolved by the system, so granting a name trusts whoever runs its DNS:
+the name may resolve to loopback or to an address on the local network, and the
+runtime connects to it. Private addresses are not refused, because a service on
+the user's own network is a legitimate thing to grant. A user approving a
+manifest should read each host as "whatever this name points to".
+
 **Capability is permission; contribution is behavior.** Commands, panels, key
 bindings, settings, and themes are registered from script, never declared a
 second time here. A permission has to be shown to a user and approved before any
@@ -3181,6 +3228,18 @@ comes from the manifest and nowhere else; the two directories it is anchored to
 come from the host and nowhere else. A relative path is anchored to the plugin
 directory; an absolute path is taken as written, and is exactly the case a host
 policy or an approval prompt exists to gate.
+
+A root that reads as inside the plugin directory (`./data`, `${pluginDir}/data`,
+`./a/../b`) must still be inside it once links are followed. The plugin's files
+come with the plugin, so `./data` may be a link to anywhere, and nothing in the
+manifest would show it. Such a root is refused at every `fs` call with an error
+naming `capabilities.fs.read` or `capabilities.fs.write`. It is checked on each
+call because a link can take the directory's place while the plugin runs. Every
+other root may be, or lead through, a link, because the manifest names the place
+itself: an absolute path, one under `${homeDir}` or `${dataDir}`, and one that
+leaves with `..` in plain sight, such as `../shared`. In that last kind `..` undoes
+the name written before it, so `./link/../../shared` opens `../shared` whatever
+`link` points at.
 
 `${homeDir}` is the user's home directory (`HOME`, or `USERPROFILE`), so an
 application that manages the user's own files — `${homeDir}/.claude/skills` —
@@ -3251,7 +3310,9 @@ built once at load from its manifest and the manager's host modules. The policy
 rides on the **call frame** (`scope::Frame`), so every call to `fs` or
 `localStorage` answers with the grant of whichever plugin owns the code that is
 running. Two plugins loaded at once hold two different grants at the same time,
-and neither can see the other's files.
+and a call from one is not answered with the other's files. This keeps plugins
+that trust each other to their own grants; it is not a boundary between ones that
+do not, because they share one runtime's globals (see "The practical boundary").
 
 `PluginManager::with_host_module` adds a host module to the manager; calling it
 once per module is the whole builder. Every plugin that manager loads can import
@@ -3413,7 +3474,7 @@ persisting a decision in host configuration are all part of §18 and not built.
 | Limit             | Mechanism                                                                                                       | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Runaway execution | `Runtime::set_interrupt_handler`, on a per-call deadline                                                        | A watchdog for scripts that never return, not a performance budget: 2 s in `Render`/`Layout`, 5 s in `Event`/`Task`, 10 s outside any scope. A call that is only slow logs a warning (100 ms in `Render`/`Layout`, 1 s elsewhere) and is not stopped                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Memory            | None                                                                                                            | Unbounded, as in a GPUI application written in Rust: the operating system manages memory. A 256 MiB ceiling turned a large data set into a broken application long before the machine was short of memory. An embedding host may still bound its own runtime; exhaustion is reported as running out of memory rather than as the `null` QuickJS throws when it cannot allocate the error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Memory            | None                                                                                                            | Unbounded, as in a GPUI application written in Rust: the operating system manages memory. A 256 MiB ceiling turned a large data set into a broken application long before the machine was short of memory. An embedding host can bound a runtime with `ShellRuntime::set_heap_limit`; exhaustion is reported as running out of memory rather than as the `null` QuickJS throws when it cannot allocate the error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Stack             | `Runtime::set_max_stack_size`                                                                                   | 1 MiB against QuickJS's 256 KiB default, so deep script recursion is a `RangeError` a script can report rather than a native stack overflow, which is a process abort. It does not bound the native walks over a description: a script builds a deep tree one `child()` call at a time, and each call returns at once                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Description depth | Recorded height per node in `SpecArena`                                                                         | 64 levels, counting children, filled slots and registered components' element arguments. The call that would cross it throws a script error and records nothing. Every native walk over a description — materialization, GPUI layout, prepaint and paint, the element tree's drop — recurses once per level, so the bound is what keeps those walks inside the native stack. 64 is sized so an unoptimized build draws the costliest chain measured, nested `Checkbox`es, on a 2 MiB thread with room to spare.                                                                                                                                                                                                                                                                                                                                                                                      |
 | Nested views      | Per-thread stack of the views being drawn, kept by the frame every `ScriptView::render` wraps around its output | 65 levels across views drawn one inside another, each counting its description's height and one level for itself, so views together take what one view at the description bound takes; a mounted dock area counts 4 more for the views base draws between it and a panel. A view that is already being drawn, directly or through other views or a dock, or that would cross the bound, draws nothing at that mount and logs an error once per snapshot; the rest of the window draws. Layout reaches a nested view without entering the script, so neither the description bound nor the interpreter stack sees a chain or a cycle of views. The costliest chain measured, nested `Checkbox`es split across views, draws at most 73 levels in an unoptimized build on a 2 MiB thread. One view mounted under two parents that do not enclose each other is not a recursion and draws in both places |

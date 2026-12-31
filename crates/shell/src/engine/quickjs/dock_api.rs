@@ -192,7 +192,7 @@ pub fn install(
         Func::from(
             move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<String> {
                 let area = area_of(&ctx, &panels, dock)?;
-                let listed = scope::with_current_app(|cx| {
+                let listed = scope::read_current_app(|cx| {
                     let area = area.read(cx);
                     let mut listed = Vec::new();
                     for placement in PLACEMENTS {
@@ -242,7 +242,7 @@ pub fn install(
         Func::from(
             move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<String> {
                 let area = area_of(&ctx, &dump, dock)?;
-                let state = scope::with_current_app(|cx| area.read(cx).dump(cx))
+                let state = scope::read_current_app(|cx| area.read(cx).dump(cx))
                     .ok_or_else(|| needs_call(&ctx, "dump()"))?;
                 serde_json::to_string(&state).map_err(|error| {
                     js_error::type_error(&ctx, &format!("this layout has no JSON form: {error}"))
@@ -288,7 +288,7 @@ pub fn install(
             move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<bool> {
                 let area = area_of(&ctx, &is_open, dock)?;
                 let placement = placement_of(&ctx, &placement)?;
-                scope::with_current_app(|cx| area.read(cx).is_dock_open(placement))
+                scope::read_current_app(|cx| area.read(cx).is_dock_open(placement))
                     .ok_or_else(|| needs_call(&ctx, "is_dock_open(placement)"))
             },
         ),
@@ -301,7 +301,7 @@ pub fn install(
             move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<bool> {
                 let area = area_of(&ctx, &has_dock, dock)?;
                 let placement = placement_of(&ctx, &placement)?;
-                scope::with_current_app(|cx| area.read(cx).has_dock(placement))
+                scope::read_current_app(|cx| area.read(cx).has_dock(placement))
                     .ok_or_else(|| needs_call(&ctx, "has_dock(placement)"))
             },
         ),
@@ -346,7 +346,7 @@ pub fn install(
             move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<Option<f32>> {
                 let area = area_of(&ctx, &dock_size, dock)?;
                 let placement = placement_of(&ctx, &placement)?;
-                scope::with_current_app(|cx| area.read(cx).dock_size(placement).map(f32::from))
+                scope::read_current_app(|cx| area.read(cx).dock_size(placement).map(f32::from))
                     .ok_or_else(|| needs_call(&ctx, "dock_size(placement)"))
             },
         ),
@@ -402,7 +402,7 @@ pub fn install(
         "__dock_is_locked",
         Func::from(move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<bool> {
             let area = area_of(&ctx, &locked, dock)?;
-            scope::with_current_app(|cx| area.read(cx).is_locked())
+            scope::read_current_app(|cx| area.read(cx).is_locked())
                 .ok_or_else(|| needs_call(&ctx, "is_locked()"))
         }),
     )?;
@@ -427,7 +427,7 @@ pub fn install(
         "__dock_is_zoomed",
         Func::from(move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<bool> {
             let area = area_of(&ctx, &zoomed, dock)?;
-            scope::with_current_app(|cx| area.read(cx).is_zoomed())
+            scope::read_current_app(|cx| area.read(cx).is_zoomed())
                 .ok_or_else(|| needs_call(&ctx, "is_zoomed()"))
         }),
     )?;
@@ -842,14 +842,12 @@ impl PanelScript for ScriptPanelClass {
 
     /// The instance's own `serialize()`, if it has one.
     ///
-    /// No call scope is opened, and none can be: `Panel::dump` is a read, so
-    /// there is no `&mut Window` here. A `serialize()` that calls back into the
-    /// host therefore fails the way any host call outside a scope does, which
-    /// is the documented contract.
+    /// It runs under the panel's own policy but without a host call: `Panel::dump`
+    /// is a read, so there is no `&mut Window` here. A `serialize()` that calls
+    /// back into the host therefore fails, which is the documented contract.
     fn serialize(&self, view: &Entity<ScriptView>, cx: &App) -> Option<Json> {
         let runtime = self.runtime.upgrade()?;
-        let object = view.read(cx).object().clone();
-        runtime.call_panel_serialize(&object)
+        runtime.call_panel_serialize(view, cx)
     }
 
     fn deserialize(

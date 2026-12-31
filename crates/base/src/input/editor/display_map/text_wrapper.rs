@@ -162,23 +162,39 @@ fn monospace_wrap(
 
 /// [`measured_wrap`] for a line whose widths come from `widths`.
 ///
-/// Widths grow with every character, so a line that fits whole needs no search.
+/// Widths grow with every character, so a line that fits whole needs no search. `shaped` measures
+/// the few ranges whose tabs the sums cannot place for certain.
 fn fast_wrap(
     text: &str,
     width: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
     widths: &LineWidths<'_>,
+    mut shaped: impl FnMut(&str) -> Pixels,
 ) -> MeasuredWrap {
-    let line_width = widths.width(0..text.len());
-    if line_width <= width {
-        let mut valid_widths = WidthRange::all();
-        valid_widths.fits(line_width, width, px(0.));
-        return MeasuredWrap::unbroken(valid_widths);
+    let mut measure = |range: Range<usize>| {
+        widths
+            .width_in_row(range.clone(), width)
+            .unwrap_or_else(|| shaped(&text[range]))
+    };
+    if widths.width_without_tabs() <= width {
+        let line_width = measure(0..text.len());
+        if line_width <= width {
+            let mut valid_widths = WidthRange::all();
+            valid_widths.fits(line_width, width, px(0.));
+            return MeasuredWrap::unbroken(valid_widths);
+        }
     }
-    measured_wrap_ranges(text, width, wrapping_indent, scratch, |range| {
-        widths.width(range)
-    })
+    // Every character these widths cover is a grapheme of its own, see `is_fast_char`.
+    let ends = GraphemeEnds::of_chars(text, &mut scratch.ends);
+    measured_wrap_ends(
+        text,
+        width,
+        wrapping_indent,
+        ends,
+        &mut scratch.opportunities,
+        measure,
+    )
 }
 
 /// Preserve the measured comparisons that make these breaks valid at nearby widths.
@@ -200,6 +216,26 @@ fn measured_wrap_ranges(
     width: Pixels,
     wrapping_indent: WrappingIndent,
     scratch: &mut WrapScratch,
+    measure: impl FnMut(Range<usize>) -> Pixels,
+) -> MeasuredWrap {
+    let ends = GraphemeEnds::new(text, &mut scratch.ends);
+    measured_wrap_ends(
+        text,
+        width,
+        wrapping_indent,
+        ends,
+        &mut scratch.opportunities,
+        measure,
+    )
+}
+
+/// [`measured_wrap_ranges`] for a text whose graphemes end at `ends`.
+fn measured_wrap_ends(
+    text: &str,
+    width: Pixels,
+    wrapping_indent: WrappingIndent,
+    ends: GraphemeEnds<'_>,
+    opportunities: &mut Vec<usize>,
     mut measure: impl FnMut(Range<usize>) -> Pixels,
 ) -> MeasuredWrap {
     #[cfg(test)]
@@ -214,11 +250,6 @@ fn measured_wrap_ranges(
         0
     };
     let indent_width = measure(0..indent);
-    let WrapScratch {
-        ends,
-        opportunities,
-    } = scratch;
-    let ends = GraphemeEnds::new(text, ends);
     opportunities.clear();
     opportunities.extend(
         unicode_linebreak::linebreaks(text)
@@ -339,7 +370,7 @@ impl WrapScratch {
 /// End offsets of a line's grapheme clusters.
 #[derive(Clone, Copy)]
 enum GraphemeEnds<'a> {
-    /// Printable ASCII of this byte length, where every byte is its own grapheme.
+    /// ASCII of this byte length, where every byte is its own grapheme.
     Bytes(usize),
     Segmented(&'a [usize]),
 }
@@ -354,6 +385,16 @@ impl<'a> GraphemeEnds<'a> {
             text.grapheme_indices(true)
                 .map(|(ix, grapheme)| ix + grapheme.len()),
         );
+        Self::Segmented(buffer.as_slice())
+    }
+
+    /// Ends for a text in which every character is a grapheme of its own.
+    fn of_chars(text: &str, buffer: &'a mut Vec<usize>) -> Self {
+        if text.is_ascii() {
+            return Self::Bytes(text.len());
+        }
+        buffer.clear();
+        buffer.extend(text.char_indices().map(|(ix, c)| ix + c.len_utf8()));
         Self::Segmented(buffer.as_slice())
     }
 
@@ -436,8 +477,8 @@ pub(crate) struct LineItem {
     /// Width-only reuse is valid only while every measured fit decision stays unchanged.
     valid_widths: WidthRange,
     /// The wrapper's generation when the line was wrapped. A lower one than the wrapper's
-    /// means the line still waits to be wrapped at the current width, and keeps its old rows,
-    /// or rows estimated from its length, until then.
+    /// means the line still waits to be wrapped at the current width and font, and keeps its
+    /// old rows, or rows estimated from its length, until then.
     generation: u32,
 }
 
@@ -741,9 +782,12 @@ pub(crate) struct TextWrapper {
     width_measurements: Rc<std::cell::RefCell<WidthMeasurements>>,
     /// Bumped whenever the lines are wrapped again.
     version: usize,
-    /// Raised by a width change that moves some line's breaks; see [`LineItem::generation`].
-    /// It cannot wrap in practice: that takes four billion such changes.
+    /// Raised by a font change, and by a width change that moves some line's breaks; see
+    /// [`LineItem::generation`]. It cannot wrap in practice: that takes four billion such changes.
     generation: u32,
+    /// The generation the current font came with. A line with a lower one was measured in an
+    /// older font, so its [`LineItem::valid_widths`] don't count.
+    font_generation: u32,
     /// Whether the font measures printable ASCII by lookup; `None` until first needed.
     monospace: Option<Option<Rc<MonospaceWidths>>>,
     scratch: WrapScratch,
@@ -771,6 +815,7 @@ impl TextWrapper {
             width_measurements: Rc::default(),
             version: 0,
             generation: 0,
+            font_generation: 0,
             monospace: None,
             scratch: WrapScratch::default(),
             char_widths: CharWidths::default(),
@@ -995,12 +1040,12 @@ impl TextWrapper {
         ((width / char_width).floor() as usize).max(1)
     }
 
-    /// Whether some line still waits to be wrapped at the current width.
+    /// Whether some line still waits to be wrapped at the current width and font.
     pub(crate) fn has_stale_rows(&self) -> bool {
         self.lines.summary().min_generation < self.generation
     }
 
-    /// Whether some line of `rows` still waits to be wrapped at the current width.
+    /// Whether some line of `rows` still waits to be wrapped at the current width and font.
     pub(crate) fn has_stale_rows_in(&self, rows: Range<usize>) -> bool {
         self.has_stale_rows()
             && self
@@ -1008,7 +1053,7 @@ impl TextWrapper {
                 .is_some_and(|row| row < rows.end)
     }
 
-    /// The first row from `row` on that still waits to be wrapped at the current width.
+    /// The first row from `row` on that still waits to be wrapped at the current width and font.
     fn next_stale_row(&self, row: usize) -> Option<usize> {
         let generation = self.generation;
         let mut cursor = self.lines.cursor::<BufferRows>(&());
@@ -1019,9 +1064,9 @@ impl TextWrapper {
         cursor.item().map(|_| cursor.start().0)
     }
 
-    /// Wrap at the current width the lines of `rows` that still wait for it, in order, until
-    /// `deadline` passes, one line at least. A line whose breaks stay the same is only marked
-    /// as wrapped.
+    /// Wrap at the current width and font the lines of `rows` that still wait to be, in order,
+    /// until `deadline` passes, one line at least. A line whose breaks stay the same is only
+    /// marked as wrapped.
     ///
     /// Returns the row to continue from: `rows.end` once no line of `rows` waits.
     pub(crate) fn wrap_stale_rows(
@@ -1034,11 +1079,12 @@ impl TextWrapper {
         let Some(wrap_width) = self.wrap_width else {
             return rows.end;
         };
-        if rows.start >= end || !self.has_stale_rows() {
+        if !self.has_stale_rows_in(rows.start..end) {
             return rows.end;
         }
 
         let generation = self.generation;
+        let font_generation = self.font_generation;
         let wrapping_indent = self.wrapping_indent;
         let text = self.text.clone();
         // Runs of consecutive lines, from their first row, with their new items.
@@ -1064,7 +1110,9 @@ impl TextWrapper {
                     started = true;
                     let (line_start, line_str) =
                         lines.next().unwrap_or((text.len(), Cow::Borrowed("")));
-                    items.push(if line.valid_widths.contains(wrap_width) {
+                    let keeps_breaks = line.generation >= font_generation
+                        && line.valid_widths.contains(wrap_width);
+                    items.push(if keeps_breaks {
                         LineItem {
                             generation,
                             ..line.clone()
@@ -1131,7 +1179,21 @@ impl TextWrapper {
         self.fast_non_ascii = enabled;
     }
 
+    /// Wrap every line in `font` now. The same font changes nothing, and leaves the lines still
+    /// waiting to wrap to the frames that wrap them.
     pub(crate) fn set_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
+        if self.font.eq(&font) && self.font_size == font_size {
+            return;
+        }
+        self.begin_font(font, font_size, cx);
+        self.wrap_stale_rows(0..self.lines_count(), None, cx);
+    }
+
+    /// Take `font` as the font to wrap in, and leave every line to [`Self::wrap_stale_rows`].
+    /// Until then they keep their rows, which stand as estimates.
+    ///
+    /// A text that is not wrapped, or has had no layout yet, is updated at once.
+    pub(crate) fn begin_font(&mut self, font: Font, font_size: Pixels, cx: &mut App) {
         if self.font.eq(&font) && self.font_size == font_size {
             return;
         }
@@ -1140,7 +1202,13 @@ impl TextWrapper {
         self.font_size = font_size;
         self.monospace = None;
         self.char_widths.clear();
-        self.update_all(&self.text.clone(), cx);
+        if !self._initialized || self.wrap_width.is_none() {
+            self.update_all(&self.text.clone(), cx);
+            return;
+        }
+        self.width_measurements.borrow_mut().clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.font_generation = self.generation;
     }
 
     pub(crate) fn prepare_if_need(&mut self, text: &Rope, cx: &mut App) -> bool {
@@ -1338,7 +1406,8 @@ impl TextWrapper {
         let glyph_starts = |text: &str| {
             let layout = layout(text);
             let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
-            let mut starts: Vec<Pixels> = glyphs.map(|glyph| glyph.position.x).collect();
+            let mut starts = Vec::with_capacity(text.len() + 1);
+            starts.extend(glyphs.map(|glyph| glyph.position.x));
             starts.push(layout.width);
             starts
         };
@@ -1465,7 +1534,14 @@ impl TextWrapper {
                         &mut |text: &str| glyph_starts(text),
                     )
                 {
-                    return fast_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, &widths);
+                    return fast_wrap(
+                        line_str,
+                        wrap_width,
+                        wrapping_indent,
+                        &mut scratch,
+                        &widths,
+                        cached,
+                    );
                 }
                 return measured_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, cached);
             }
@@ -1847,7 +1923,8 @@ impl TextWrapper {
 
     /// Splice changed rows into the sole display map, retaining valid rows on full width passes.
     ///
-    /// Layout passes `reuse_rows` false: width changes go through [`Self::wrap_stale_rows`].
+    /// Layout passes `reuse_rows` false: width and font changes go through
+    /// [`Self::wrap_stale_rows`].
     /// The tests pass true to check each line's `valid_widths` against wrapping from scratch,
     /// which `wrap_stale_rows` relies on to keep a line's rows without wrapping it.
     fn update_lines<F>(
@@ -2712,6 +2789,57 @@ mod tests {
                     usize::from(value.ends_with('s'))
                 );
                 previous = text;
+            }
+        });
+    }
+
+    /// Text drawn in another weight or style is measured in it at the new font size too, for the
+    /// lines on screen as for those wrapped later, and through a second change midway.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_font_wraps_font_spans_as_drawn() {
+        let cx = shaping_test_context();
+        cx.update(|cx| {
+            let line = "some words drawn in another weight, enough of them to wrap 中文";
+            let text = Rope::from(vec![line; 60].join("\n"));
+            let spans: Rc<[FontSpan]> = (0..60)
+                .filter(|row| row % 3 != 0)
+                .map(|row| {
+                    let start = text.line_start_offset(row);
+                    FontSpan {
+                        range: start + 5..start + 40,
+                        weight: (row % 3 == 1).then_some(FontWeight::BOLD),
+                        style: (row % 3 == 2).then_some(FontStyle::Italic),
+                    }
+                })
+                .collect();
+            let mut font = test_font();
+            font.family = "Liberation Sans".into();
+            let rows = |wrapper: &TextWrapper| {
+                wrapper
+                    .iter_lines()
+                    .map(|line| line.wrapped_lines.to_vec())
+                    .collect::<Vec<_>>()
+            };
+            let mut wrapper = TextWrapper::new(font.clone(), px(14.), Some(px(200.)));
+            wrapper.prepare_if_need(&text, cx);
+            wrapper.set_font_spans(spans.clone(), cx);
+
+            for size in [15., 17., 13.] {
+                let mut full = TextWrapper::new(font.clone(), px(size), Some(px(200.)));
+                full.set_font_spans(spans.clone(), cx);
+                full.prepare_if_need(&text, cx);
+
+                wrapper.begin_font(font.clone(), px(size), cx);
+                wrapper.wrap_stale_rows(20..30, None, cx);
+                assert_eq!(rows(&wrapper)[20..30], rows(&full)[20..30], "{size} px");
+                assert!(wrapper.has_stale_rows());
+                if size == 15. {
+                    // The next font comes while the other lines still wait.
+                    continue;
+                }
+                wrapper.wrap_stale_rows(0..60, None, cx);
+                assert_eq!(rows(&wrapper), rows(&full), "{size} px");
             }
         });
     }
@@ -3844,10 +3972,11 @@ mod tests {
         start.elapsed()
     }
 
-    /// Frames from a wrap width change until no line waits.
+    /// Frames from a wrap width or font change until no line waits.
     #[cfg(target_os = "linux")]
     pub(super) struct Frames {
         pub(super) first: std::time::Duration,
+        /// The slowest frame after the first.
         pub(super) slowest: std::time::Duration,
         pub(super) total: std::time::Duration,
         pub(super) count: usize,
@@ -3859,7 +3988,7 @@ mod tests {
             let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.;
             write!(
                 f,
-                "first frame {:.1} ms, slowest {:.1} ms, wrapped after {} frames, {:.0} ms of wrapping",
+                "first frame {:.1} ms, slowest after it {:.1} ms, wrapped after {} frames, {:.0} ms of wrapping",
                 ms(self.first),
                 ms(self.slowest),
                 self.count,
@@ -3879,7 +4008,7 @@ mod tests {
         let first = wrap_frame(wrapper, width, top_line, cx);
         let mut frames = Frames {
             first,
-            slowest: first,
+            slowest: std::time::Duration::ZERO,
             total: first,
             count: 1,
         };
@@ -3962,6 +4091,50 @@ mod tests {
                 println!(
                     "{family}: whole text at once {width} -> 769.44: {:.0} ms, {} rows",
                     ms(full),
+                    wrapper.len()
+                );
+            });
+        }
+    }
+
+    /// Wrapping time after a font size change, with the native shaper: see #5224.
+    ///
+    /// Run it in a release build:
+    /// `cargo test -p gpui-base --release --lib font_size_timing_on_long_prose -- --ignored --nocapture`
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "timing, about a minute in a release build"]
+    fn font_size_timing_on_long_prose() {
+        let long = long_prose();
+        let short = long.slice(0..long.clip_offset(1_400_000, Bias::Left));
+        // Prose with curly quotes and accents, which take the non-ASCII path of `CharWidths`.
+        let accented = short
+            .to_string()
+            .replace("evening", "soir\u{e9}e")
+            .replace("whispered", "\u{201c}whispered\u{201d}")
+            .replace("window", "fen\u{ea}tre");
+        let short = Rope::from(short.to_string());
+        let accented = Rope::from(accented);
+
+        let cx = shaping_test_context();
+        for (family, name, text) in [
+            ("Liberation Mono", "1.4 MB", &short),
+            ("Liberation Mono", "9 MB", &long),
+            ("Liberation Mono", "1.4 MB accented", &accented),
+            ("Liberation Sans", "1.4 MB", &short),
+            ("Liberation Sans", "9 MB", &long),
+        ] {
+            cx.update(|cx| {
+                let font = gpui::font(family);
+                let width = px(919.84);
+                let mut wrapper = TextWrapper::new(font.clone(), px(14.), Some(width));
+                wrapper.prepare_if_need(text, cx);
+                let middle = wrapper.lines_count() / 2;
+
+                wrapper.begin_font(font, px(15.), cx);
+                let frames = wrap_frames(&mut wrapper, width, middle, cx);
+                println!(
+                    "{family}, {name}: 14 -> 15 px: {frames}, {} rows",
                     wrapper.len()
                 );
             });

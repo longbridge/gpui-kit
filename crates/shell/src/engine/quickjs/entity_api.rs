@@ -507,7 +507,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
                 let state = live_slider(&ctx, &read_slider, handle)?;
-                scope::with_current_app(|cx| match state.read(cx).value() {
+                scope::read_current_app(|cx| match state.read(cx).value() {
                     SliderValue::Single(value) => vec![f64::from(value)],
                     SliderValue::Range(start, end) => vec![f64::from(start), f64::from(end)],
                 })
@@ -547,7 +547,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
                 let state = live_slider(&ctx, &bounds_slider, handle)?;
-                scope::with_current_app(|cx| {
+                scope::read_current_app(|cx| {
                     let state = state.read(cx);
                     vec![
                         f64::from(state.min_value()),
@@ -608,7 +608,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<Vec<Vec<String>>>> {
                 let state = calendar_state(&ctx, &calendar_days, handle)?;
-                scope::with_current_app(|cx| {
+                scope::read_current_app(|cx| {
                     state
                         .read(cx)
                         .month_days()
@@ -635,7 +635,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         "__calendar_year",
         Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<i32> {
             let state = calendar_state(&ctx, &calendar_year, handle)?;
-            scope::with_current_app(|cx| state.read(cx).current_year())
+            scope::read_current_app(|cx| state.read(cx).current_year())
                 .ok_or_else(|| needs_call(&ctx, "year()"))
         }),
     )?;
@@ -645,7 +645,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         "__calendar_month",
         Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<u32> {
             let state = calendar_state(&ctx, &calendar_month, handle)?;
-            scope::with_current_app(|cx| u32::from(state.read(cx).current_month()))
+            scope::read_current_app(|cx| u32::from(state.read(cx).current_month()))
                 .ok_or_else(|| needs_call(&ctx, "month()"))
         }),
     )?;
@@ -656,7 +656,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<String> {
                 let state = calendar_state(&ctx, &calendar_today, handle)?;
-                scope::with_current_app(|cx| state.read(cx).today().to_string())
+                scope::read_current_app(|cx| state.read(cx).today().to_string())
                     .ok_or_else(|| needs_call(&ctx, "today()"))
             },
         ),
@@ -668,7 +668,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<Option<String>>> {
                 let state = calendar_state(&ctx, &calendar_value, handle)?;
-                scope::with_current_app(|cx| date_to_parts(state.read(cx).date()))
+                scope::read_current_app(|cx| date_to_parts(state.read(cx).date()))
                     .ok_or_else(|| needs_call(&ctx, "value()"))
             },
         ),
@@ -850,7 +850,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<String> {
                 let state = live_otp(&ctx, &read_otp, handle)?;
-                scope::with_current_app(|cx| state.read(cx).value().to_string())
+                scope::read_current_app(|cx| state.read(cx).value().to_string())
                     .ok_or_else(|| needs_call(&ctx, "value()"))
             },
         ),
@@ -880,7 +880,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         "__otp_len",
         Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<f64> {
             let state = live_otp(&ctx, &length_otp, handle)?;
-            scope::with_current_app(|cx| state.read(cx).len() as f64)
+            scope::read_current_app(|cx| state.read(cx).len() as f64)
                 .ok_or_else(|| needs_call(&ctx, "len()"))
         }),
     )?;
@@ -891,7 +891,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<bool> {
                 let state = live_otp(&ctx, &masked_otp, handle)?;
-                scope::with_current_app(|cx| state.read(cx).is_masked())
+                scope::read_current_app(|cx| state.read(cx).is_masked())
                     .ok_or_else(|| needs_call(&ctx, "is_masked()"))
             },
         ),
@@ -1019,7 +1019,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                 let focus = live_focus(&ctx, &read_focus, handle)?;
                 // Through the window rather than the handle alone: focus is a
                 // fact about one window, and `is_focused` needs it to answer.
-                scope::with_current(|window, _| focus.is_focused(window))
+                scope::read_current(|window, _| focus.is_focused(window))
                     .ok_or_else(|| needs_call(&ctx, "is_focused()"))
             },
         ),
@@ -1218,7 +1218,7 @@ fn read_value<M: InputModeKind>(
     ctx: &Ctx<'_>,
     state: &gpui::Entity<InputBaseState<M>>,
 ) -> JsResult<String> {
-    scope::with_current_app(|cx| state.read(cx).value().to_string())
+    scope::read_current_app(|cx| state.read(cx).value().to_string())
         .ok_or_else(|| needs_call(ctx, "value()"))
 }
 

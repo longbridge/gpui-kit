@@ -229,6 +229,12 @@ pub struct Theme {
     pub radius_lg: Pixels,
     /// Corner radius of client-decorated windows, default 0 (square).
     pub window_radius: Pixels,
+    /// Draw the shadow of custom buttons that ask for one, see
+    /// [`ButtonCustomVariant::shadow`](crate::button::ButtonCustomVariant::shadow),
+    /// default is true. Menus, notifications and other popups keep their own
+    /// shadow.
+    ///
+    /// When false, [`Theme::shadow_tokens`] is also empty.
     pub shadow: bool,
     /// Whether focused controls draw a ring outside their border, default true.
     ///

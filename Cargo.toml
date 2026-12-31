@@ -50,13 +50,13 @@ resolver = "2"
 edition = "2024"
 
 [workspace.dependencies]
-gpui-kit = { path = "crates/kit", version = "1.1.0" }
-gpui-component = { path = "crates/component", version = "1.1.0", default-features = false }
-gpui-base = { path = "crates/base", version = "1.1.0", default-features = false }
-gpui-component-macros = { path = "crates/component-macros", version = "1.1.0" }
-gpui-kit-assets = { path = "crates/assets", version = "1.1.0", default-features = false }
-gpui-fps = { path = "crates/fps", version = "1.1.0", default-features = false }
-gpui-webview = { path = "crates/webview", version = "1.1.0", default-features = false }
+gpui-kit = { path = "crates/kit", version = "1.2.0" }
+gpui-component = { path = "crates/component", version = "1.2.0", default-features = false }
+gpui-base = { path = "crates/base", version = "1.2.0", default-features = false }
+gpui-component-macros = { path = "crates/component-macros", version = "1.2.0" }
+gpui-kit-assets = { path = "crates/assets", version = "1.2.0", default-features = false }
+gpui-fps = { path = "crates/fps", version = "1.2.0", default-features = false }
+gpui-webview = { path = "crates/webview", version = "1.2.0", default-features = false }
 
 # Pin the official family together so Kit and direct GPUI users share one
 # runtime.

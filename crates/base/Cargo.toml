@@ -9,7 +9,7 @@ exclude = ["examples/"]
 repository = "https://github.com/longbridge/gpui-kit"
 homepage = "https://gpui-kit.com"
 documentation = "https://docs.rs/gpui-base"
-version = "1.1.0"
+version = "1.2.0"
 publish = true
 edition.workspace = true
 
@@ -79,6 +79,9 @@ smol.workspace = true
 async-channel = "2.3.1"
 # Read the current date from the browser, as `CalendarState::new` does.
 jiff = { version = "1.0", features = ["js"] }
+wasm-bindgen = "0.2"
+# The reduced-motion preference (matchMedia).
+web-sys = { version = "0.3", features = ["EventTarget", "MediaQueryList", "MediaQueryListEvent", "Window"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle.workspace = true

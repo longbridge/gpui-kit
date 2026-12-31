@@ -18,7 +18,9 @@
 //! is network access: without the grant a WebView would read loopback and LAN
 //! services the application's own `fetch` is refused. The grant is the one
 //! the creating script holds, checked on every load, every navigation, every
-//! script evaluation and every page message.
+//! script evaluation and every page message. What a page loads itself, such as
+//! images, scripts and `fetch`, is the browser's and is not checked: wry has no
+//! hook for it, so granting a page trusts the requests it sends.
 
 use std::{
     cell::{Cell, RefCell},
@@ -99,6 +101,67 @@ impl PageTheme {
     }
 }
 
+/// Tells the main frame's messages from those of the frames inside it.
+///
+/// For WebKitGTK, which gives every frame the message handler behind wry's
+/// `window.ipc` and reports the top document for all of them. A script that runs
+/// in the main frame only, before the page's own, puts a secret in front of each
+/// message. A frame of another origin can read neither the secret nor the
+/// wrapped handler.
+struct MainFrameMark {
+    secret: String,
+    /// Set by the script's first message. Until then nothing is dropped, so an
+    /// engine that refuses the wrapping keeps delivering unmarked messages.
+    installed: Cell<bool>,
+}
+
+impl MainFrameMark {
+    fn new() -> Self {
+        use std::hash::{BuildHasher as _, RandomState};
+
+        // OS-seeded keys: a page must not be able to work the secret out.
+        let secret = (0..2u64)
+            .map(|round| format!("{:016x}", RandomState::new().hash_one(round)))
+            .collect();
+        Self {
+            secret,
+            installed: Cell::new(false),
+        }
+    }
+
+    /// `messageHandlers` is replaced on the prototype because `window.webkit`
+    /// itself cannot be redefined.
+    fn script(&self) -> String {
+        const SCRIPT: &str = r#"(() => {
+  const ipc = window.webkit.messageHandlers.ipc;
+  const post = ipc.postMessage.bind(ipc);
+  const marked = Object.freeze({ postMessage: (message) => post("SECRETm" + message) });
+  Object.defineProperty(Object.getPrototypeOf(window.webkit), "messageHandlers", {
+    value: Object.freeze({ ipc: marked }),
+  });
+  if (window.webkit.messageHandlers.ipc === marked) post("SECRETi");
+})();"#;
+        SCRIPT.replace("SECRET", &self.secret)
+    }
+
+    /// The message to deliver, or `None` for one that is not from the main
+    /// frame's page.
+    fn accept(&self, body: String) -> Option<String> {
+        match body.strip_prefix(&self.secret) {
+            Some("i") => {
+                self.installed.set(true);
+                None
+            }
+            Some(marked) => marked.strip_prefix('m').map(str::to_owned),
+            None if self.installed.get() => {
+                tracing::warn!("dropped a WebView message from a frame inside the page");
+                None
+            }
+            None => Some(body),
+        }
+    }
+}
+
 /// The retained value behind a script `WebViewState`.
 #[derive(Clone)]
 struct WebViewHandle {
@@ -127,7 +190,12 @@ impl WebViewHandle {
                 tracing::warn!("dropped a WebView event; the script is not keeping up");
             }
         };
+        let mark = cfg!(target_os = "linux").then(MainFrameMark::new);
         let builder = wry::WebViewBuilder::new()
+            // wry skips an empty script.
+            .with_initialization_script(
+                mark.as_ref().map(MainFrameMark::script).unwrap_or_default(),
+            )
             .with_url(url)
             .with_navigation_handler({
                 let capabilities = capabilities.clone();
@@ -156,7 +224,8 @@ impl WebViewHandle {
                 let capabilities = capabilities.clone();
                 move |request| {
                     // The URI is the sending document's, so a page reached
-                    // past the navigation check still cannot answer.
+                    // past the navigation check still cannot answer. WebKitGTK
+                    // only knows the top document; see `MainFrameMark`.
                     let sender = request.uri().to_string();
                     if !capabilities.may_get(&sender) {
                         tracing::warn!(
@@ -164,7 +233,14 @@ impl WebViewHandle {
                         );
                         return;
                     }
-                    let message = request.into_body();
+                    let body = request.into_body();
+                    let message = match &mark {
+                        Some(mark) => mark.accept(body),
+                        None => Some(body),
+                    };
+                    let Some(message) = message else {
+                        return;
+                    };
                     if message.len() > MESSAGE_LIMIT {
                         tracing::warn!(
                             "dropped a {} byte WebView message; the limit is {MESSAGE_LIMIT}",
@@ -230,11 +306,15 @@ impl WebViewHandle {
     }
 }
 
-/// Whether a document may load, from a script call or the page's own navigation.
+/// Whether the page may navigate to a document.
 ///
 /// `about:` is allowed because the platform engines navigate to `about:blank`
 /// while they set up, and it carries nothing from outside the page. Any other
 /// document needs the grant `fetch` would need to `GET` it.
+///
+/// This answers for the engine's navigations only. What a script asks for goes
+/// through [`require_url`] and [`require_page`], which let no `about:` page
+/// pass: a script running in one could request any address from it.
 fn may_load(capabilities: &Capabilities, url: &str) -> bool {
     url.starts_with("about:") || capabilities.may_get(url)
 }
@@ -260,12 +340,22 @@ fn creation_error(error: &anyhow::Error) -> String {
 
 fn require_url(capabilities: &Capabilities, url: &str, context: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
-        url.starts_with("about:") || is_web_url(url),
+        is_web_url(url),
         "{context} expects an http or https URL, got `{url}`"
     );
     anyhow::ensure!(
-        may_load(capabilities, url),
+        capabilities.may_get(url),
         "{context} cannot load `{url}`; grant GET for it in capabilities.network.hosts or capabilities.network.http"
+    );
+    Ok(())
+}
+
+/// Refuses to run script in a page whose document is not granted, `about:`
+/// pages included.
+fn require_page(capabilities: &Capabilities, url: &str, context: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        capabilities.may_get(url),
+        "{context} cannot run in `{url}`; it is not granted"
     );
     Ok(())
 }
@@ -351,10 +441,7 @@ fn state_methods() -> Vec<StateMethodDescriptor> {
                 let script = string_argument(arguments, "WebViewState.evaluate_script")?;
                 let page = state.view.read(cx).raw();
                 let url = page.url()?;
-                anyhow::ensure!(
-                    may_load(&state.capabilities, &url),
-                    "WebViewState.evaluate_script cannot run in `{url}`; it is not granted"
-                );
+                require_page(&state.capabilities, &url, "WebViewState.evaluate_script")?;
                 page.evaluate_script(script)?;
                 Ok(ComponentDataValue::Null)
             },
@@ -428,7 +515,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
         )
         .with_methods(state_methods())
         .with_documentation(
-            "A retained native web page loaded from an http or https URL. The application needs the network grant `fetch` would need to GET each page it shows. The page posts text to the script with `window.ipc.postMessage(text)`.",
+            "A retained native web page loaded from an http or https URL. The application needs the network grant `fetch` would need to GET each page it shows; what a page loads itself is not checked, so show only pages you trust. The page posts text to the script with `window.ipc.postMessage(text)`.",
         ),
     )?;
     registry.register(
@@ -458,7 +545,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     },
                 )
                 .with_documentation(
-                    "Receives the text a page sends with `window.ipc.postMessage(text)`.",
+                    "Receives the text a page sends with `window.ipc.postMessage(text)`. Check it before acting on it.",
                 ),
                 MethodDescriptor::new(
                     "on_load",
@@ -487,6 +574,24 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marked_page_is_told_from_the_frames_inside_it() {
+        let mark = MainFrameMark::new();
+        let other = MainFrameMark::new();
+        assert_ne!(mark.secret, other.secret);
+        assert!(!mark.script().contains("SECRET"));
+
+        let sent = |text: &str| format!("{}{text}", mark.secret);
+        // An engine the script did not work on keeps its messages.
+        assert_eq!(mark.accept("plain".into()).as_deref(), Some("plain"));
+
+        assert_eq!(mark.accept(sent("i")), None);
+        assert_eq!(mark.accept(sent("mhello")).as_deref(), Some("hello"));
+        assert_eq!(mark.accept(sent("m")).as_deref(), Some(""));
+        assert_eq!(mark.accept("mhello".into()), None);
+        assert_eq!(mark.accept(format!("{}mhello", other.secret)), None);
+    }
 
     #[test]
     fn only_granted_web_documents_load() {
@@ -523,5 +628,24 @@ mod tests {
         let error =
             require_url(&Capabilities::new(), "file:///etc/passwd", "WebViewState").unwrap_err();
         assert!(error.to_string().contains("http or https"));
+    }
+
+    /// The engine may pass through `about:blank`, but a script that could load
+    /// it and run code there would reach any address without a grant.
+    #[test]
+    fn a_script_cannot_use_an_about_page() {
+        let capabilities = Capabilities::new().network_hosts(["gpui-kit.com".to_owned()]);
+        for url in ["about:blank", "about:srcdoc", "ABOUT:blank"] {
+            assert!(
+                require_url(&capabilities, url, "WebViewState").is_err(),
+                "loaded {url}"
+            );
+            assert!(
+                require_page(&capabilities, url, "WebViewState").is_err(),
+                "ran in {url}"
+            );
+        }
+        require_url(&capabilities, "https://gpui-kit.com", "WebViewState").unwrap();
+        require_page(&capabilities, "https://gpui-kit.com/docs", "WebViewState").unwrap();
     }
 }

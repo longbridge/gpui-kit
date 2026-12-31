@@ -120,9 +120,10 @@ The toolbar exposes `Toolbar` semantics to assistive technology and owns roving 
 | --- | --- |
 | `←` / `→` | Move focus to the previous / next control (horizontal toolbar) |
 | `↑` / `↓` | Move focus to the previous / next control (vertical toolbar) |
+| `Home` / `End` | Move focus to the first / last enabled control |
 | `Tab` | Enter or leave the toolbar; the bar itself is not a tab stop |
 
-Focus wraps around at the ends. Hosted inputs keep their own arrow-key caret behavior; place inputs at the trailing end of the bar. This behavior comes from the unstyled `gpui_base::Toolbar` primitive, so applications building custom toolbars on the base layer get the same contract.
+Focus wraps around at the ends. Hosted inputs keep the arrow keys, `Home` and `End` for their caret; place inputs at the trailing end of the bar. This behavior comes from the unstyled `gpui_base::Toolbar` primitive, so applications building custom toolbars on the base layer get the same contract.
 
 ## API Reference
 

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use gpui::{App, Hsla, Pixels};
 use gpui_base::{ColorTokens, RadiusTokens, SemanticThemeTokens, SpacingTokens, Theme};
 
-use crate::scope::with_current_app;
+use crate::scope::read_current_app;
 
 thread_local! {
     static CACHED: RefCell<CachedTheme> = const { RefCell::new(CachedTheme {
@@ -54,8 +54,8 @@ fn with_tokens<R>(read: impl FnOnce(&SemanticThemeTokens) -> R) -> Option<R> {
     // A scoped `App` is authoritative, so it is asked first — and asked
     // whether it has a theme before `read` is handed to it, because `read` can
     // only be given away once and the cache is still to try.
-    if with_current_app(|cx| cx.has_global::<Theme>()) == Some(true) {
-        return with_current_app(|cx| cx.try_global::<Theme>().map(|theme| read(&theme.tokens)))
+    if read_current_app(|cx| cx.has_global::<Theme>()) == Some(true) {
+        return read_current_app(|cx| cx.try_global::<Theme>().map(|theme| read(&theme.tokens)))
             .flatten();
     }
     // Materializing a description runs outside every call scope, so this is

@@ -147,7 +147,7 @@ API 形态跟随 Rust 原型：`App` 上的方法放在 `cx`，`Window` 上的�
 | `phase()`                  | 这次调用处于哪个 `ScopePhase`                                        |
 | `theme()`                  | 当前 `gpui_kit::base::Theme` 的语义 token 投影                       |
 | `open_url(url)`            | 把一个绝对的 `http`/`https` URL 交给系统处理器                       |
-| `open_path(path)`          | 用默认程序打开 `capabilities.fs.read` 授权范围内的文件或目录              |
+| `open_path(path)`          | 用默认程序打开 `capabilities.fs.read` 授权范围内的文件或目录；打开程序还需要 `capabilities.fs.execute` |
 | `read_from_clipboard()`    | 剪贴板里的文本，没有文本时是 `undefined`                             |
 | `write_to_clipboard(text)` | 替换剪贴板里的文本                                                   |
 | `focus_handle()`           | 一个新的 `FocusHandle`；属于 `init` 或事件处理器，绝不属于 `render`  |
@@ -338,6 +338,7 @@ area 上的方法是 `add_panel(view, options)`、`remove_panel(id)`、`panels()
 | -------------------------------------- | ---------------------------------------------------------------------------------- |
 | `value(): string`                      | 当前文本                                                                           |
 | `set_value(next: string): void`        | 替换它                                                                             |
+| `focus(): void`                        | 把键盘移进去                                                                       |
 | `on(event, handler): boolean`          | `event` 为 `"change"`、`"submit"`、`"focus"` 或 `"blur"`；handler 收 `(event, cx)` |
 | `set_step(step: number \| null): void` | `NumberInput` 的步长，`null` 表示没有                                              |
 | `set_min(min: number \| null): void`   | 数值下界，或 `null`                                                                |
@@ -353,6 +354,7 @@ area 上的方法是 `add_panel(view, options)`、`remove_panel(id)`、`panels()
 | --------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `value(): string`                                         | 当前文本                                                                |
 | `set_value(next: string): void`                           | 替换它                                                                  |
+| `focus(): void`                                           | 把键盘移进去                                                            |
 | `on(event, handler): boolean`                             | `"change"`、`"submit"`、`"focus"` 或 `"blur"`，handler 收 `(event, cx)` |
 | `set_rows(rows: number): void`                            | 可见行数                                                                |
 | `set_auto_grow(min_rows: number, max_rows: number): void` | 在这两者之间随内容增高                                                  |
@@ -618,7 +620,7 @@ render() {
 | `on_pinch(handler)`                | 触控板或触摸屏双指缩放每一步的 `(PinchEvent, cx)`                           |
 | `on_action(action, handler)`       | 该命名 action 被派发到此元素或其内部时的 `(ActionEvent, cx)`                |
 | `on_change(handler)`               | 开关变化时的 `(checked, cx)`；新值由脚本保存                                |
-| `on_step(handler)`                 | `("increment" \| "decrement", cx)`，并且它会**取代**内置的步进              |
+| `on_step(handler)`                 | `("increment" \| "decrement", cx)`，并且它会**取代**内置的步进；Page Up 和 Page Down 会调用它十次 |
 | `on_item_click(handler)`           | 虚拟列表某一行被点击时的 `(key, cx)`，按 key 而不是按下标                   |
 | `on_visible_range_change(handler)` | `list` 显示的条目或条目总数在一帧后变化时的 `(range, count, cx)`            |
 | `on_open_change(handler)`          | 脚本之外的东西改变了 `Popover` 的打开状态时的 `(open, cx)`                  |
@@ -677,7 +679,7 @@ render(_cx) {
 | `row_count(count)`             | `Table` 的总行数，包含未渲染的行                               |
 | `column_count(count)`          | `Table` 的总列数                                               |
 | `aria_level(level)`            | `AccordionHeader` 报读的标题层级，默认 3；只报读，不改字号     |
-| `axis(value)`                  | `RadioGroup` 或 `ToggleGroup` 的方向；只有语义，不做任何布局   |
+| `axis(value)`                  | `RadioGroup` 或 `ToggleGroup` 的方向，也决定 `ToggleGroup` 用哪组方向键移动焦点；不做任何布局 |
 | `tooltip(text)`                | 只对指针有效的悬停说明，不能替代 `accessibility_label`         |
 
 ### 焦点与键盘

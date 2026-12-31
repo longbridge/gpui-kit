@@ -89,7 +89,7 @@ fn pieces<'a>(
     frame: &'a PaintedText,
     hit_test: &'a PaintedHitTest,
     index: &'a RenderedIndex,
-) -> impl Iterator<Item = Piece<'a>> {
+) -> impl DoubleEndedIterator<Item = Piece<'a>> {
     let atom = move |bounds: Bounds<Pixels>, key: Option<usize>| {
         let atom = index.atoms().iter().find(|atom| Some(atom.state) == key)?;
         Some(Piece::Atom(bounds, atom.source.clone()))
@@ -99,6 +99,7 @@ fn pieces<'a>(
         .iter()
         .filter_map(move |(projection, _)| match projection {
             CopyProjection::Text(text) => Some(Piece::Text(text)),
+            CopyProjection::OffscreenText { .. } => None,
             CopyProjection::InlineObject(object) => atom(object.bounds(), object.key()),
             CopyProjection::CustomBlock(block) => atom(block.bounds(), Some(block.key())),
         })
@@ -153,27 +154,30 @@ pub(super) fn source_hit(
     if !hit_test.bounds.contains(&point) {
         return None;
     }
-    let mut pieces = pieces(frame, hit_test, index).collect::<Vec<_>>();
-
-    // An object under the point is hit whole; the last painted is on top.
-    if let Some((bounds, source)) = pieces.iter().rev().find_map(|piece| match piece {
-        Piece::Atom(bounds, source) if bounds.contains(&point) => Some((*bounds, source)),
-        _ => None,
-    }) {
-        return Some(SourceHit {
-            atom: Some(source.clone()),
-            ..atom_edge(bounds, source, point)
-        });
+    // A frame may have painted text without recording any source positions.
+    if index.source_map().is_empty() && index.atoms().is_empty() && hit_test.images.is_empty() {
+        return None;
     }
 
-    // Otherwise the caret nearest the point, in the nearest piece that maps
-    // to the source.
-    pieces.sort_by(|a, b| {
-        distance(a.bounds(), point)
-            .partial_cmp(&distance(b.bounds(), point))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    pieces.iter().find_map(|piece| match piece {
+    // Walk back to front so the first object under the point is on top.
+    // For equal distances keep the earlier piece in paint order.
+    let mut nearest = None;
+    for piece in pieces(frame, hit_test, index).rev() {
+        if let Piece::Atom(bounds, source) = &piece
+            && bounds.contains(&point)
+        {
+            return Some(SourceHit {
+                atom: Some(source.clone()),
+                ..atom_edge(*bounds, source, point)
+            });
+        }
+        let gap = distance(piece.bounds(), point);
+        if nearest.as_ref().is_none_or(|(best, _)| gap <= *best) {
+            nearest = Some((gap, piece));
+        }
+    }
+
+    let hit = |piece: &Piece<'_>| match piece {
         Piece::Atom(bounds, source) => Some(atom_edge(*bounds, source, point)),
         Piece::Text(text) => {
             let key = text.source_key()?;
@@ -186,7 +190,21 @@ pub(super) fn source_hit(
                 atom: None,
             })
         }
-    })
+    };
+    let (_, nearest) = nearest?;
+    if let Some(hit) = hit(&nearest) {
+        return Some(hit);
+    }
+
+    // Only when the nearest text has no source position do we need
+    // the other pieces in distance order.
+    let mut pieces = pieces(frame, hit_test, index).collect::<Vec<_>>();
+    pieces.sort_by(|a, b| {
+        distance(a.bounds(), point)
+            .partial_cmp(&distance(b.bounds(), point))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    pieces.iter().find_map(hit)
 }
 
 /// The source offset of a caret at `offset` of the text `run` holds: the
@@ -607,6 +625,53 @@ mod tests {
                 Some((atom.end, Upstream, Some(atom)))
             );
         }
+    }
+
+    #[gpui::test]
+    fn the_top_image_wins_inside_and_the_first_wins_a_tie_outside(cx: &mut TestAppContext) {
+        let marker = cx.new(|_| super::PaintedMarker);
+        let bounds = |x, w| Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(w), px(20.)));
+        let mut view = super::PaintedHitTest::new(marker.downgrade(), bounds(0., 80.), 0);
+        let frame = super::PaintedText::default();
+        let index = super::RenderedIndex::default();
+        let at = |x| gpui::point(px(x), px(10.));
+
+        view.images = vec![(bounds(10., 20.), 1..3), (bounds(10., 20.), 5..7)];
+        let top = super::source_hit(&frame, &view, &index, at(15.)).unwrap();
+        assert_eq!(top.atom(), Some(5..7));
+        assert_eq!((top.offset(), top.affinity()), (5, Downstream));
+
+        view.images[1].0 = bounds(50., 20.);
+        let between = super::source_hit(&frame, &view, &index, at(40.)).unwrap();
+        assert_eq!(between.atom(), None);
+        assert_eq!((between.offset(), between.affinity()), (3, Upstream));
+    }
+
+    #[gpui::test]
+    fn text_without_a_source_position_leaves_the_hit_to_the_next_piece(cx: &mut TestAppContext) {
+        let (_root, state, cx) = setup("plain text", px(240.), cx);
+        let marker = cx.new(|_| super::PaintedMarker);
+        let at = caret(&state, 2, Downstream, cx).unwrap().center();
+        state.read_with(cx, |s, _| {
+            s.selection_adapter
+                .with_hit_test_frame(s.committed_revision(), |frame, painted| {
+                    let index = super::RenderedIndex::default();
+                    let mut view =
+                        super::PaintedHitTest::new(marker.downgrade(), painted.bounds, 0);
+                    assert!(super::source_hit(frame, &view, &index, at).is_none());
+                    let mut image = painted.bounds;
+                    image.origin.x = at.x + px(10.);
+                    image.size.width = px(10.);
+                    view.images.push((image, 6..9));
+                    let hit = super::source_hit(frame, &view, &index, at).unwrap();
+                    assert_eq!(
+                        (hit.offset(), hit.affinity(), hit.atom()),
+                        (6, Downstream, None)
+                    );
+                    Some(())
+                })
+                .unwrap()
+        });
     }
 
     #[gpui::test]

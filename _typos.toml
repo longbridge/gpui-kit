@@ -23,7 +23,10 @@ extend-ignore-re = [
     'da: "Oktober"',
     'da: "Erstat alle"',
     'da: "Nulstil alle"',
+    'da: "Alle faner"',
     'da: "Giv %\{value\} ud af %\{max\}"',
+    # German translations; keep English spellings checked elsewhere.
+    '\bde: ".*"',
     # Valid French translations.
     'fr: "Aucun libellé explicite"',
     'fr: "Aucun paramètre correspondant"',
@@ -32,6 +35,8 @@ extend-ignore-re = [
     'fr: "Question %\{current\} sur %\{total\}"',
     'fr: "Conflits"',
     'fr: "Ancêtre commun"',
+    # The French word for "window", with its accented letter escaped.
+    'fen\\u\{ea\}tre',
     # A drag's selection that stops three letters into "gamma".
     '"gam"',
 ]

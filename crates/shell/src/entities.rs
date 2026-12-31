@@ -38,6 +38,7 @@ use crate::{
     dock::{DockChromeSlots, DockContexts, ScriptDockSkin},
     engine::ShellRuntime,
     runtime::ApplicationGeneration,
+    scope,
     view::ScriptView,
 };
 
@@ -162,6 +163,23 @@ enum Record {
     },
 }
 
+impl Record {
+    /// The application it was created for.
+    fn application(&self) -> Option<&Rc<ApplicationGeneration>> {
+        match self {
+            Self::View { application, .. }
+            | Self::Input { application, .. }
+            | Self::Textarea { application, .. }
+            | Self::Calendar { application, .. }
+            | Self::Slider { application, .. }
+            | Self::Otp { application, .. }
+            | Self::Focus { application, .. }
+            | Self::Dock { application, .. }
+            | Self::VirtualScroll { application, .. } => application.as_ref(),
+        }
+    }
+}
+
 type OtpHandler = dyn Fn(&OtpEvent, &mut Window, &mut App);
 
 /// One native subscription per event name. Re-registering replaces only the
@@ -180,6 +198,14 @@ struct OtpSubscription {
 struct StoredRecord {
     record: Record,
     owner: Option<EntityId>,
+}
+
+impl StoredRecord {
+    /// See [`scope::may_use`]. A record the host made for no application is
+    /// anyone's.
+    fn is_usable(&self) -> bool {
+        self.record.application().is_none_or(scope::may_use)
+    }
 }
 
 thread_local! {
@@ -303,8 +329,11 @@ impl EntityStore {
 
     /// The nested script view behind a handle, if it is live and belongs here.
     pub(crate) fn view(&self, handle: EntityHandle) -> Option<Entity<ScriptView>> {
-        match self.record(handle) {
-            Some(Record::View { view, .. }) => Some(view.clone()),
+        // Not through `record`: script names a view by a token whose owner is
+        // checked where it is resolved, and restoring a layout legitimately
+        // reaches the panels of another application.
+        match &self.records.get(&self.entity_id(handle)?)?.record {
+            Record::View { view, .. } => Some(view.clone()),
             _ => None,
         }
     }
@@ -826,10 +855,7 @@ impl EntityStore {
         let Some(id) = self.entity_id(handle) else {
             return false;
         };
-        let Some(record) = self.records.get(&id) else {
-            return false;
-        };
-        if matches!(record.record, Record::View { .. }) {
+        if matches!(self.record(handle), None | Some(Record::View { .. })) {
             return false;
         }
         self.records.remove(&id).is_some()
@@ -892,37 +918,9 @@ impl EntityStore {
         application: &Rc<ApplicationGeneration>,
     ) -> EntityRelease {
         let removed = self.records.iter().filter_map(|(id, stored)| {
-            let owner = match &stored.record {
-                Record::View {
-                    application: owner, ..
-                }
-                | Record::Input {
-                    application: owner, ..
-                }
-                | Record::Otp {
-                    application: owner, ..
-                }
-                | Record::Calendar {
-                    application: owner, ..
-                }
-                | Record::Textarea {
-                    application: owner, ..
-                }
-                | Record::Slider {
-                    application: owner, ..
-                }
-                | Record::Focus {
-                    application: owner, ..
-                }
-                | Record::VirtualScroll {
-                    application: owner, ..
-                }
-                | Record::Dock {
-                    application: owner, ..
-                } => owner,
-            };
-            owner
-                .as_ref()
+            stored
+                .record
+                .application()
                 .is_some_and(|owner| Rc::ptr_eq(owner, application))
                 .then_some(*id)
         });
@@ -972,10 +970,9 @@ impl EntityStore {
         }
     }
 
-    /// How many handles are live, for tests that assert the store does not grow
-    /// without bound. Nothing in the runtime asks: the capacity is enforced
-    /// inside [`Self::push`], which is the only way a record gets in.
-    #[cfg(test)]
+    /// How many handles are live. The capacity is enforced inside
+    /// [`Self::push`], which is the only way a record gets in; the runtime asks
+    /// here only to refuse a queued view early.
     pub fn len(&self) -> usize {
         self.records.len()
     }
@@ -983,6 +980,18 @@ impl EntityStore {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Every nested view this store holds.
+    #[cfg(test)]
+    pub(crate) fn views(&self) -> Vec<Entity<ScriptView>> {
+        self.records
+            .values()
+            .filter_map(|stored| match &stored.record {
+                Record::View { view, .. } => Some(view.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Every focus handle this store holds, in creation order.
@@ -1085,15 +1094,32 @@ impl EntityStore {
         Some((handle & ENTITY_ID_MASK) as u32)
     }
 
+    /// The record behind a handle the running code may use.
+    ///
+    /// A handle is a number a script can make up, so state of another
+    /// application answers exactly as a released handle does.
     fn record(&self, handle: EntityHandle) -> Option<&Record> {
         self.records
             .get(&self.entity_id(handle)?)
+            .filter(|stored| stored.is_usable())
             .map(|stored| &stored.record)
     }
 
     fn record_mut(&mut self, handle: EntityHandle) -> Option<&mut Record> {
         let id = self.entity_id(handle)?;
-        self.records.get_mut(&id).map(|stored| &mut stored.record)
+        self.records
+            .get_mut(&id)
+            .filter(|stored| stored.is_usable())
+            .map(|stored| &mut stored.record)
+    }
+
+    /// Whether a handle names live state of an application other than the one
+    /// running. For a description that stores the handle and has it resolved
+    /// later, outside any script call.
+    pub(crate) fn is_foreign(&self, handle: EntityHandle) -> bool {
+        self.entity_id(handle)
+            .and_then(|id| self.records.get(&id))
+            .is_some_and(|stored| !stored.is_usable())
     }
 
     fn push(&mut self, record: Record) -> Result<EntityHandle, EntityLimitError> {
@@ -1103,11 +1129,14 @@ impl EntityStore {
             .next_id
             .checked_add(1)
             .expect("a shell runtime cannot create more than 2^32 retained entities");
+        if let Some(application) = record.application() {
+            scope::remember_policy(application);
+        }
         self.records.insert(
             id,
             StoredRecord {
                 record,
-                owner: crate::scope::current_view().map(|view| view.entity_id()),
+                owner: scope::current_view().map(|view| view.entity_id()),
             },
         );
         Ok((u64::from(self.id) << STORE_SHIFT) | u64::from(id))

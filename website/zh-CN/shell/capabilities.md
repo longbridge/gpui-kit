@@ -120,6 +120,8 @@ module 运行之前从 Git 抓取它——`import { Title } from "omarchy-ui"`�
 
 `${homeDir}` 的值与环境变量 `HOME`（Windows 上是 `USERPROFILE`）相同，但 manifest 不读取环境变量，也不展开 `~`。写成 `$HOME/…`、`${HOME}/…` 或 `~/…` 的根目录会在读取 manifest 时报错，并给出应改用的 `${homeDir}` 写法，而不是悄悄变成应用目录下的一个子目录。主目录未知时，`${homeDir}` 下的根目录不会进入授权。脚本用 `os.homedir()` 读取同一个路径，不需要授权。
 
+写法上位于应用目录内的根目录，例如 `./data` 或 `${pluginDir}/data`，在解析符号链接之后必须仍在应用目录内。如果 `./data` 是指向别处的链接，每次用到它的 `fs` 调用都会抛错，并指明是 `capabilities.fs.read` 还是 `capabilities.fs.write`。要授权应用之外的目录，请写明它的位置，让看 manifest 的人能看到：绝对路径、`${homeDir}` 下的路径，或 `../shared` 这样的相对路径。这些根目录以及 `${dataDir}` 下的根目录本身可以是链接。
+
 未知字段、非法 reverse-DNS id、显式填写但不合法的 SemVer、不兼容的 `shell-version`、逃出目录的 entry，以及未知 `${...}` placeholder 都会在代码执行前令 manifest 失效。省略 `version` 时显示为 `unknown`。省略 `shell-version` 时接受当前 runtime；显式填写时，它表示应用所需的最早兼容 gpui-shell 版本。版本不低于该要求的 runtime 都会被接受。独立 CLI 会拒绝非法 manifest，不会在假设已经不一致时继续执行 entry。
 
 每条 scoped `network.http` 规则除了 host、method 与 path 外，还会绑定请求的 scheme 与有效端口。`scheme` 默认为 `https`；`port` 默认为该 scheme 的标准端口，仅非默认 endpoint 需要显式填写。
@@ -175,7 +177,7 @@ await fs.writeFile("notes.md", source + "\n");
 
 **拒绝仍然在调用点抛出**，而不是变成 rejected promise。能力检查几乎不花时间，留在调用线程上；而没人 await 的 rejected promise，等于没人看得见的拒绝。
 
-`readFile` 会拒绝超过 64 MiB 的文件，并指出文件名和上限。没有这个上限的话，替代方案是一个必须塞进 JavaScript 堆的字符串——而那个堆本身也有上限——于是失败会表现为 VM 内部的内存耗尽，而不是一句你能据以行动的话。
+`readFile` 会拒绝超过 64 MiB 的文件，并指出文件名和上限。按文本读取时，整个文件会变成一个 JavaScript 字符串；如果运行时设了堆上限，没有这道限制时的失败就是一条不指明文件的内存不足错误。
 
 `writeFile` 每次最多接受 8 MiB。`readdir` 最多返回 10,000 个 entry 或累计 1 MiB 的 UTF-8 文件名（先触及哪个就按哪个停止），避免恶意目录让一个 promise 造成无界分配。
 
@@ -389,19 +391,21 @@ process.env.EDITOR; // 默认可读；其他变量要在 manifest 里列出
 
 **模块解析被限制在应用根目录内。** `import "./ui.js"` 相对发起 import 的文件解析；任何解析到应用目录之外的结果都会被拒绝。动态 `import()` 刻意保持可用——延迟加载将来靠它——并且由同一个解析器约束。
 
+**WebView 里的页面归浏览器管。** `WebView` 只打开应用有权 `fetch` 的页面，并丢弃未授权页面发来的消息。页面自己加载的图片、脚本和发出的请求不受检查，可以访问其他主机，所以授权一个页面就是信任它发出的所有请求。在 Linux 上，引擎给每条消息报告的都是顶层页面的地址；只要引擎允许运行时区分来源，其他 origin 的 frame 发来的消息就会被丢弃。只显示你信任的页面，并在处理消息之前先校验内容。
+
 **资源上限**，让失控的脚本报错而不是把窗口一起带走：
 
 | 上限                                       | 值                                                                                                     |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| 堆                                         | 256 MiB——泄漏表现为一个可捕获的 JavaScript 异常，而不是整个 Host 被 OOM kill                           |
+| 堆                                         | 默认没有上限；Host 可以用 [`ShellRuntime::set_heap_limit`](./hosting.md#运行时) 设置                   |
 | 解释器栈                                   | 1 MiB——脚本深递归表现为 `RangeError`，而不是原生栈溢出                                                 |
 | 元素嵌套                                   | 64 层——会嵌套得更深的那次调用直接抛错，深树在绘制时不会撑爆原生栈                                      |
 | View 嵌套                                  | 一个套一个的 View 合计 65 层——超出的那次挂载，或 View 挂进它自己，在该位置什么都不画，并记一条错误日志 |
 | 已加载的 JavaScript module                 | 每个源码文件 8 MiB                                                                                     |
 | 尚未完成的 host task                       | 每个 runtime 1,024 个                                                                                  |
-| 单次调用耗时：render 与 layout             | 50 ms                                                                                                  |
-| 单次调用耗时：event 与 task                | 500 ms                                                                                                 |
-| 单次调用耗时：不在任何调用中，例如模块求值 | 5 秒                                                                                                   |
+| 单次调用耗时：render 与 layout             | 2 秒                                                                                                   |
+| 单次调用耗时：event 与 task                | 5 秒                                                                                                   |
+| 单次调用耗时：不在任何调用中，例如模块求值 | 10 秒                                                                                                  |
 
 时钟在每一次 Host 调用时重置，这正是渲染路径能比事件回调有更紧预算的原因。**中断无法被 `catch` 吞掉**——这一点有测试来度量，因为如果能被吞掉，中断就根本不是一道防线。每个 WebSocket 另有一条由 `read`、`write` 与 `close` 共用的 8-command 队列；队列已满时新操作会 reject，并要求调用方等待 outstanding work。
 
@@ -418,6 +422,8 @@ process.env.EDITOR; // 默认可读；其他变量要在 manifest 里列出
 全局 `fetch(url, options?)` 返回 promise，结果提供 `{ status, ok, url, text(), json(), arrayBuffer(), bytes() }`；响应体在被要求转成文本之前一直是字节，所以二进制下载经过 `arrayBuffer()` 不会走样。脚本没有自己设置 `User-Agent` 时，请求会带上 `User-Agent: gpui-shell/<version>`，因为有些 API 会拒绝没有它的请求。它的授权比原始网络更窄：每次请求与 redirect 都必须匹配声明的 HTTP host、method，以及精确 path 或 path prefix，并按发出时的原样比较，所以含反斜杠或编码后的 `/`、`\`、`.`、`%`（`%2f`、`%5c`、`%2e`、`%25`）的路径不匹配任何授权；HTTPS 永不降级到 HTTP，authorization 与调用方 header 也不会跨 origin。
 
 `net.connect(host, port)` 与 `websocket` 模块具名导出的 `WebSocket.connect(url, { headers? })` 使用 `capabilities.network.hosts`。`WebSocket` 不会安装成浏览器全局，也不是构造器。Raw TCP 的 `read()` 返回 `Uint8Array`，到达 EOF 时返回 `null`，因此传输分块不会经过有损文本解码。WebSocket 支持文本与 `Uint8Array` 消息，并通过单一 actor 串行化写入；它不会跟随 redirect。Connect、handshake 与 write 操作都有 30 秒 timeout。每个 socket 同一时间只允许一个 outstanding `read()`；第二个会立即 reject，而不是与第一个争抢下一条消息。凭证 header 与握手控制 header 会被拒绝。Raw TCP 与 WebSocket 权限有意比 HTTP request grant 更宽。
+
+**授权的是主机名，不是地址。** 授权一个主机名，就是信任控制它 DNS 的人：这个名字可以解析到本机或局域网地址，运行时照样会连接。内网地址不会被拦截，因为授权自己网络里的服务是正当用法。只授权你信任其所有者的主机名。redirect 到其他主机时会重新检查授权。
 
 DNS 解析是有界的进程级共享服务：所有应用共用两个 resolver worker 和一个最多 64 个请求的队列。排队沿用每次连接已有的 deadline，所以饱和时会以 timeout 失败，不会无界增长内存或线程。这是资源收敛，不是每应用的服务质量保证；同一进程中运行互不信任应用的 Host，不会获得应用之间的 DNS 公平性。
 

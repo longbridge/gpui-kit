@@ -1,8 +1,10 @@
-//! Fetch document images with the creating script's policy. GPUI owns asynchronous
-//! loading, caching and completion notifications; the document owns their lifetime.
+//! Fetch images named by a URL, a document's and an `image(...)`'s, with the
+//! creating script's policy. GPUI owns asynchronous loading, caching and
+//! completion notifications; a document owns the lifetime of its own.
 
 use std::{
     collections::HashSet,
+    hash::{Hash, Hasher},
     io::Cursor,
     rc::Rc,
     sync::{
@@ -14,14 +16,14 @@ use std::{
 
 use gpui::{
     App, Asset, Bounds, Element, ElementId, GlobalElementId, ImageCacheError, ImageSource,
-    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, SharedString, SharedUri,
-    SvgRenderer, WeakEntity, Window, http_client::HttpClient,
+    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, Resource, SharedString,
+    SharedUri, SvgRenderer, WeakEntity, Window, http_client::HttpClient,
 };
 use gpui_base::TextView;
 use image::AnimationDecoder as _;
 use smol::io::AsyncReadExt as _;
 
-use crate::{Capabilities, capability::is_openable_url, policy::Policy};
+use crate::{Capabilities, capability::is_openable_url, policy::Policy, spec::ImageSpec};
 
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
@@ -151,34 +153,96 @@ impl Asset for DocumentImage {
     ) -> impl Future<Output = ImageResult> + Send + 'static {
         let capabilities = owner
             .upgrade()
-            .map(|images| images.read(cx).policy.capabilities().clone());
-        let client = cx.http_client();
-        let renderer = cx.svg_renderer();
-        let timeout = cx.background_executor().timer(IMAGE_TIMEOUT);
+            .map(|images| images.read(cx).policy.shared_capabilities());
+        load_image(capabilities, uri, cx)
+    }
+}
+
+/// Where an `image(...)` or an `AvatarImage` loads from: the application's
+/// assets, or a URL its script's grant allows a `GET` of.
+///
+/// GPUI takes any string that parses as a URL to its own HTTP loader, which
+/// knows no grant, so such a string never reaches it.
+pub(super) fn image_source(spec: &ImageSpec) -> ImageSource {
+    if reqwest::Url::parse(&spec.path).is_err() {
+        // What GPUI makes of such a string, without parsing it again.
+        return ImageSource::Resource(Resource::Embedded(spec.path.clone().into()));
+    }
+    let source = GrantedImageSource {
+        capabilities: spec.policy.shared_capabilities(),
+        network_key: spec.policy.network_key(),
+        uri: SharedString::from(spec.path.clone()).into(),
+    };
+    ImageSource::Custom(Arc::new(move |window, cx| {
+        window.use_asset::<GrantedImage>(&source, cx)
+    }))
+}
+
+/// Equal for the same address under the same network grant.
+#[derive(Clone)]
+struct GrantedImageSource {
+    capabilities: Arc<Capabilities>,
+    network_key: u64,
+    uri: SharedUri,
+}
+
+impl Hash for GrantedImageSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.network_key.hash(state);
+        self.uri.hash(state);
+    }
+}
+
+struct GrantedImage;
+
+impl Asset for GrantedImage {
+    type Source = GrantedImageSource;
+    type Output = ImageResult;
+
+    fn load(
+        source: Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = ImageResult> + Send + 'static {
+        let uri = source.uri.clone();
+        let image = load_image(Some(source.capabilities), source.uri, cx);
         async move {
-            let capabilities = capabilities.ok_or_else(denied_image)?;
-            let url = image_url(&capabilities, uri.as_ref())?;
-            smol::future::race(
-                async move {
-                    let bytes = request_image(client, capabilities, url).await?;
-                    decode_image(bytes, renderer)
-                },
-                async move {
-                    timeout.await;
-                    Err(ImageCacheError::Asset(
-                        "TextView image request timed out".into(),
-                    ))
-                },
-            )
-            .await
+            let image = image.await;
+            if let Err(error) = &image {
+                tracing::warn!("cannot load the image `{}`: {error}", uri.as_ref());
+            }
+            image
         }
+    }
+}
+
+fn load_image(
+    capabilities: Option<Arc<Capabilities>>,
+    uri: SharedUri,
+    cx: &mut App,
+) -> impl Future<Output = ImageResult> + Send + 'static {
+    let client = cx.http_client();
+    let renderer = cx.svg_renderer();
+    let timeout = cx.background_executor().timer(IMAGE_TIMEOUT);
+    async move {
+        let capabilities = capabilities.ok_or_else(denied_image)?;
+        let url = image_url(&capabilities, uri.as_ref())?;
+        smol::future::race(
+            async move {
+                let bytes = request_image(client, capabilities, url).await?;
+                decode_image(bytes, renderer)
+            },
+            async move {
+                timeout.await;
+                Err(ImageCacheError::Asset("Image request timed out".into()))
+            },
+        )
+        .await
     }
 }
 
 fn denied_image() -> ImageCacheError {
     ImageCacheError::Asset(
-        "TextView images require an absolute HTTP(S) URL and a capabilities.network GET grant"
-            .into(),
+        "Remote images require an absolute HTTP(S) URL and a capabilities.network GET grant".into(),
     )
 }
 
@@ -205,7 +269,7 @@ fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, I
 
 async fn request_image(
     client: Arc<dyn HttpClient>,
-    capabilities: Capabilities,
+    capabilities: Arc<Capabilities>,
     mut url: reqwest::Url,
 ) -> Result<Vec<u8>, ImageCacheError> {
     for redirects in 0..=MAX_REDIRECTS {
@@ -215,19 +279,17 @@ async fn request_image(
         let mut response = client.get(url.as_str(), ().into(), false).await?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             if redirects == MAX_REDIRECTS {
-                return Err(ImageCacheError::Asset(
-                    "Too many TextView image redirects".into(),
-                ));
+                return Err(ImageCacheError::Asset("Too many image redirects".into()));
             }
             let next = response
                 .headers()
                 .get("location")
                 .and_then(|location| location.to_str().ok())
                 .and_then(|location| url.join(location).ok())
-                .ok_or_else(|| ImageCacheError::Asset("Invalid TextView image redirect".into()))?;
+                .ok_or_else(|| ImageCacheError::Asset("Invalid image redirect".into()))?;
             if url.scheme() == "https" && next.scheme() == "http" {
                 return Err(ImageCacheError::Asset(
-                    "TextView image HTTPS downgrade refused".into(),
+                    "Image HTTPS downgrade refused".into(),
                 ));
             }
             // The next iteration re-authorizes scheme, host, port, GET and path.
@@ -236,7 +298,7 @@ async fn request_image(
         }
         if !response.status().is_success() {
             return Err(ImageCacheError::Asset(
-                format!("TextView image request returned {}", response.status()).into(),
+                format!("Image request returned {}", response.status()).into(),
             ));
         }
         let mut bytes = Vec::new();
@@ -247,7 +309,7 @@ async fn request_image(
             .await?;
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
             return Err(ImageCacheError::Asset(
-                "TextView image exceeds the 8 MiB limit".into(),
+                "Image exceeds the 8 MiB limit".into(),
             ));
         }
         return Ok(bytes);
@@ -307,7 +369,7 @@ fn refuse_svg_file_references(bytes: &[u8]) -> Result<(), ImageCacheError> {
         .map_err(|error| ImageCacheError::Usvg(Arc::new(error)))?;
     if references_file.load(Ordering::Relaxed) {
         return Err(ImageCacheError::Asset(
-            "TextView SVG images cannot reference files".into(),
+            "Remote SVG images cannot reference files".into(),
         ));
     }
     Ok(())
@@ -338,12 +400,12 @@ fn animation_frames(
                 }
                 decoded.push(frame);
             }
-            Err(error) => tracing::debug!(%error, "Skipping an invalid TextView image frame"),
+            Err(error) => tracing::debug!(%error, "Skipping an invalid image frame"),
         }
     }
     if decoded.is_empty() {
         return Err(ImageCacheError::Asset(
-            "TextView image has no decodable frames".into(),
+            "Image has no decodable frames".into(),
         ));
     }
     Ok(decoded)

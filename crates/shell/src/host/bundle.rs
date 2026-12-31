@@ -657,10 +657,14 @@ impl Entry {
 /// development needs: hidden entries, `node_modules`, and the editor files
 /// `gpui-shell` writes (`gpui-kit.d.ts`, `jsconfig.json`, `AGENTS.md`). A
 /// bundled application does not write them back; see `set_editor_files`.
+///
+/// The bundle holds what a symbolic link points at, under the link's name. One
+/// that leaves the application is refused, as `import` refuses it at run time:
+/// its target may be a file nobody meant to publish.
 fn add_application(tree: &mut Tree, root: &Path, prefix: &str, exclude: &Path) -> Result<()> {
     tree.directory(prefix);
-    let mut visited = BTreeSet::new();
-    add_directory(tree, root, prefix, exclude, true, &mut visited)
+    let mut parents = vec![root.canonicalize()?];
+    add_directory(tree, root, prefix, exclude, &mut parents)
 }
 
 fn add_directory(
@@ -668,13 +672,10 @@ fn add_directory(
     directory: &Path,
     prefix: &str,
     exclude: &Path,
-    is_root: bool,
-    visited: &mut BTreeSet<PathBuf>,
+    // The real paths of the application and the directories down to this one.
+    parents: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    // A symbolic link back up the tree would otherwise copy forever.
-    if !visited.insert(directory.canonicalize()?) {
-        return Ok(());
-    }
+    let is_root = parents.len() == 1;
     let mut entries = fs::read_dir(directory)
         .with_context(|| format!("cannot read {}", directory.display()))?
         .collect::<io::Result<Vec<_>>>()?;
@@ -692,19 +693,34 @@ fn add_directory(
             || name == "node_modules"
             || name == typings::FILE_NAME
             || (is_root && (name == typings::CONFIG_FILE_NAME || name == AGENTS_FILE));
-        let path = entry.path();
-        if left_out || path.canonicalize().is_ok_and(|path| path == exclude) {
+        if left_out {
             continue;
         }
-        // Follows symbolic links: the bundle holds what they point at.
+        let path = entry.path();
+        let target = path
+            .canonicalize()
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        // A symbolic link back up the tree would otherwise copy forever.
+        if target == exclude || parents.contains(&target) {
+            continue;
+        }
+        if !target.starts_with(&parents[0]) {
+            bail!(
+                "{} links to {}, outside the application; copy what it needs into the application",
+                path.display(),
+                target.display()
+            );
+        }
         let metadata =
-            fs::metadata(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            fs::metadata(&target).with_context(|| format!("cannot read {}", path.display()))?;
         let inner = format!("{prefix}/{name}");
         if metadata.is_dir() {
             tree.directory(&inner);
-            add_directory(tree, &path, &inner, exclude, false, visited)?;
+            parents.push(target);
+            add_directory(tree, &path, &inner, exclude, parents)?;
+            parents.pop();
         } else if metadata.is_file() {
-            tree.add(inner, Contents::File(path), is_executable(&metadata));
+            tree.add(inner, Contents::File(target), is_executable(&metadata));
         }
     }
     Ok(())
@@ -1408,6 +1424,79 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_the_application_are_followed_and_links_out_of_it_refused() {
+        use std::os::unix::fs::symlink;
+
+        let directory =
+            std::env::temp_dir().join(format!("gpui-shell-bundle-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let root = directory.join("app");
+        for path in ["app/lib", "app/dist", "shared"] {
+            fs::create_dir_all(directory.join(path)).expect("directory");
+        }
+        for path in ["app/lib/util.js", "app/dist/old.tar.gz", "shared/key.pem"] {
+            fs::write(directory.join(path), path).expect("file");
+        }
+        let exclude = root.join("dist").canonicalize().expect("dist");
+        let bundle = || {
+            let mut tree = Tree::default();
+            add_application(&mut tree, &root, "app", &exclude).map(|()| tree)
+        };
+
+        // Aliases sorted before and after what they name, each with its
+        // contents; loops through the root and through a directory's parent.
+        symlink("lib", root.join("alias")).expect("directory link");
+        symlink("lib/util.js", root.join("main.js")).expect("file link");
+        symlink("lib", root.join("vendor")).expect("directory link");
+        symlink("dist", root.join("output")).expect("output link");
+        symlink("..", root.join("lib/loop")).expect("loop");
+        symlink(".", root.join("self")).expect("loop");
+        let tree = bundle().expect("links inside the application");
+        let paths: Vec<_> = tree
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "app",
+                "app/alias",
+                "app/alias/util.js",
+                "app/lib",
+                "app/lib/util.js",
+                "app/main.js",
+                "app/vendor",
+                "app/vendor/util.js",
+            ]
+        );
+        for entry in &tree.entries {
+            if !matches!(entry.contents, Contents::Directory) {
+                assert_eq!(entry.read().expect("contents"), b"app/lib/util.js");
+            }
+        }
+
+        // The refusal names the link, at any depth and through another link.
+        for (target, link) in [
+            ("../shared/key.pem", "leak.pem"),
+            ("../shared", "leak"),
+            ("../../shared", "lib/leak"),
+        ] {
+            symlink(target, root.join(link)).expect("outside link");
+            let error = bundle().err().expect("a link out of the application");
+            let name = Path::new(link).file_name().expect("name").to_str();
+            assert!(
+                error.to_string().contains(name.expect("UTF-8"))
+                    && error.to_string().contains("outside the application"),
+                "{error}"
+            );
+            fs::remove_file(root.join(link)).expect("remove");
+        }
+        let _ = fs::remove_dir_all(&directory);
+    }
+
     #[test]
     fn archives_round_trip_with_their_modes() {
         let directory =
@@ -1450,6 +1539,198 @@ mod tests {
         assert!(!directory.join("bundle.zip.partial").exists());
 
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    /// Runs the generated installer in a home of its own, beside the archive it
+    /// was written for and a `gpui-shell` that only answers `--version`.
+    #[cfg(unix)]
+    struct LinuxInstall {
+        directory: PathBuf,
+        home: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl LinuxInstall {
+        const DATA: &str = ".local/share/com.example.its";
+        const BUNDLE: &str = ".local/share/gpui-shell/bundles/com.example.its";
+        const DESKTOP: &str = ".local/share/applications/com.example.its.desktop";
+        const ICON: &str = ".local/share/icons/hicolor/256x256/apps/com.example.its.png";
+
+        fn new(test: &str) -> Self {
+            let directory = std::env::temp_dir().join(format!(
+                "gpui-shell-bundle-install-{test}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&directory);
+            fs::create_dir_all(&directory).expect("directory");
+
+            let mut tree = Tree::default();
+            let mut values = values("Its");
+            let launcher = shell_script(LINUX_LAUNCHER, &values).expect("launcher");
+            tree.bytes("its-1.0.0-linux/its".to_owned(), launcher.into(), true);
+            tree.bytes("its-1.0.0-linux/its.png".to_owned(), b"icon".into(), false);
+            tree.bytes(
+                "its-1.0.0-linux/app/gpui-shell.json".to_owned(),
+                b"new".into(),
+                false,
+            );
+            let archive = directory.join(&values.archive);
+            replace_file(&archive, |file| write_tar_gz(&tree, file)).expect("archive");
+            values.archive_sha256 = sha256_hex(&fs::read(&archive).expect("archive"));
+            let installer = shell_script(LINUX_INSTALLER, &values).expect("installer");
+            fs::write(directory.join("install.sh"), installer).expect("installer");
+
+            let install = Self {
+                home: directory.join("home"),
+                directory,
+            };
+            install.write(
+                ".local/bin/gpui-shell",
+                "#!/bin/sh\necho gpui-shell 99.0.0\n",
+            );
+            set_executable(&install.home.join(".local/bin/gpui-shell")).expect("runtime");
+            install
+        }
+
+        fn write(&self, path: &str, contents: &str) {
+            let path = self.home.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("parent");
+            fs::write(path, contents).expect("file");
+        }
+
+        fn read(&self, path: &str) -> Option<String> {
+            fs::read_to_string(self.home.join(path)).ok()
+        }
+
+        /// What the installers up to gpui-shell 1.2.0 leave in the home, for an
+        /// application that was still called `old-its`.
+        fn write_legacy(&self) {
+            let launcher = shell_script(LINUX_LAUNCHER, &values("Old Its")).expect("launcher");
+            self.write(&format!("{}/old-its", Self::DATA), &launcher);
+            self.write(&format!("{}/app/gpui-shell.json", Self::DATA), "old");
+            self.write(Self::ICON, "icon");
+            let launcher = self.home.join(Self::DATA).join("old-its");
+            self.write(
+                Self::DESKTOP,
+                &format!(
+                    "[Desktop Entry]\nExec=\"{}\"\nIcon=com.example.its\n",
+                    launcher.display()
+                ),
+            );
+            std::os::unix::fs::symlink(&launcher, self.home.join(".local/bin/old-its"))
+                .expect("link");
+        }
+
+        fn assert_no_legacy(&self) {
+            for path in [
+                format!("{}/old-its", Self::DATA),
+                format!("{}/app", Self::DATA),
+                Self::ICON.to_owned(),
+                ".local/bin/old-its".to_owned(),
+            ] {
+                let left = self.home.join(&path).symlink_metadata().is_ok();
+                assert!(!left, "{path} is left");
+            }
+        }
+
+        fn run(&self, arguments: &[&str]) -> std::result::Result<(), String> {
+            let output = std::process::Command::new("sh")
+                .arg(self.directory.join("install.sh"))
+                .args(arguments)
+                .env("HOME", &self.home)
+                .output()
+                .expect("sh");
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).into_owned())
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for LinuxInstall {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_installer_leaves_a_directory_named_after_the_id_alone() {
+        let install = LinuxInstall::new("unrelated");
+        let notes = format!("{}/app/notes.txt", LinuxInstall::DATA);
+        install.write(&notes, "mine");
+
+        // Twice: installing again is an update.
+        for _ in 0..2 {
+            install.run(&[]).expect("install");
+            let manifest = format!("{}/app/gpui-shell.json", LinuxInstall::BUNDLE);
+            assert_eq!(install.read(&manifest).as_deref(), Some("new"));
+            assert_eq!(install.read(&notes).as_deref(), Some("mine"));
+            let desktop = install.read(LinuxInstall::DESKTOP).expect("desktop entry");
+            let bundle = install.home.join(LinuxInstall::BUNDLE);
+            assert!(desktop.contains(&format!("Exec=\"{}/its\"", bundle.display())));
+            assert!(desktop.contains(&format!("Icon={}/icon.png", bundle.display())));
+        }
+
+        install.run(&["--uninstall"]).expect("uninstall");
+        assert!(!install.home.join(LinuxInstall::BUNDLE).exists());
+        assert_eq!(install.read(LinuxInstall::DESKTOP), None);
+        assert_eq!(install.read(".local/bin/its"), None);
+        assert_eq!(install.read(&notes).as_deref(), Some("mine"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_installer_updates_and_removes_an_older_installation() {
+        let notes = format!("{}/notes.txt", LinuxInstall::DATA);
+
+        let install = LinuxInstall::new("update");
+        install.write_legacy();
+        install.write(&notes, "mine");
+        install.run(&[]).expect("update");
+        install.assert_no_legacy();
+        assert_eq!(install.read(&notes).as_deref(), Some("mine"));
+        assert!(install.read(".local/bin/its").is_some());
+
+        let install = LinuxInstall::new("uninstall");
+        install.write_legacy();
+        install.run(&["--uninstall"]).expect("uninstall");
+        install.assert_no_legacy();
+        assert_eq!(install.read(LinuxInstall::DESKTOP), None);
+        // Nothing else was in it, so the directory goes too.
+        assert!(!install.home.join(LinuxInstall::DATA).exists());
+
+        // Someone deleted the old directory by hand; its link and desktop
+        // entry are still this application's.
+        let install = LinuxInstall::new("deleted");
+        let launcher = install.home.join(LinuxInstall::DATA).join("its");
+        let entry = format!("[Desktop Entry]\nExec=\"{}\"\n", launcher.display());
+        install.write(LinuxInstall::DESKTOP, &entry);
+        std::os::unix::fs::symlink(&launcher, install.home.join(".local/bin/its")).expect("link");
+        install.run(&[]).expect("install");
+        assert!(install.read(".local/bin/its").is_some());
+
+        // The same path held by another program is not.
+        let install = LinuxInstall::new("native");
+        install.write(&format!("{}/its", LinuxInstall::DATA), "native");
+        install.write(LinuxInstall::DESKTOP, &entry.replace("deleted", "native"));
+        let error = install.run(&[]).expect_err("another program's entry");
+        assert!(error.contains("Refusing to replace"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_installer_keeps_a_launcher_it_did_not_write() {
+        for path in [".local/bin/its", LinuxInstall::DESKTOP] {
+            let install = LinuxInstall::new("foreign");
+            install.write(path, "[Desktop Entry]\nExec=/usr/bin/its\n");
+            let error = install.run(&[]).expect_err("a file it did not write");
+            assert!(error.contains("Refusing to replace"), "{error}");
+            install.run(&["--uninstall"]).expect("uninstall");
+            assert!(install.read(path).is_some());
+        }
     }
 
     #[test]

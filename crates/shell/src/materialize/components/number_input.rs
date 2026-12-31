@@ -31,9 +31,9 @@
 //! # The keyboard is free here
 //!
 //! Base's `NumberInput` sets `key_context("NumberInput")` on its own frame and
-//! binds Up and Down to its two actions in `gpui_base::init`, which the shell
-//! calls. So arrow-key stepping works in a script without the shell wiring
-//! anything — unlike `DatePicker`, which sets no key context and therefore
+//! binds Up, Down, Page Up and Page Down to its actions in `gpui_base::init`,
+//! which the shell calls. So keyboard stepping works in a script without the
+//! shell wiring anything — unlike `DatePicker`, which sets no key context and therefore
 //! loses its keyboard once it is driven from a script.
 
 use std::rc::Rc;

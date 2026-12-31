@@ -17,6 +17,7 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    num::NonZeroUsize,
     path::Path,
     rc::{Rc, Weak},
 };
@@ -1071,6 +1072,69 @@ enum PendingNestedOperation {
     },
 }
 
+impl PendingNestedOperation {
+    #[inline]
+    fn is_creation(&self) -> bool {
+        matches!(self, Self::Create { .. })
+    }
+
+    #[inline]
+    fn is_release(&self) -> bool {
+        matches!(self, Self::Release { .. })
+    }
+}
+
+/// The queued nested-view operations. It counts the creations and releases in
+/// it, so that `cx.new` can tell whether the queue fills the entity store
+/// without walking it.
+#[derive(Default)]
+struct PendingNestedQueue {
+    operations: VecDeque<PendingNestedOperation>,
+    creations: usize,
+    releases: usize,
+}
+
+impl PendingNestedQueue {
+    #[inline]
+    fn push_back(&mut self, operation: PendingNestedOperation) {
+        self.creations += operation.is_creation() as usize;
+        self.releases += operation.is_release() as usize;
+        self.operations.push_back(operation);
+    }
+
+    #[inline]
+    fn pop_front(&mut self) -> Option<PendingNestedOperation> {
+        let operation = self.operations.front()?;
+        self.creations -= operation.is_creation() as usize;
+        self.releases -= operation.is_release() as usize;
+        self.operations.pop_front()
+    }
+
+    /// Drops what was queued after the first `len` operations.
+    fn truncate(&mut self, len: usize) {
+        if len == 0 {
+            self.creations = 0;
+            self.releases = 0;
+        } else {
+            for operation in self.operations.iter().skip(len) {
+                self.creations -= operation.is_creation() as usize;
+                self.releases -= operation.is_release() as usize;
+            }
+        }
+        self.operations.truncate(len);
+    }
+
+    #[inline]
+    fn iter(&self) -> std::collections::vec_deque::Iter<'_, PendingNestedOperation> {
+        self.operations.iter()
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.operations.len()
+    }
+}
+
 struct NestedFlushGuard<'a>(&'a Cell<bool>);
 
 impl Drop for NestedFlushGuard<'_> {
@@ -1412,7 +1476,7 @@ pub struct ShellRuntime {
     /// Operations requested by a native function are applied immediately
     /// after the enclosing QuickJS entry unlocks the context. The queue is
     /// declared before `context` because it owns persistent JS values.
-    pending_nested: RefCell<VecDeque<PendingNestedOperation>>,
+    pending_nested: RefCell<PendingNestedQueue>,
     flushing_nested: Cell<bool>,
     in_flight_nested: RefCell<HashMap<u32, NestedViewProvenance>>,
     initializing_views: RefCell<Vec<ViewObject>>,
@@ -1458,6 +1522,12 @@ pub struct ShellRuntime {
     /// that frame returns, so nothing can read it after the borrow it names has
     /// ended.
     active_context: Cell<Option<std::ptr::NonNull<rquickjs::qjs::JSContext>>>,
+    /// Set while a promise job executes, which holds the same lock without a
+    /// context anyone here can name.
+    running_job: Cell<bool>,
+    /// The call that last left promise jobs queued. See
+    /// [`Self::settle_jobs_before`].
+    job_owner: RefCell<Option<scope::JobOwner>>,
     context: JsContext,
     /// Incremented per `load_app`, so a reload re-reads every module rather
     /// than serving the first version from QuickJS's module cache.
@@ -1719,7 +1789,7 @@ impl ShellRuntime {
         // Resource limits belong to the sandbox policy, but only the engine
         // owns the runtime handle, so the policy hands out values and this is
         // where they are applied. A runaway script must not be able to hold the
-        // UI thread (§19.3). The heap is deliberately unbounded; see `sandbox`.
+        // UI thread (§19.3). The heap has no limit until a host sets one.
         js_runtime.set_max_stack_size(sandbox::max_stack_size_bytes());
         js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
 
@@ -1736,7 +1806,7 @@ impl ShellRuntime {
             templates: RefCell::new(Vec::new()),
             discovery: RefCell::new(None),
             entities: RefCell::new(entities),
-            pending_nested: RefCell::new(VecDeque::new()),
+            pending_nested: RefCell::new(PendingNestedQueue::default()),
             flushing_nested: Cell::new(false),
             in_flight_nested: RefCell::new(HashMap::new()),
             initializing_views: RefCell::new(Vec::new()),
@@ -1744,6 +1814,8 @@ impl ShellRuntime {
             next_nested_view_token: Cell::new(0),
             panel_scripts: RefCell::new(HashMap::new()),
             active_context: Cell::new(None),
+            running_job: Cell::new(false),
+            job_owner: RefCell::new(None),
             terminal_job_error: RefCell::new(None),
             metrics: Metrics::default(),
             #[cfg(test)]
@@ -2018,6 +2090,27 @@ impl ShellRuntime {
     /// signed bundle's seal, and an installed location may be read-only.
     pub fn set_editor_files(&self, enabled: bool) {
         self.editor_files.set(enabled);
+    }
+
+    /// Limits the runtime's JavaScript heap to `limit` bytes; `None`, the
+    /// default, leaves it unlimited.
+    ///
+    /// Everything script allocates in this runtime counts, including the
+    /// modules of earlier loads, which stay after a reload. Memory allocated
+    /// in Rust, such as the bytes of a file or a response, does not. A script
+    /// that would pass the limit gets an out-of-memory error, and the runtime
+    /// stays usable. A new limit applies from the next allocation on.
+    pub fn set_heap_limit(&self, limit: Option<NonZeroUsize>) {
+        // To QuickJS, zero is no limit.
+        let bytes = limit.map_or(0, NonZeroUsize::get);
+        // SAFETY: the context keeps its runtime alive, both stay on this
+        // thread, and the call only stores a number. `Runtime::set_memory_limit`
+        // would panic for a host function called from script, which holds the
+        // runtime's lock.
+        unsafe {
+            let runtime = rquickjs::qjs::JS_GetRuntime(self.context.as_raw().as_ptr());
+            rquickjs::qjs::JS_SetMemoryLimit(runtime, bytes as _);
+        }
     }
 
     pub(crate) fn set_global(self: &Rc<Self>, cx: &mut App) {
@@ -2417,6 +2510,11 @@ impl ShellRuntime {
         // Establish an empty queue boundary while the caller's scope is still
         // installed. Otherwise an older parent reaction would be executed by
         // the child-init drain and acquire the child's ownership/authority.
+        // The host can restore a layout with no call open, and then whatever is
+        // queued belongs to an earlier one.
+        if scope::current_policy().is_none() {
+            self.settle_jobs_before(None, &policy, ScopePhase::Event, window, cx);
+        }
         scheduler::drain_jobs_transactionally(self, window, cx)?;
         let entity_checkpoint = { self.entities().checkpoint() };
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
@@ -2444,10 +2542,11 @@ impl ShellRuntime {
 
         let view =
             cx.new(|cx| ScriptView::nested(self.clone(), object, policy.clone(), cx.entity_id()));
-        let handle = match self
+        // The store's borrow has to end before the rollback below takes it again.
+        let created = self
             .entities()
-            .create_view(view.clone(), application.clone(), self)
-        {
+            .create_view(view.clone(), application.clone(), self);
+        let handle = match created {
             Ok(handle) => handle,
             Err(_) => {
                 self.rollback_retained_since(entity_checkpoint, task_checkpoint, cx);
@@ -2503,7 +2602,7 @@ impl ShellRuntime {
                  view's init(), event handler or task",
             )
         })?;
-        let (parent_object, policy) = scope::with_current_app(|cx| {
+        let (parent_object, policy) = scope::read_current_app(|cx| {
             let parent = parent.read(cx);
             (parent.object().clone(), parent.policy())
         })
@@ -2516,6 +2615,9 @@ impl ShellRuntime {
             .unwrap_or(parent_object);
         let application =
             scope::current_application_generation().or_else(|| provenance.application_generation());
+        if self.queued_views_fill_the_store() {
+            return Err(entity_api::entity_limit_reached(ctx));
+        }
         let token = self.next_nested_view_token.get();
         let next = token.checked_add(1).ok_or_else(|| {
             js_error::range_error(ctx, "the nested Entity token space is exhausted")
@@ -2536,6 +2638,18 @@ impl ShellRuntime {
                 props,
             });
         Ok(token)
+    }
+
+    /// Whether the entity store has no room for another view once the queued
+    /// ones exist. Asked where the script can still catch the refusal: creation
+    /// itself runs after its call has returned.
+    ///
+    /// A queued release makes room that is only known once it ran, so with one
+    /// in the queue the store decides.
+    fn queued_views_fill_the_store(&self) -> bool {
+        let pending = self.pending_nested.borrow();
+        pending.releases == 0
+            && self.entities().len() + pending.creations >= crate::entities::MAX_LIVE_ENTITIES
     }
 
     fn queue_nested_view_update(
@@ -2714,6 +2828,7 @@ impl ShellRuntime {
             let Some(operation) = operation else {
                 break;
             };
+            scope::note_host_change();
             let result = (|| -> Result<()> {
                 match operation {
                     PendingNestedOperation::Create {
@@ -2895,7 +3010,7 @@ impl ShellRuntime {
                 }
             })();
             if let Err(error) = result {
-                self.pending_nested.borrow_mut().clear();
+                self.pending_nested.borrow_mut().truncate(0);
                 return Err(error);
             }
         }
@@ -3120,6 +3235,14 @@ impl ShellRuntime {
         // The native snapshot crosses the boundary only when this revision
         // changes, rather than once per component asking for the theme.
         crate::theme_tokens::sync(cx);
+        // Before the staging below opens, which a continuation must not see.
+        self.settle_jobs_before(
+            object.application_generation().as_ref(),
+            &policy,
+            ScopePhase::Render,
+            window,
+            cx,
+        );
         self.arena.borrow_mut().reset();
         let callbacks = self.callbacks.borrow_mut().begin();
 
@@ -3608,11 +3731,19 @@ impl ShellRuntime {
 
     /// One panel's `serialize()`, or `None` for a panel that has none.
     ///
-    /// No scope is opened, and none can be: `Panel::dump` is a read, so there
-    /// is no `&mut Window` to open one with. A `serialize()` that calls back
-    /// into the host therefore fails the way any host call outside a scope
-    /// does, which is the contract this method's caller documents.
-    pub(super) fn call_panel_serialize(&self, object: &ViewObject) -> Option<serde_json::Value> {
+    /// `Panel::dump` is a read, so there is no `&mut Window` to open a host
+    /// call with. The scope carries the panel's own authority and nothing else:
+    /// a `serialize()` that calls back into the host fails, which is the
+    /// contract this method's caller documents, and one that reads its storage
+    /// or grant gets its own, whoever asked for the layout.
+    pub(super) fn call_panel_serialize(
+        self: &Rc<Self>,
+        view: &Entity<ScriptView>,
+        cx: &App,
+    ) -> Option<serde_json::Value> {
+        let view = view.read(cx);
+        let object = view.object();
+        let _guard = scope::enter_authority(self, view.policy(), view.application_generation());
         let produced = self.with_js_nested(|ctx| {
             let instance = object.value.clone().restore(ctx)?;
             let Some(serialize) = instance.get::<_, Option<Function>>("serialize")? else {
@@ -3651,6 +3782,10 @@ impl ShellRuntime {
             )
         };
 
+        // The caller drains the queue as itself. Its own panel may leave jobs for
+        // that, and must: the dock being loaded cannot be read until it is done.
+        let crosses_applications =
+            scope::current_policy().is_some() && !scope::is_running(application.as_ref(), &policy);
         let (_guard, _) = scope::enter_with_application(
             self,
             window,
@@ -3670,6 +3805,9 @@ impl ShellRuntime {
         });
         if let Err(error) = result {
             tracing::error!("error in a dock panel's deserialize(data): {error}");
+        }
+        if crosses_applications && self.active_context.get().is_none() {
+            scheduler::drain_runtime_jobs(self, window, cx);
         }
         // The view described itself before the payload arrived, so what it
         // described is now out of date.
@@ -5267,6 +5405,7 @@ impl ShellRuntime {
             return Err(error);
         }
         let pending_checkpoint = self.pending_nested.borrow().len();
+        let had_jobs = self.js_runtime.is_job_pending();
         sandbox::begin_host_execution();
         let result = self.context.with(|ctx| {
             // Restored rather than cleared, because a `with_js` reached from
@@ -5279,6 +5418,9 @@ impl ShellRuntime {
             self.active_context.set(outer);
             produced
         });
+        if !had_jobs {
+            self.note_job_owner();
+        }
         match result {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -5288,6 +5430,28 @@ impl ShellRuntime {
                 Err(error)
             }
         }
+    }
+
+    /// Evaluates `source` outside any call, for a test that reads script state.
+    #[cfg(test)]
+    pub(crate) fn evaluate<T>(&self, source: &str) -> Result<T>
+    where
+        T: for<'js> FromJs<'js>,
+    {
+        self.with_js(|ctx| ctx.eval::<T, _>(source))
+    }
+
+    /// Remembers whose jobs the queue holds, if a call left some behind.
+    ///
+    /// Asked by the call that found the queue empty. One that did not has either
+    /// settled it first or, saving a layout, could not.
+    fn note_job_owner(&self) {
+        let owner = self
+            .js_runtime
+            .is_job_pending()
+            .then(scope::job_owner)
+            .flatten();
+        *self.job_owner.borrow_mut() = owner;
     }
 
     /// Runs `body` against the context already executing, when one is.
@@ -6454,6 +6618,7 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __input_value(handle),
     set_value: setValue(handle, __input_set_value, __input_token_call),
+    focus: () => __input_token_call(handle, "focus", []),
     on: (event, handler) => __input_on(handle, String(event), handler),
     // What makes a text state a number state. There is no `NumberInputState`:
     // the step, the bounds and the mask are fields on this one, so a plain
@@ -6474,6 +6639,7 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __textarea_value(handle),
     set_value: setValue(handle, __textarea_set_value, __textarea_token_call),
+    focus: () => __textarea_token_call(handle, "focus", []),
     on: (event, handler) => __textarea_on(handle, String(event), handler),
     set_rows: (rows) => __textarea_set_rows(handle, oneBased(rows, "set_rows(rows)")),
     set_auto_grow: (min_rows, max_rows) =>
@@ -7602,7 +7768,9 @@ impl ShellRuntime {
                 }),
             )?;
             text_constructor(&globals, "__svg", runtime.clone(), Component::Svg)?;
-            text_constructor(&globals, "__image", runtime.clone(), Component::Image)?;
+            text_constructor(&globals, "__image", runtime.clone(), |path| {
+                Component::Image(image_spec(path))
+            })?;
             text_constructor(
                 &globals,
                 "__accordion",
@@ -7636,7 +7804,7 @@ impl ShellRuntime {
                 &globals,
                 "__avatar_image",
                 runtime.clone(),
-                Component::AvatarImage,
+                |path| Component::AvatarImage(image_spec(path)),
             )?;
             constructor(&globals, "__avatar_fallback", runtime.clone(), || {
                 Component::AvatarFallback
@@ -8581,6 +8749,12 @@ impl ShellRuntime {
             | "spin"
             | "spring" => {
                 let bridged = args.values(method)?;
+                if matches!(
+                    method,
+                    "track_focus" | "track_scroll" | "content_focus_handle"
+                ) {
+                    self.refuse_foreign_handle(ctx, method, &bridged)?;
+                }
                 let name = match method {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
@@ -8829,6 +9003,7 @@ impl ShellRuntime {
             "select_tab" | "close_panel" | "toggle_zoom" | "drag_tab" | "drop_tab"
             | "toggle_dock" | "resize_dock" => {
                 let bridged = args.values(method)?;
+                self.refuse_foreign_handle(ctx, method, &bridged)?;
                 let name = match method {
                     "select_tab" => "select_tab",
                     "close_panel" => "close_panel",
@@ -9193,6 +9368,30 @@ impl ShellRuntime {
         })
     }
 
+    /// Refuses a handle to another application's state as the first argument.
+    ///
+    /// These methods only record the handle. The host resolves it while drawing,
+    /// when nothing says whose description it came from.
+    fn refuse_foreign_handle(
+        &self,
+        ctx: &Ctx<'_>,
+        method: &str,
+        arguments: &[Bridged],
+    ) -> JsResult<()> {
+        let foreign = matches!(
+            arguments.first(),
+            Some(Bridged::Number(handle))
+                if *handle >= 0.0 && self.entities().is_foreign(*handle as EntityHandle)
+        );
+        if foreign {
+            return Err(js_error::type_error(
+                ctx,
+                &format!("the handle given to {method}(...) has been released"),
+            ));
+        }
+        Ok(())
+    }
+
     fn push_op_checked<E: std::fmt::Display>(
         &self,
         ctx: &Ctx<'_>,
@@ -9222,6 +9421,14 @@ fn constructor(
             Ok(upgrade(&runtime, &ctx)?.push_node(build()))
         }),
     )
+}
+
+/// An image described by the running script, under the running script's policy.
+fn image_spec(path: String) -> crate::spec::ImageSpec {
+    crate::spec::ImageSpec {
+        path,
+        policy: crate::scope::policy(),
+    }
 }
 
 fn text_constructor(
@@ -9809,22 +10016,31 @@ pub(crate) enum ContextBinding {
 impl ContextBinding {
     /// Refuses a `cx` that cannot speak for a live call, before any member acts.
     fn check(self, ctx: &Ctx<'_>) -> JsResult<()> {
-        self.with_app(ctx, |_| ())
+        match self {
+            Self::Call(generation) => scope::read_context(generation, |_, _| ()).ok(),
+            Self::Ambient => scope::read_current(|_, _| ()),
+        }
+        .ok_or_else(|| self.refusal(ctx))
     }
 
     /// The `App` of the call this `cx` speaks for.
     fn with_app<R>(self, ctx: &Ctx<'_>, body: impl FnOnce(&mut App) -> R) -> JsResult<R> {
         match self {
-            Self::Call(generation) => scope::with_context(generation, |_, app| body(app))
-                .map_err(|error| js_error::type_error(ctx, &error.to_string())),
-            Self::Ambient => scope::with_current_app(body).ok_or_else(|| {
-                js_error::type_error(
-                    ctx,
-                    "this cx has no host call to speak for. An async cx works inside the task \
-                     that owns it — from a handler the scheduler resumed — not from a bare \
-                     promise callback or after the task was cancelled.",
-                )
-            }),
+            Self::Call(generation) => scope::with_context(generation, |_, app| body(app)).ok(),
+            Self::Ambient => scope::with_current_app(body),
+        }
+        .ok_or_else(|| self.refusal(ctx))
+    }
+
+    fn refusal(self, ctx: &Ctx<'_>) -> rquickjs::Error {
+        match self {
+            Self::Call(_) => js_error::type_error(ctx, &scope::StaleContext.to_string()),
+            Self::Ambient => js_error::type_error(
+                ctx,
+                "this cx has no host call to speak for. An async cx works inside the task \
+                 that owns it — from a handler the scheduler resumed — not from a bare \
+                 promise callback or after the task was cancelled.",
+            ),
         }
     }
 }
@@ -10887,7 +11103,9 @@ fn describe_value<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> String {
     if let Some(exception) = value.as_exception() {
         let message = exception.message().unwrap_or_default();
         let message = sandbox::explain_interruption(&message)
-            .or_else(|| sandbox::explain_out_of_memory(ctx, Some(&message)))
+            .or_else(|| {
+                sandbox::explain_out_of_memory(ctx, Some(&*message).filter(|m| !m.is_empty()))
+            })
             .unwrap_or_else(
                 || match exception.get::<_, Option<String>>("name").ok().flatten() {
                     Some(name) if message.is_empty() => name,
@@ -11399,6 +11617,141 @@ mod nested_view_lifecycle_tests {
             .expect("load child view");
         view_type.application = Some(ApplicationGeneration::new(7));
         view_type
+    }
+
+    /// A script catches the refusal of a view as it does for any other retained
+    /// handle, and a view it releases first makes room for the next.
+    #[gpui::test]
+    fn a_script_catches_the_retained_entity_limit_of_a_view(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { div, View } from "gpui-kit";
+class Child extends View { render() { return div(); } }
+export default class Parent extends View {
+  init(_props, cx) {
+    this.first = cx.new(Child, {});
+    this.handles = [];
+    // One short of the limit, with the view above still in the queue.
+    for (let i = 0; i < 9998; i++) this.handles.push(cx.focus_handle());
+    this.last = cx.new(Child, {});
+    let error;
+    try { cx.new(Child, {}); } catch (thrown) { error = thrown; }
+    if (!(error instanceof RangeError) || !error.message.includes("retained entity limit"))
+      throw Error(`not refused: ${error}`);
+    this.first.release();
+    this.next = cx.new(Child, {});
+  }
+  render() { return div(); }
+}
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let _view = context
+            .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+            .expect("the refusal is caught and the release makes room");
+        assert_eq!(
+            runtime.entities().len(),
+            crate::entities::MAX_LIVE_ENTITIES,
+            "the queue ran, and filled the store"
+        );
+    }
+
+    #[test]
+    fn the_pending_queue_counts_what_is_still_in_it() {
+        let release = |token| PendingNestedOperation::Release {
+            runtime: Weak::new(),
+            token,
+            provenance: NestedViewProvenance {
+                application: None,
+                policy: Rc::new(Policy::default()),
+            },
+        };
+        let mut queue = PendingNestedQueue::default();
+        for token in 0..4 {
+            queue.push_back(release(token));
+        }
+        queue.truncate(3);
+        assert_eq!((queue.len(), queue.releases), (3, 3));
+        assert!(queue.pop_front().is_some());
+        assert_eq!((queue.len(), queue.releases), (2, 2));
+        queue.truncate(0);
+        assert_eq!((queue.len(), queue.releases), (0, 0));
+        assert!(queue.pop_front().is_none());
+    }
+
+    /// What a failed call queued no longer counts against the limit.
+    #[gpui::test]
+    fn a_failed_call_leaves_no_queued_views_counted(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { div, View } from "gpui-kit";
+class Child extends View { render() { return div(); } }
+export default class Parent extends View {
+  init(_props, cx) {
+    const first = cx.new(Child, {});
+    cx.new(Child, {});
+    first.release();
+    throw Error("after queueing");
+  }
+  render() { return div(); }
+}
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let error = context
+            .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+            .err()
+            .expect("init throws");
+        assert!(format!("{error:#}").contains("after queueing"), "{error:#}");
+        let pending = runtime.pending_nested.borrow();
+        assert_eq!(
+            (pending.len(), pending.creations, pending.releases),
+            (0, 0, 0)
+        );
+    }
+
+    /// The store itself refuses a view that got into the queue, without a panic
+    /// and without keeping any of it.
+    #[gpui::test]
+    fn a_nested_view_past_the_retained_entity_limit_is_an_error(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { View } from "gpui-kit";
+export default class Child extends View { render(cx) { return "child"; } }
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        context.update(
+            |_, cx| {
+                while runtime.entities().create_focus(None, cx).is_ok() {}
+            },
+        );
+        let held = runtime.entities().len();
+        let error = context
+            .update(|window, cx| {
+                runtime.instantiate_nested_view(
+                    &view_type,
+                    Rc::new(Policy::default()),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .expect_err("a full store refuses a view");
+        assert!(
+            error.to_string().contains("retained entity limit"),
+            "{error:#}"
+        );
+        assert_eq!(runtime.entities().len(), held);
     }
 
     #[gpui::test]

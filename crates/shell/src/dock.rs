@@ -156,7 +156,7 @@ pub trait PanelScript: 'static {
     /// The script's `serialize()`, or `None` for a panel that has none.
     ///
     /// Note the `&App`: [`Panel::dump`] is a read, so there is no `&mut
-    /// Window` here and therefore no call scope to open. A
+    /// Window` here and therefore no host call to open. A
     /// script `serialize()` must be a plain value-returning method that calls
     /// nothing back into the host.
     fn serialize(&self, view: &Entity<ScriptView>, cx: &App) -> Option<Value> {

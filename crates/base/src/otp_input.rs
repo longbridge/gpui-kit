@@ -102,7 +102,7 @@ impl OtpState {
     fn edit_value(value: &str, key: &str, key_char: Option<&str>, length: usize) -> Option<String> {
         let mut chars: Vec<char> = value.chars().collect();
         if key == "backspace" {
-            chars.pop();
+            chars.pop()?;
         } else {
             let digit = key
                 .chars()
@@ -225,6 +225,7 @@ mod tests {
             OtpState::edit_value("12", "backspace", None, 4).as_deref(),
             Some("1")
         );
+        assert_eq!(OtpState::edit_value("", "backspace", None, 4), None);
         assert_eq!(
             OtpState::edit_value("12", "３", None, 4).as_deref(),
             Some("123")
@@ -269,6 +270,76 @@ mod tests {
         assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "123");
         cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "12");
+    }
+
+    #[gpui::test]
+    fn backspacing_an_empty_code_skips_change_and_propagates(cx: &mut gpui::TestAppContext) {
+        struct Host {
+            otp: Entity<OtpState>,
+            changes: usize,
+            parent_backspaces: usize,
+            _subscription: Subscription,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                        if event.keystroke.key == "backspace" {
+                            this.parent_backspaces += 1;
+                        }
+                    }))
+                    .child(OtpInput::new(&self.otp))
+            }
+        }
+
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let otp = cx.new(|cx| OtpState::new(6, window, cx));
+            let _subscription = cx.subscribe(&otp, |this: &mut Host, _, event: &OtpEvent, _| {
+                if *event == OtpEvent::Change {
+                    this.changes += 1;
+                }
+            });
+            Host {
+                otp,
+                changes: 0,
+                parent_backspaces: 0,
+                _subscription,
+            }
+        });
+        let otp = host.read_with(cx, |host, _| host.otp.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            otp.update(cx, |otp, cx| otp.focus(window, cx));
+        });
+
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (0, 1)
+        );
+
+        cx.simulate_keystrokes("1");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "1");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (1, 1)
+        );
+
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (2, 1)
+        );
+
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (2, 2)
+        );
     }
 
     struct Fields {

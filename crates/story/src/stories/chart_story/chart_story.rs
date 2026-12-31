@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{f32::consts::FRAC_PI_2, rc::Rc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -6,8 +6,8 @@ use gpui_kit::component::{
     ActiveTheme, Icon, StyledExt,
     button::Button,
     chart::{
-        AreaChart, BarChart, CandlestickChart, LineChart, PieChart, RadarChart, SankeyChart,
-        SankeyLabel,
+        AreaChart, BarChart, CandlestickChart, LineChart, PieChart, RadarChart, RadialBarChart,
+        SankeyChart, SankeyLabel, ScatterChart,
     },
     dock::PanelControl,
     h_flex,
@@ -74,6 +74,19 @@ pub struct DailyDevice {
     pub mobile: f64,
     pub tablet: f64,
     pub watch: f64,
+}
+
+fn device_changes(days: &[DailyDevice], count: usize) -> Vec<DailyDevice> {
+    days.windows(2)
+        .take(count)
+        .map(|pair| DailyDevice {
+            date: pair[1].date.clone(),
+            desktop: pair[1].desktop - pair[0].desktop,
+            mobile: pair[1].mobile - pair[0].mobile,
+            tablet: pair[1].tablet - pair[0].tablet,
+            watch: pair[1].watch - pair[0].watch,
+        })
+        .collect()
 }
 
 #[derive(Clone, Deserialize)]
@@ -429,8 +442,12 @@ enum ChartCard {
     RadarMultiple,
     RadarDots,
     RadarLinesOnly,
+    RadialBar,
+    RadialBarGauge,
     Bar,
     BarMixed,
+    BarMultiple,
+    BarMultipleStacked,
     BarStacked,
     BarRounded,
     BarBottomAligned,
@@ -444,6 +461,7 @@ enum ChartCard {
     BarGradientRight,
     BarGradientPerBar,
     BarGradientDiagonal,
+    LineMultiple,
     Line,
     LineLinear,
     LineStepAfter,
@@ -452,6 +470,8 @@ enum ChartCard {
     AreaLinear,
     AreaGradient,
     AreaInProgress,
+    Scatter,
+    ScatterMultiple,
     Candlestick,
     CandlestickAverages,
     CandlestickNarrow,
@@ -514,6 +534,7 @@ fn rounded_tip() -> Corners<Pixels> {
 
 impl ChartCard {
     fn render(self, data: &ChartData, cx: &App) -> AnyElement {
+        let light = cx.theme().chart_1;
         let accent = cx.theme().chart_2;
         let mid = cx.theme().chart_3;
         let deep = cx.theme().chart_4;
@@ -801,6 +822,81 @@ impl ChartCard {
                 )
                 .headline("Strongest on reliability and support")
                 .note("Outline only, five grid rings"),
+            Self::RadialBar => {
+                let mut card = Card::new("Sessions by Browser", "June 2025")
+                    .centered()
+                    .chart(
+                        RadialBarChart::new(data.browsers.clone())
+                            .value(|d| d.share)
+                            .max_value(100.)
+                            .color(move |d| shade(mid, color_index(&d.browser)))
+                            .tooltip_name(|d| d.browser.clone())
+                            .tooltip_value(|_, value| format!("{value:.1}%").into())
+                            .id("radial-bar-chart"),
+                    )
+                    .headline(format!(
+                        "{} and {} carry {:.0}% of sessions",
+                        data.browsers[0].browser,
+                        data.browsers[1].browser,
+                        data.browsers[0].share + data.browsers[1].share
+                    ))
+                    .note("A full turn is every session");
+                for browser in &data.browsers {
+                    card = card.legend(
+                        shade(mid, color_index(&browser.browser)),
+                        browser.browser.clone(),
+                    );
+                }
+                card
+            }
+            Self::RadialBarGauge => {
+                let average = data.product_scores.iter().map(|d| d.alpha).sum::<f64>()
+                    / data.product_scores.len() as f64;
+                Card::new("Overall Score", "Alpha, Q2 review")
+                    .centered()
+                    .chart(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(
+                                RadialBarChart::new([average])
+                                    .value(|d| *d)
+                                    .max_value(100.)
+                                    .start_angle(-FRAC_PI_2)
+                                    .end_angle(FRAC_PI_2)
+                                    .inner_radius(72.)
+                                    .outer_radius(92.)
+                                    .tooltip_name(|_| "Alpha".into())
+                                    .tooltip_value(|_, value| format!("{value:.0} / 100").into())
+                                    .id("radial-bar-chart-gauge"),
+                            )
+                            // The score sits under the arch.
+                            .child(
+                                v_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_semibold()
+                                            .child(format!("{average:.0}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("out of 100"),
+                                    ),
+                            ),
+                    )
+                    .headline(format!(
+                        "{:.0} points short of a full score",
+                        100. - average
+                    ))
+                    .note("The mean of six review dimensions")
+            }
             Self::Bar => Card::new("Monthly Revenue", "2025")
                 .chart(
                     BarChart::new(data.metrics.clone())
@@ -852,6 +948,62 @@ impl ChartCard {
                     );
                 }
                 card
+            }
+            Self::BarMultiple => {
+                let days = device_changes(&data.daily_devices, 6);
+                Card::new("Change in Visits", "April 2–7")
+                    .legend(accent, "Desktop")
+                    .legend(deep, "Mobile")
+                    .chart(
+                        BarChart::new(days)
+                            .band(|d| d.date.clone())
+                            .value(|d| d.desktop)
+                            .label(|d| format!("{:+.0}", d.desktop))
+                            .fill(move |_, _, _, _| accent)
+                            .name("Desktop")
+                            .value(|d| d.mobile)
+                            .label(|d| format!("{:+.0}", d.mobile))
+                            .fill(move |_, _, _, _| deep)
+                            .name("Mobile")
+                            .alignment(BarAlignment::Left)
+                            .corner_radii(px(4.))
+                            .id("bar-chart-multiple"),
+                    )
+                    .headline("Daily change by device")
+                    .note("Each pair compares visits with the day before")
+            }
+            Self::BarMultipleStacked => {
+                let days = device_changes(&data.daily_devices, 8);
+                Card::new("Change in Visitors", "April 2–9")
+                    .legend(deep, "Desktop")
+                    .legend(mid, "Mobile")
+                    .legend(accent, "Tablet")
+                    .legend(light, "Watch")
+                    .chart(
+                        BarChart::new(days)
+                            .band(|d| d.date.clone())
+                            .value(|d| d.desktop)
+                            .label(|d| format!("{:+.0}", d.desktop))
+                            .fill(move |_, _, _, _| deep)
+                            .name("Desktop")
+                            .value(|d| d.mobile)
+                            .label(|d| format!("{:+.0}", d.mobile))
+                            .fill(move |_, _, _, _| mid)
+                            .name("Mobile")
+                            .value(|d| d.tablet)
+                            .label(|d| format!("{:+.0}", d.tablet))
+                            .fill(move |_, _, _, _| accent)
+                            .name("Tablet")
+                            .value(|d| d.watch)
+                            .label(|d| format!("{:+.0}", d.watch))
+                            .fill(move |_, _, _, _| light)
+                            .name("Watch")
+                            .stacked(true)
+                            .corner_radii(px(4.))
+                            .id("bar-chart-stacked"),
+                    )
+                    .headline("Daily change across four devices")
+                    .note("Labels appear where the segment has room")
             }
             Self::BarStacked => {
                 let days: Vec<_> = data.daily_devices.iter().take(8).cloned().collect();
@@ -1102,6 +1254,34 @@ impl ChartCard {
                     )
                     .note("One diagonal gradient across all bars")
             }
+            Self::LineMultiple => {
+                let light = cx.theme().chart_1;
+                let days: Vec<_> = data.daily_devices.iter().take(30).cloned().collect();
+                Card::new("Visitors by Device", "April 2025")
+                    .legend(deep, "Desktop")
+                    .legend(accent, "Mobile")
+                    .legend(light, "Tablet")
+                    .trend(
+                        windowed_change(days.iter().map(|d| d.desktop + d.mobile + d.tablet), 7),
+                        "this week",
+                    )
+                    .chart(
+                        LineChart::new(days)
+                            .x(|d| d.date.clone())
+                            .y(|d| d.desktop)
+                            .stroke(deep)
+                            .name("Desktop")
+                            .y(|d| d.mobile)
+                            .stroke(accent)
+                            .name("Mobile")
+                            .y(|d| d.tablet)
+                            .stroke(light)
+                            .name("Tablet")
+                            .tick_margin(4)
+                            .id("line-chart-multiple"),
+                    )
+                    .note("One line per series, sharing the axes and the tooltip")
+            }
             Self::Line => Card::new("Monthly Recurring Revenue", "2025")
                 .chart(
                     LineChart::new(data.metrics.clone())
@@ -1282,6 +1462,69 @@ impl ChartCard {
                     )
                     .trend(change_percent(last, open), "since the open")
                     .note("A pinned y axis, and room for the minutes still to come")
+            }
+            Self::Scatter => {
+                let busiest = data
+                    .metrics
+                    .iter()
+                    .max_by(|a, b| a.sessions.total_cmp(&b.sessions));
+                let mut card = Card::new("Orders by Sessions", "2025, a dot per month")
+                    .chart(
+                        ScatterChart::new(data.metrics.clone())
+                            .x(|d| d.sessions)
+                            .y(|d| d.orders)
+                            .name("Orders")
+                            .x_domain(25_000., 45_000.)
+                            .y_domain(1_400., 2_200.)
+                            .y_axis(true)
+                            .x_tick_format(compact)
+                            .y_tick_format(compact)
+                            .tooltip_title(|d| {
+                                format!("{}, {} sessions", d.month, compact(d.sessions)).into()
+                            })
+                            .id("scatter-chart"),
+                    )
+                    .note("Neither axis starts at zero");
+                if let Some(busiest) = busiest {
+                    card = card.headline(format!(
+                        "{} had the most sessions and {} orders",
+                        busiest.month,
+                        compact(busiest.orders)
+                    ));
+                }
+                card
+            }
+            Self::ScatterMultiple => {
+                let up = cx.theme().chart_bullish;
+                let down = cx.theme().chart_bearish;
+                let change = |d: &StockPrice| change_percent(d.close, d.open);
+                let range = |d: &StockPrice| (d.high - d.low) / d.open * 100.;
+                let sessions = data.stock_prices.len();
+                let rising = data.stock_prices.iter().filter(|d| change(d) >= 0.).count();
+                Card::new("Daily Move and Range", "ACME, a dot per session")
+                    .legend(up, "Up")
+                    .legend(down, "Down")
+                    .chart(
+                        // A session is in one series and has no point in the other.
+                        ScatterChart::new(data.stock_prices.clone())
+                            .x(change)
+                            .y(move |d| if change(d) >= 0. { range(d) } else { f64::NAN })
+                            .fill(up)
+                            .name("Range")
+                            .y(move |d| if change(d) < 0. { range(d) } else { f64::NAN })
+                            .fill(down)
+                            .name("Range")
+                            .y_axis(true)
+                            .x_tick_format(|value| format!("{value:.0}%"))
+                            .y_tick_format(|value| format!("{value:.0}%"))
+                            .tooltip_title(move |d| {
+                                format!("{}, {:+.2}%", d.date, change(d)).into()
+                            })
+                            .tooltip_value(|_, _, value| format!("{value:.2}%").into())
+                            .id("scatter-chart-multiple"),
+                    )
+                    .headline(format!("{rising} of {sessions} sessions closed up"))
+                    .note("High to low against open to close")
             }
             // Forty sessions do not fit forty labels, so every card thins them.
             Self::Candlestick => self.candlestick(data, "Daily", 0.8, 5, "candlestick-chart"),
@@ -1636,9 +1879,12 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
         ChartSection::new([AreaStacked]),
         ChartSection::new([Pie, PieDonut, PiePadAngle, PieLabel]),
         ChartSection::after_rule([Radar, RadarMultiple, RadarDots, RadarLinesOnly]),
+        ChartSection::after_rule([RadialBar, RadialBarGauge]),
         ChartSection::after_rule([
             Bar,
             BarMixed,
+            BarMultiple,
+            BarMultipleStacked,
             BarStacked,
             BarRounded,
             BarBottomAligned,
@@ -1653,8 +1899,10 @@ fn sections(sankey_count: usize) -> Vec<ChartSection> {
             BarGradientPerBar,
             BarGradientDiagonal,
         ]),
-        ChartSection::after_rule([Line, LineLinear, LineStepAfter, LineDots]),
+        ChartSection::after_rule([LineMultiple]),
+        ChartSection::new([Line, LineLinear, LineStepAfter, LineDots]),
         ChartSection::after_rule([Area, AreaLinear, AreaGradient, AreaInProgress]),
+        ChartSection::after_rule([Scatter, ScatterMultiple]),
         ChartSection::after_rule([
             Candlestick,
             CandlestickAverages,

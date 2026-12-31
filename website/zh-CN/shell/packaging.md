@@ -57,6 +57,8 @@ macOS 和 Linux 的包里没有 `gpui-shell` 二进制，所以在任何平台�
 
 复制应用时会去掉只在开发时需要的内容：隐藏文件和目录、`node_modules/`、所有 `gpui-kit.d.ts`，以及根目录下的 `jsconfig.json` 和 `AGENTS.md`。输出目录本身也会排除，所以 `dist/` 可以放在应用目录里，`gpui-shell new` 也已把它写进 `.gitignore`。目录里的其他内容都会打包进去，所以应用不加载的测试和脚本请放在别处。
 
+应用目录内的符号链接会被跟随：包里以链接的名字存放它所指内容的副本。如果链接指向应用目录之外的文件或目录，打包会停止，因为目标可能不该发布；请把应用需要的内容复制到应用目录里。
+
 ### 运行时
 
 macOS 和 Linux 的包需要的 `gpui-shell` 版本不低于打包时所用的版本：用 `gpui-shell` 0.8.0 打的包，接受 0.8.0 及更新的版本。安装包时（Linux）或打开时（macOS），包会按这个顺序查找：`~/.local/bin/gpui-shell`、`PATH` 上的 `gpui-shell`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.cargo/bin`。
@@ -97,12 +99,13 @@ curl -fsSL https://example.com/clock/install.sh | sh  # 打包时用了 --downlo
 
 | 路径                                                    | 内容                     |
 | ------------------------------------------------------- | ------------------------ |
-| `~/.local/share/com.example.clock/`                     | 启动脚本和 `app/`        |
+| `~/.local/share/gpui-shell/bundles/com.example.clock/`  | 启动脚本、`app/`，以及图标（使用 `--icon` 时） |
 | `~/.local/bin/clock`                                    | 指向启动脚本的链接       |
 | `~/.local/share/applications/com.example.clock.desktop` | 启动项                   |
-| `~/.local/share/icons/hicolor/<size>x<size>/apps/`      | 图标（使用 `--icon` 时） |
 
-再次运行就是更新：先完整复制出新版本，替换失败时恢复旧版本。如果安装目录是一个链接，或者 `~/.local/bin/clock` 不是它创建的，它会拒绝覆盖。`sh install.sh --uninstall` 会删除这些文件；按 `id` 保存的用户数据和共用的 `gpui-shell` 都会保留。
+再次运行就是更新：先完整复制出新版本，替换失败时恢复旧版本。如果安装目录是一个链接，或者 `~/.local/bin/clock` 或启动项不是它创建的，它会拒绝覆盖。`sh install.sh --uninstall` 会删除这些文件；按 `id` 保存的用户数据和共用的 `gpui-shell` 都会保留。
+
+用 `gpui-shell` 1.2.0 或更早版本打的包装在 `~/.local/share/com.example.clock/`。用新版 `install.sh` 更新或卸载时会删除其中的启动脚本和 `app/`，目录里的其他文件不动。旧版 `install.sh` 不认识新位置，退回旧版前请先卸载。
 
 ### Windows
 

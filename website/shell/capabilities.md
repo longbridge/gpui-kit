@@ -122,6 +122,8 @@ An `fs` root is a path, or a path starting with one of three placeholders: `${pl
 
 `${homeDir}` has the same value as the `HOME` environment variable (`USERPROFILE` on Windows), but the manifest reads no environment variables and does not expand `~`. A root written as `$HOME/…`, `${HOME}/…` or `~/…` is refused when the manifest is read, with the `${homeDir}` spelling to use instead, rather than quietly becoming a directory inside the application. When the home directory is unknown, a root under `${homeDir}` is left out of the grant. A script reads the same path with `os.homedir()`, which needs no grant.
 
+A root that reads as inside the application's directory, such as `./data` or `${pluginDir}/data`, has to stay inside it after symlinks are followed. If `./data` is a link to a directory elsewhere, every `fs` call that uses it throws an error naming `capabilities.fs.read` or `capabilities.fs.write`. To grant a directory outside the application, write where it is, so that a person reading the manifest can see it: an absolute path, one under `${homeDir}`, or a relative one such as `../shared`. Those roots, and ones under `${dataDir}`, may themselves be links.
+
 Unknown fields, invalid reverse-DNS ids, invalid explicitly declared SemVer values, incompatible `shell-version` values, escaping entries, and unknown `${...}` placeholders invalidate the manifest before code runs. Omitted `version` is reported as `unknown`. Omitted `shell-version` accepts the current runtime; when present, it names the oldest compatible gpui-shell release the application requires. Any runtime at or above that version is accepted. The standalone CLI refuses an invalid manifest instead of executing its entry with silently different assumptions.
 
 Each scoped `network.http` rule binds the request scheme and effective port as well as its host, method and path. `scheme` defaults to `https`; `port` defaults to that scheme's standard port and only needs to be written for a non-default endpoint.
@@ -177,7 +179,7 @@ Three of these behave in a way worth stating, each for the same reason:
 
 A **denial still throws at the call site** rather than rejecting. The capability check costs nothing and stays on the calling thread, and a rejected promise nobody awaited is a denial nobody sees.
 
-`readFile` refuses a file over 64 MiB, naming it and the limit. The alternative to a ceiling is a string that has to fit in the JavaScript heap — which is itself capped — so the failure without one is an out-of-memory inside the VM rather than a sentence you can act on.
+`readFile` refuses a file over 64 MiB, naming it and the limit. Read as text, the whole file becomes one JavaScript string, and in a runtime with a heap limit the failure without this ceiling is an out-of-memory error that does not name the file.
 
 `writeFile` accepts at most 8 MiB per call. `readdir` stops at 10,000 entries or 1 MiB of UTF-8 name bytes, whichever comes first, so an adversarial directory cannot turn one promise into unbounded allocation.
 
@@ -391,19 +393,21 @@ Beyond the capability grants, the runtime trims the language itself. All of it a
 
 **Module resolution is confined to the application root.** `import "./ui.js"` resolves relative to the importing file; anything that resolves outside the application directory is refused. Dynamic `import()` stays callable on purpose — it is how lazy loading will work — and is confined by the same resolver.
 
+**A WebView page is the browser's.** A `WebView` opens a page only with the network grant a `fetch` of it would need, and drops messages from pages without one. The images, scripts and requests the page loads itself are not checked and can reach other hosts, so granting a page means trusting every request it sends. On Linux the engine reports the address of the top page for every message; messages from frames of another origin are dropped where the engine lets the runtime tell them apart. Show only pages you trust, and check a message before acting on it.
+
 **Resource limits**, so a runaway script reports rather than taking the window with it:
 
 | Limit                                                         | Value                                                                                                                                 |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Heap                                                          | 256 MiB — a leak becomes a catchable JavaScript exception, not an OOM kill                                                            |
+| Heap                                                          | None by default; a host sets one with [`ShellRuntime::set_heap_limit`](./hosting.md#the-runtime)                                      |
 | Interpreter stack                                             | 1 MiB — deep script recursion becomes a `RangeError`, not a native stack overflow                                                     |
 | Element nesting                                               | 64 levels — the call that would nest deeper throws, so a deep tree cannot overflow the native stack when drawn                        |
 | View nesting                                                  | 65 levels across Views mounted inside one another — a mount past it, or a View mounted inside itself, draws nothing and logs an error |
 | Loaded JavaScript module                                      | 8 MiB per source file                                                                                                                 |
 | Outstanding host tasks                                        | 1,024 per runtime                                                                                                                     |
-| Time in one call: render and layout                           | 50 ms                                                                                                                                 |
-| Time in one call: event and task                              | 500 ms                                                                                                                                |
-| Time in one call: outside any call, such as module evaluation | 5 s                                                                                                                                   |
+| Time in one call: render and layout                           | 2 s                                                                                                                                   |
+| Time in one call: event and task                              | 5 s                                                                                                                                   |
+| Time in one call: outside any call, such as module evaluation | 10 s                                                                                                                                  |
 
 The clock restarts on every host call, which is what lets the render path have a tighter budget than an event handler. **The interrupt cannot be swallowed by a `catch` block** — that is measured by a test, because if it could be, the interrupt would not be a defence at all. Each WebSocket also has an 8-command queue shared by `read`, `write`, and `close`; when full, a new operation rejects and tells the caller to wait for outstanding work.
 
@@ -420,6 +424,8 @@ Development mode never relaxes capability gating. It makes the language easier t
 Global `fetch(url, options?)` is promise-based and returns `{ status, ok, url, text(), json(), arrayBuffer(), bytes() }`; the body stays bytes until a reader asks for text, so a binary download survives `arrayBuffer()` unchanged. Requests send `User-Agent: gpui-shell/<version>` unless the script sets its own header, since some APIs refuse a request without one. Its grant is narrower than raw networking: every request and redirect must match a declared HTTP host, method, and exact path or path prefix, compared as sent, so a path with a backslash or an encoded `/`, `\`, `.` or `%` (`%2f`, `%5c`, `%2e`, `%25`) matches no grant; HTTPS never downgrades to HTTP, and authorization or caller-supplied headers never cross origins.
 
 `net.connect(host, port)` and the named `WebSocket.connect(url, { headers? })` export from `websocket` use `capabilities.network.hosts`. `WebSocket` is not installed as a browser global and is not a constructor. Raw TCP `read()` returns a `Uint8Array`, or `null` at EOF, so transport chunks never undergo lossy text decoding. WebSockets support text and `Uint8Array` messages and serialize writes through one actor. They do not follow redirects. Connect, handshake, and write operations have a 30-second timeout. A socket permits one outstanding `read()` at a time; a second is rejected immediately instead of competing for the next message. Credential and handshake-control headers are refused. Raw TCP and WebSocket access are intentionally broader than an HTTP request grant.
+
+**A host is granted by name, not by address.** Granting a host trusts whoever controls its DNS: the name may resolve to loopback or to an address on the local network, and the runtime connects to it. Private addresses are not blocked, because a service on your own network is a legitimate thing to grant. Grant only names whose owner you trust. A redirect to another host is checked against the grant again.
 
 DNS resolution is a bounded process-wide service: all applications share two resolver workers and a 64-request queue. Queueing observes each connection's existing deadline, so saturation fails as a timeout instead of growing memory or threads without limit. This is resource containment, not per-application quality-of-service; a host that runs mutually untrusted applications in one process does not get DNS fairness between them.
 

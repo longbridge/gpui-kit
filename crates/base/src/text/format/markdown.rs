@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     ops::Range,
     sync::Arc,
@@ -20,12 +21,26 @@ use crate::text::{
     },
 };
 
+/// The most levels Markdown may nest, counting every node of the syntax tree,
+/// the text included, and every pair of inline HTML tags. A quote is one level
+/// and a list two, itself and its item, so 30 quotes or 15 lists fit.
+///
+/// Converting the tree, laying the blocks out and dropping either recurses
+/// once per level, and overflowing the stack aborts the process, so the bound
+/// has to hold before the first of those walks.
+///
+/// Sized so an unoptimized build parses and draws every kind of nesting
+/// measured on a 1 MiB stack, the main thread's on Windows. The costliest,
+/// emphasis, takes about 790 KiB in a window with nothing else in it.
+pub(crate) const MAX_NESTING_DEPTH: usize = 32;
+
 /// Run the `markdown` parser, catching a panic inside it.
 ///
 /// `markdown` 1.0.0 panics on some inputs (wooorm/markdown-rs#275), and the
 /// text being parsed often comes from outside the app, so the panic must not
 /// take the app down. Nothing the parser holds outlives the call. Returns
-/// `None` when the parser panicked.
+/// `None` when the parser panicked. The tree may nest without bound: pass each
+/// of its blocks to [`flatten_too_deep_block`] before anything recurses into it.
 fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         markdown::to_mdast(source, options)
@@ -34,9 +49,119 @@ fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedS
     .map(|result| result.map_err(|e| SharedString::from(e.to_string())))
 }
 
-/// A tree that shows `source` as plain text, one paragraph keeping its line
-/// breaks, for a source the parser can't handle.
-fn plain_text_root(source: &str) -> Node {
+/// Replaces `block`, at the top of a document, with its source as plain text
+/// when it nests deeper than [`MAX_NESTING_DEPTH`]. Returns whether it may hold
+/// inline math.
+fn flatten_too_deep_block(block: &mut Node, source: &str) -> bool {
+    if let Some(has_math) = scan_shallow_block(block) {
+        return has_math;
+    }
+    if !nests_too_deep(block) {
+        return true;
+    }
+    if cfg!(debug_assertions) {
+        tracing::warn!("a block nests more than {MAX_NESTING_DEPTH} levels, shown as text");
+    }
+    let mut text = plain_text("");
+    // The parser gives every block its position.
+    if let Some(position) = block.position()
+        && let Some(literal) = source.get(position.start.offset..position.end.offset)
+    {
+        text = plain_text(literal);
+        shift_positions(std::slice::from_mut(&mut text), &position.start);
+    }
+    drop_tree(std::mem::replace(block, text));
+    false
+}
+
+/// Whether `block` holds inline math, or `None` when it may nest deeper than
+/// [`MAX_NESTING_DEPTH`]. Every parse walks all its blocks here, so this only
+/// counts closing HTML tags, each of which ends at most one pair around the
+/// siblings before it, and leaves pairing them to [`nests_too_deep`]. Only a
+/// pair with no tag inside, as in `<kbd>A</kbd> <kbd>B</kbd>`, is taken back:
+/// its closing tag can't end a pair that opened earlier.
+///
+/// Recurses at most [`MAX_NESTING_DEPTH`] times.
+fn scan_shallow_block(block: &Node) -> Option<bool> {
+    fn scan(nodes: &[Node], mut depth: usize) -> Option<bool> {
+        if depth > MAX_NESTING_DEPTH {
+            return None;
+        }
+        let mut has_math = false;
+        // The closing tag after this node, when no other tag is in between.
+        let mut next_close = None;
+        for node in nodes.iter().rev() {
+            match node {
+                Node::Text(_) => {}
+                Node::InlineMath(_) => has_math = true,
+                Node::Html(html) => {
+                    let tag = html.value.trim();
+                    if let Some(close) = tag.strip_prefix("</") {
+                        next_close = close.strip_suffix('>');
+                        depth += 1;
+                        if depth > MAX_NESTING_DEPTH {
+                            return None;
+                        }
+                    } else if let Some(name) = next_close.take()
+                        && let Some(open) = tag.strip_prefix('<')
+                        && let Some(rest) = open.strip_prefix(name)
+                        && rest.starts_with(['>', ' '])
+                        && rest.ends_with('>')
+                        && !rest.ends_with("/>")
+                    {
+                        depth -= 1;
+                    }
+                }
+                _ => match node.children().map(Vec::as_slice) {
+                    None | Some([]) => {}
+                    // Only text, as in most paragraphs: not worth a call.
+                    Some([Node::Text(_)]) if depth < MAX_NESTING_DEPTH => {}
+                    Some(children) => has_math |= scan(children, depth + 1)?,
+                },
+            }
+        }
+        Some(has_math)
+    }
+    // A block without children, such as code, nests nothing.
+    block.children().map_or(Some(false), |nodes| scan(nodes, 2))
+}
+
+/// Whether `block`, at the top of a document, nests deeper than
+/// [`MAX_NESTING_DEPTH`], found without recursing. Groups inline HTML tags as
+/// the conversion does, which recurses into each pair although its tags are
+/// siblings in the tree.
+fn nests_too_deep(block: &Node) -> bool {
+    let mut pending = vec![(std::slice::from_ref(block), 1)];
+    while let Some((nodes, depth)) = pending.pop() {
+        if depth > MAX_NESTING_DEPTH {
+            return true;
+        }
+        for group in inline_groups(nodes) {
+            let children = match group {
+                InlineGroup::Node(node) => node.children().map(Vec::as_slice),
+                InlineGroup::Marked(_, nodes) | InlineGroup::Quoted(_, nodes, _) => Some(nodes),
+            };
+            if let Some(children) = children.filter(|children| !children.is_empty()) {
+                pending.push((children, depth + 1));
+            }
+        }
+    }
+    false
+}
+
+/// Drops `root` without recursing, unlike its own drop.
+fn drop_tree(root: Node) {
+    let mut pending = vec![root];
+    while let Some(mut node) = pending.pop() {
+        if let Some(children) = node.children_mut() {
+            pending.append(children);
+        }
+    }
+}
+
+/// A paragraph that shows `source` as plain text, keeping its line breaks, for
+/// a source the parser can't handle or a block nested too deep.
+fn plain_text(source: &str) -> Node {
     let mut children = Vec::new();
     let mut offset = 0;
     for (index, line) in source.split('\n').enumerate() {
@@ -69,13 +194,9 @@ fn plain_text_root(source: &str) -> Node {
         }
         offset = end + 1;
     }
-    let position = markdown::unist::Position::new(1, 1, 0, 1, 1, source.len());
-    Node::Root(mdast::Root {
-        children: vec![Node::Paragraph(mdast::Paragraph {
-            children,
-            position: Some(position.clone()),
-        })],
-        position: Some(position),
+    Node::Paragraph(mdast::Paragraph {
+        children,
+        position: Some(markdown::unist::Position::new(1, 1, 0, 1, 1, source.len())),
     })
 }
 
@@ -84,12 +205,32 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     let options = cx.markdown_extensions.parse_options();
     let mut root = match to_mdast(source, &options) {
         Some(result) => result?,
-        None => return Ok(ast_to_document(source, plain_text_root(source), cx)),
+        None => Node::Root(mdast::Root {
+            children: vec![plain_text(source)],
+            position: None,
+        }),
     };
     let mut prose = options;
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
-    flatten_unclaimed_math(&mut root, source, &prose, cx);
+    // Every block first: the math goes to plugins, and one that panics drops
+    // them all.
+    if let Some(blocks) = root.children_mut() {
+        let mut with_math = Vec::new();
+        for (ix, block) in blocks.iter_mut().enumerate() {
+            if flatten_too_deep_block(block, source) {
+                with_math.push(ix);
+            }
+        }
+        for ix in with_math {
+            if let Some(children) = blocks[ix].children_mut()
+                && flatten_unclaimed_math(children, source, &prose, cx)
+            {
+                // The markup inside the math now nests in what is around it.
+                flatten_too_deep_block(&mut blocks[ix], source);
+            }
+        }
+    }
     Ok(ast_to_document(source, root, cx))
 }
 
@@ -101,11 +242,14 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 /// the node's source without the math constructs and, when it holds any
 /// markup, splice the result into its parent with positions shifted back into
 /// the document. Plain prose keeps the literal node, whose atomic source
-/// mapping the selection tests rely on.
-fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions, cx: &NodeContext) {
-    let Some(children) = node.children_mut() else {
-        return;
-    };
+/// mapping the selection tests rely on. Returns whether it spliced anything.
+fn flatten_unclaimed_math(
+    children: &mut Vec<Node>,
+    source: &str,
+    options: &ParseOptions,
+    cx: &NodeContext,
+) -> bool {
+    let mut spliced = false;
     let mut ix = 0;
     while ix < children.len() {
         let prose = match &children[ix] {
@@ -127,11 +271,17 @@ fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions,
             let count = prose.len();
             children.splice(ix..=ix, prose);
             ix += count;
+            spliced = true;
             continue;
         }
-        flatten_unclaimed_math(&mut children[ix], source, options, cx);
+        if let Some(children) = children[ix].children_mut()
+            && !children.is_empty()
+        {
+            spliced |= flatten_unclaimed_math(children, source, options, cx);
+        }
         ix += 1;
     }
+    spliced
 }
 
 fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option<Vec<Node>> {
@@ -143,20 +293,26 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
     let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options) else {
         return None;
     };
-    let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
-        return None;
-    };
-    if paragraph
-        .children
-        .iter()
-        .all(|child| matches!(child, Node::Text(_)))
+    // Most math holds no markup, and has no nesting to check.
+    if let [Node::Paragraph(paragraph)] = root.children.as_slice()
+        && paragraph
+            .children
+            .iter()
+            .all(|child| matches!(child, Node::Text(_)))
     {
         return None;
     }
-    let mut children = std::mem::take(&mut paragraph.children);
-    for child in &mut children {
-        shift_positions(child, &position.start);
+    // Every level but one takes a byte, so shorter math can't nest too deep.
+    if literal.len() >= MAX_NESTING_DEPTH {
+        for block in &mut root.children {
+            flatten_too_deep_block(block, literal);
+        }
     }
+    let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
+        return None;
+    };
+    let mut children = std::mem::take(&mut paragraph.children);
+    shift_positions(&mut children, &position.start);
     Some(children)
 }
 
@@ -164,29 +320,33 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
 /// these bytes (tags, emphasis, code, links, images, escapes, entities,
 /// strikethrough) or is a GFM autolink literal.
 fn may_hold_inline_markup(literal: &str) -> bool {
-    literal.bytes().any(|byte| {
-        matches!(
-            byte,
-            b'<' | b'*' | b'_' | b'[' | b'`' | b'~' | b'\\' | b'!' | b'&'
-        )
-    }) || literal.contains("://")
-        || literal.contains("www.")
-}
-
-fn shift_positions(node: &mut Node, origin: &Point) {
-    if let Some(position) = node.position_mut() {
-        for point in [&mut position.start, &mut position.end] {
-            let first_line = point.line == 1;
-            point.offset += origin.offset;
-            point.line += origin.line - 1;
-            if first_line {
-                point.column += origin.column - 1;
-            }
+    let mut may_be_link = false;
+    for byte in literal.bytes() {
+        match byte {
+            b'<' | b'*' | b'_' | b'[' | b'`' | b'~' | b'\\' | b'!' | b'&' => return true,
+            b':' | b'w' => may_be_link = true,
+            _ => {}
         }
     }
-    if let Some(children) = node.children_mut() {
-        for child in children {
-            shift_positions(child, origin);
+    may_be_link && (literal.contains("://") || literal.contains("www."))
+}
+
+fn shift_positions(nodes: &mut [Node], origin: &Point) {
+    for node in nodes {
+        if let Some(position) = node.position_mut() {
+            for point in [&mut position.start, &mut position.end] {
+                let first_line = point.line == 1;
+                point.offset += origin.offset;
+                point.line += origin.line - 1;
+                if first_line {
+                    point.column += origin.column - 1;
+                }
+            }
+        }
+        if let Some(children) = node.children_mut()
+            && !children.is_empty()
+        {
+            shift_positions(children, origin);
         }
     }
 }
@@ -204,34 +364,31 @@ enum InlineGroup<'a> {
 /// text. Pair the formatting tags this renderer knows with their closing tag
 /// among the siblings and treat what lies between as a marked run, the same
 /// way `**x**` is handled.
-fn inline_groups(children: &[Node]) -> Vec<InlineGroup<'_>> {
-    let mut groups = Vec::with_capacity(children.len());
+fn inline_groups(children: &[Node]) -> impl Iterator<Item = InlineGroup<'_>> {
     let mut ix = 0;
-    while ix < children.len() {
-        if let Some((false, name, _)) = inline_html_tag(&children[ix])
-            && name == "q"
-            && let Some(close) = matching_close_tag(children, ix, &name)
-        {
-            groups.push(InlineGroup::Quoted(
-                &children[ix],
-                &children[ix + 1..close],
-                &children[close],
-            ));
-            ix = close + 1;
-            continue;
-        }
-        if let Some((false, name, attrs)) = inline_html_tag(&children[ix])
-            && let Some(mark) = inline_html_mark(&name, attrs)
-            && let Some(close) = matching_close_tag(children, ix, &name)
-        {
-            groups.push(InlineGroup::Marked(mark, &children[ix + 1..close]));
-            ix = close + 1;
-            continue;
-        }
-        groups.push(InlineGroup::Node(&children[ix]));
+    std::iter::from_fn(move || {
+        let node = children.get(ix)?;
+        let open = ix;
         ix += 1;
-    }
-    groups
+        if let Some((false, name, attrs)) = inline_html_tag(node) {
+            if name == "q" {
+                if let Some(close) = matching_close_tag(children, open, &name) {
+                    ix = close + 1;
+                    return Some(InlineGroup::Quoted(
+                        node,
+                        &children[open + 1..close],
+                        &children[close],
+                    ));
+                }
+            } else if let Some(mark) = inline_html_mark(&name, attrs)
+                && let Some(close) = matching_close_tag(children, open, &name)
+            {
+                ix = close + 1;
+                return Some(InlineGroup::Marked(mark, &children[open + 1..close]));
+            }
+        }
+        Some(InlineGroup::Node(node))
+    })
 }
 
 thread_local! {
@@ -271,7 +428,7 @@ fn parse_quoted(
     text
 }
 
-fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
+fn inline_html_tag(node: &Node) -> Option<(bool, Cow<'_, str>, &str)> {
     let Node::Html(html) = node else {
         return None;
     };
@@ -284,7 +441,10 @@ fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
         None => (false, inner),
     };
     let name_len = rest.chars().take_while(char::is_ascii_alphanumeric).count();
-    let name = rest[..name_len].to_ascii_lowercase();
+    let mut name = Cow::Borrowed(&rest[..name_len]);
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        name.to_mut().make_ascii_lowercase();
+    }
     let attrs = rest[name_len..].trim();
     (!name.is_empty()).then_some((closing, name, attrs))
 }
@@ -411,7 +571,8 @@ fn parse_inline_children(
 fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
     let mut at_line_start = true;
     let mut previous_white_space = false;
-    let mut text = String::new();
+    let mut text =
+        String::with_capacity(paragraph.children.iter().map(|node| node.text.len()).sum());
 
     for node in &mut paragraph.children {
         if node.custom.is_some() || node.image.is_some() {
@@ -1346,8 +1507,8 @@ fn parse_paragraph(
                     );
                 }
                 // The parser only makes a reference of `[^label]` when a
-                // footnote is defined as `label`, so this keeps what was
-                // written should that ever not hold.
+                // footnote is defined as `label`, but one that nests too deep
+                // became plain text, so this keeps what was written.
                 None => {
                     text = parse_cx
                         .node_source(node)

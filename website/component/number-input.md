@@ -62,11 +62,11 @@ NumberInput::new(&integer_input)
 
 By default, the NumberInput updates the value internally with `step(1.)`:
 the `↑`/`↓` keys and the `+`/`-` buttons step the value by 1 and emit
-`InputEvent::Change`. Set `min`/`max` to clamp the range, or set a custom step.
+`InputEvent::Change`. `Page Up`/`Page Down` take ten steps at once. Set `min`/`max` to clamp the range, or set a custom step.
 
 To fall back to emitting `NumberInputEvent::Step` only (the subscriber is
 responsible for updating the value), call
-`state.set_step(None, window, cx)`.
+`state.set_step(None, window, cx)`. `Page Up`/`Page Down` then emit ten events.
 
 A typed out-of-range value is kept while typing, and clamped on blur.
 Stepping follows the web behavior: a step that cannot move the value in the
@@ -152,7 +152,7 @@ NumberInput::new(&input).small()
 ### Stepper Buttons
 
 The increment and decrement buttons are rendered by default. Omit them with
-`.stepper(false)`; Up and Down keys continue to step the value:
+`.stepper(false)`; the `↑`/`↓` and `Page Up`/`Page Down` keys continue to step the value:
 
 ```rust
 NumberInput::new(&input).stepper(false)
@@ -320,6 +320,8 @@ NumberInput::decrement(&number_input, window, cx);
 | ----------- | -------------------------- |
 | `↑`         | Increment value            |
 | `↓`         | Decrement value            |
+| `Page Up`   | Increment by ten steps     |
+| `Page Down` | Decrement by ten steps     |
 | `Tab`       | Navigate to next field     |
 | `Shift+Tab` | Navigate to previous field |
 | `Enter`     | Submit/confirm value       |

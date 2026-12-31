@@ -1366,6 +1366,41 @@ fn search_regex_key_keeps_the_field_focused_while_a_pattern_is_typed(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn search_regex_replacement_expands_groups_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let value = "a=1 b=2 c=3";
+    let (handle, state) = editor(cx, "plaintext", value);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        window.press(platform_shortcut("cmd-up", "ctrl-home"), cx);
+        window.press(replace_shortcut(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(platform_shortcut("cmd-alt-r", "alt-r"), cx);
+        window.input(r"(\w)=(\d)", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(state.read(cx).search_session().matcher.len(), 3);
+        window.press("tab", cx);
+        window.input("$2:$1", cx);
+        window.within("search-panel").click("replace-one", cx);
+        assert_eq!(state.read(cx).value(), "1:a b=2 c=3");
+        window.within("search-panel").click("replace-all", cx);
+        assert_eq!(state.read(cx).value(), "1:a 2:b 3:c");
+        window.within("search-panel").click("close", cx);
+        window.press("secondary-z", cx);
+        assert_eq!(state.read(cx).value(), "1:a b=2 c=3");
+        window.press("secondary-z", cx);
+        assert_eq!(state.read(cx).value(), value);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn search_regex_panel_keeps_a_pattern_of_several_lines(cx: &mut TestAppContext) {
     let (handle, state) = editor(cx, "plaintext", "foo foobar foobar");
     let pattern = "(?x)foo # comment\nbar";

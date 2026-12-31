@@ -12,7 +12,8 @@
 //! plain block until the script says `.flex().flex_row()` or `.flex_col()`. The
 //! two are independent on purpose — a wrapped toolbar is announced horizontal
 //! while laying out as a wrapping row — but a script that sets one and expects
-//! the other gets a group that reads correctly and looks wrong.
+//! the other gets a group that reads correctly and looks wrong. A toggle group
+//! also takes its arrow keys from it: Left and Right, or Up and Down.
 //!
 //! The only other difference between the two is the default each carries when
 //! the script says nothing: a radio group is announced vertical, a toggle group

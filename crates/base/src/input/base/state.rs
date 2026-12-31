@@ -529,6 +529,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) wrapping_indent: WrappingIndent,
     /// When false, Tab inserts a literal tab instead of indenting.
     pub(super) indent_with_tab: bool,
+    /// When false, Tab and Shift-Tab propagate for focus navigation instead of editing.
+    pub(super) accepts_tab: bool,
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
     pub(super) blink_cursor: Entity<BlinkCursor>,
@@ -639,6 +641,11 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) accessibility: Option<InputAccessibility>,
     /// The multi-line text runs of the last frame, reused while their lines are unchanged.
     pub(super) a11y_text_cache: Option<super::a11y_text::A11yTextCache>,
+    pub(super) a11y_folds: Option<Box<super::a11y_text::A11yFolds>>,
+    /// The text runs each render gave to an assistive client.
+    #[cfg(test)]
+    pub(super) a11y_given_runs:
+        std::cell::RefCell<Vec<Rc<Cell<Option<super::a11y_text::GivenRuns>>>>>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
@@ -900,7 +907,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// cache after width or font changes; consume that count on a subsequent
     /// render, or use [`Self::prewrap`] to prepare it before the first layout.
     ///
-    /// After a wrap width change, layout wraps the lines on screen at once and
+    /// After a wrap width or font change, layout wraps the lines on screen at once and
     /// the others over the next frames. Until a line is wrapped, its rows are
     /// an estimate, so the counts can change on the frames that follow, each
     /// time with a new [`DisplayMap::version`]. An auto-grow input wraps every
@@ -1054,6 +1061,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.last_selected_range = None;
         }
         self.masked = masked;
+        if masked {
+            self.a11y_text_cache = None;
+        }
         cx.notify();
     }
 
@@ -1140,6 +1150,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             soft_wrap: true,
             wrapping_indent: WrappingIndent::default(),
             indent_with_tab: true,
+            accepts_tab: true,
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
             blink_cursor,
@@ -1219,6 +1230,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_background: None,
             accessibility: None,
             a11y_text_cache: None,
+            a11y_folds: None,
+            #[cfg(test)]
+            a11y_given_runs: Default::default(),
             scrollbar_renderer: None,
             diagnostic_popover: None,
             spelling: None,
@@ -1388,8 +1402,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(gpui::accesskit::ActionData::Value(value)) = data else {
             return;
         };
-        // The action may have been queued before editability or text size changed.
-        if self.is_editable() && self.exposes_full_accessibility_text() {
+        // A fold may have closed or the field changed since the action was queued.
+        if self.allows_accessibility_set_value() {
             self.replace_all(value.to_string(), window, cx);
         }
     }
@@ -5679,31 +5693,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Replace each of the ascending `ranges` with `new_text` as one undo step.
+    /// Replace each range of the ascending `edits` with its text as one undo step.
+    /// The texts are inserted as they are, see [`Self::normalize_input`].
     ///
     /// The text between them is not part of the edit, so the folds there stay
     /// closed. The cursor stays where it is in the text, after the replacement if
     /// it was inside of one.
     pub(crate) fn replace_ranges_in_place(
         &mut self,
-        ranges: &[Range<usize>],
-        new_text: &str,
+        edits: Vec<(Range<usize>, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_text = self.normalize_input(new_text).into_owned();
         self.selections.remove_all_but_active();
         let selection_before = *self.active_selection();
         let mut cursor = self.cursor();
-        for range in ranges.iter().rev() {
+        for (range, new_text) in edits.iter().rev() {
             if range.start < cursor {
                 cursor = cursor.max(range.end) - range.len() + new_text.len();
             }
         }
-        let edits: Vec<_> = ranges
-            .iter()
-            .map(|range| (range.clone(), new_text.clone()))
-            .collect();
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
         self.replace_text_in_ranges(&edits, window, cx);
 
@@ -6525,18 +6534,25 @@ impl<M: InputModeKind> InputBaseState<M> {
             .projected_editor_style
             .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
-        let expose_full_text = self.exposes_full_accessibility_text();
-        let exposed_text = self
-            .accessibility
-            .as_ref()
-            .is_some_and(|accessibility| {
-                expose_full_text
-                    && accessibility.value_exposed
-                    && !self.masked
-                    && (window.is_a11y_active() || cfg!(feature = "test-support"))
+        // A single-line editor inside a select root is that root's control:
+        // it takes the combo box role, expanded state and activation. An
+        // editor with a list of its own already is a combo box and keeps it.
+        let trigger = crate::select::editable_trigger()
+            .filter(|trigger| {
+                !trigger.disabled()
+                    && self.is_editable()
+                    && self.accessibility.as_ref().is_some_and(|accessibility| {
+                        accessibility.expanded.is_none()
+                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
+                    })
             })
-            .then(|| self.text.to_string());
-        let text_runs = self.accessibility_text_runs(exposed_text.as_deref(), window);
+            .filter(|trigger| trigger.claim());
+        // Without a role there is no node to hold the text.
+        let has_node = trigger.is_some()
+            || self
+                .accessibility
+                .as_ref()
+                .is_some_and(|accessibility| accessibility.role.is_some());
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -6556,19 +6572,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             self._pending_update = false;
         }
 
-        // A single-line editor inside a select root is that root's control:
-        // it takes the combo box role, expanded state and activation. An
-        // editor with a list of its own already is a combo box and keeps it.
-        let trigger = crate::select::editable_trigger()
-            .filter(|trigger| {
-                !trigger.disabled()
-                    && self.is_editable()
-                    && self.accessibility.as_ref().is_some_and(|accessibility| {
-                        accessibility.expanded.is_none()
-                            && accessibility.role != Some(gpui::Role::MultilineTextInput)
-                    })
-            })
-            .filter(|trigger| trigger.claim());
+        let (exposed_text, text_runs) = if has_node {
+            self.accessibility_text(window)
+        } else {
+            // Drop the runs and folded ranges an earlier role left.
+            self.a11y_text_cache = None;
+            self.a11y_folds = None;
+            (None, None)
+        };
         let has_label = self
             .accessibility
             .as_ref()
@@ -6597,7 +6608,32 @@ impl<M: InputModeKind> InputBaseState<M> {
                     })
                     .when_some(exposed_text, |this, text| this.aria_value(text))
                     .when_some(text_runs, |this, runs| {
-                        this.a11y_synthetic_children(move |builder| runs.push(builder))
+                        // Each view of the input answers for the runs it gave itself.
+                        let given = Rc::new(Cell::new(None));
+                        #[cfg(test)]
+                        self.a11y_given_runs.borrow_mut().push(given.clone());
+                        let revision = self.document_revision;
+                        this.a11y_synthetic_children({
+                            let given = given.clone();
+                            move |builder| {
+                                let first_node = runs.push(builder);
+                                given.set(Some(runs.given(first_node, revision)))
+                            }
+                        })
+                        .on_a11y_action(
+                            gpui::AccessibleAction::SetTextSelection,
+                            {
+                                let entity = entity.clone();
+                                move |data, _, cx| {
+                                    let given = given.get();
+                                    entity.update(cx, |state, cx| {
+                                        state.handle_accessibility_set_text_selection(
+                                            data, given, cx,
+                                        )
+                                    });
+                                }
+                            },
+                        )
                     })
                     .on_a11y_action(gpui::AccessibleAction::Focus, {
                         let entity = entity.clone();
@@ -6607,7 +6643,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                             });
                         }
                     })
-                    .when(self.is_editable() && expose_full_text, |this| {
+                    .when(has_node && self.allows_accessibility_set_value(), |this| {
                         this.on_a11y_action(gpui::AccessibleAction::SetValue, {
                             let entity = entity.clone();
                             move |data, window, cx| {
@@ -6978,6 +7014,55 @@ mod tests {
             });
         });
         assert_eq!(editor.read_with(cx, |editor, _| editor.value()), "(");
+    }
+
+    #[gpui::test]
+    fn accessibility_set_value_cannot_replace_folded_text(cx: &mut TestAppContext) {
+        use crate::input::{EditorState, FoldRange};
+
+        cx.update(crate::init);
+        let text = "start\nhidden\nend";
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut state = EditorState::new(window, cx)
+                .folding(true)
+                .default_value(text);
+            state.set_accessibility(InputAccessibility::new(Some(
+                gpui::Role::MultilineTextInput,
+            )));
+            state
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |state, cx| {
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 2)], cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(window.debug_a11y_tree_json().unwrap().contains("SetValue"));
+
+            let action = gpui::accesskit::ActionData::Value("updated\nend".into());
+            editor.update(cx, |state, cx| {
+                state.fold_all(cx);
+                // An action queued against the previous tree can arrive before the next draw.
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), text);
+            });
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("SetValue"), "{tree}");
+            editor.update(cx, |state, cx| {
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), text);
+                state.unfold_all(cx);
+            });
+
+            window.draw(cx).clear(cx);
+            assert!(window.debug_a11y_tree_json().unwrap().contains("SetValue"));
+            editor.update(cx, |state, cx| {
+                state.handle_accessibility_set_value(Some(&action), window, cx);
+                assert_eq!(state.value(), "updated\nend");
+            });
+        });
     }
 
     #[gpui::test]
@@ -9606,6 +9691,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn replace_in_one_line_moves_past_only_the_text_inserted(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                for (regex, query, replacement) in [(false, "a", "A\r\n"), (true, "(a)", "$1\t\n")]
+                {
+                    state.set_value("a a a", window, cx);
+                    state.set_search_regex(regex, cx);
+                    state.set_search_query(query, true, cx);
+                    for next in [1, 2, 0] {
+                        assert!(state.replace_current_search_match(replacement, window, cx));
+                        assert_eq!(state.search_session().matcher.current(), Some(next));
+                    }
+                    assert_eq!(
+                        state.text().to_string(),
+                        if regex { "a a a" } else { "A A A" }
+                    );
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn replace_moves_on_when_the_field_refuses_an_edit(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.validate(|text, _| !text.contains('x')));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("a a a", window, cx);
+                state.set_search_query("a", false, cx);
+                for next in [1, 2, 0] {
+                    assert!(state.replace_current_search_match("x", window, cx));
+                    assert_eq!(state.text().to_string(), "a a a");
+                    assert_eq!(state.search_session().matcher.current(), Some(next));
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_replace_moves_past_a_replacement_that_matches(cx: &mut TestAppContext) {
         let input_view = InputView::<EditorMode>::new(cx);
         let input = input_view.input;
@@ -9719,7 +9845,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_regex_search_replaces_each_match_once_with_literal_text(cx: &mut TestAppContext) {
+    fn test_regex_search_replaces_each_match_once(cx: &mut TestAppContext) {
         let input_view = InputView::<EditorMode>::new(cx);
         let input = input_view.input;
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
@@ -9729,27 +9855,174 @@ mod tests {
                 state.set_value("a1 b2 a3", window, cx);
                 state.set_search_query(r"([a-z])\d", true, cx);
                 state.set_search_regex(true, cx);
-                // The replacement holds a match of its own, which is not
-                // replaced again.
-                for (ix, step) in ["$1 c0 b2 a3", "$1 c0 $1 c0 a3", "$1 c0 $1 c0 $1 c0"]
-                    .into_iter()
-                    .enumerate()
-                {
+                // The replacement is a match of its own, which is not replaced
+                // again. It is shorter than its template, and the next match is
+                // still found right after it.
+                for (ix, step) in ["a0 b2 a3", "a0 b0 a3", "a0 b0 a0"].into_iter().enumerate() {
                     assert_eq!(state.search_session().matcher.current(), Some(ix));
-                    assert!(state.replace_current_search_match("$1 c0", window, cx));
+                    assert!(state.replace_current_search_match("${1}0", window, cx));
                     assert_eq!(state.text().to_string(), step);
                 }
 
                 state.set_value("one\r\n\r\ntwo\r\n", window, cx);
                 state.set_search_query("^.*$", true, cx);
-                assert_eq!(state.replace_all_search_matches("$0", window, cx), 2);
-                assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+                assert_eq!(state.replace_all_search_matches("<$0>", window, cx), 2);
+                assert_eq!(state.text().to_string(), "<one>\r\n\r\n<two>\r\n");
 
                 // A pattern that matches no characters has nothing to replace.
                 state.set_search_query("^", true, cx);
                 assert!(!state.replace_current_search_match("> ", window, cx));
                 assert_eq!(state.replace_all_search_matches("> ", window, cx), 0);
-                assert_eq!(state.text().to_string(), "$0\r\n\r\n$0\r\n");
+                assert_eq!(state.text().to_string(), "<one>\r\n\r\n<two>\r\n");
+            });
+        });
+    }
+
+    /// Replace the matches one by one and then all at once, which have to agree.
+    fn check_replacement<M: InputModeKind>(
+        state: &mut InputBaseState<M>,
+        (text, query, replacement, expected): (&str, &str, &str, &str),
+        window: &mut Window,
+        cx: &mut Context<InputBaseState<M>>,
+    ) {
+        state.set_value(text, window, cx);
+        state.set_search_query(query, false, cx);
+        let count = state.search_session().matcher.len();
+        assert!(count > 0, "{query}");
+        for _ in 0..count {
+            assert!(state.replace_current_search_match(replacement, window, cx));
+        }
+        assert_eq!(state.text().to_string(), expected, "{query} one by one");
+
+        state.set_value(text, window, cx);
+        assert_eq!(
+            state.replace_all_search_matches(replacement, window, cx),
+            count
+        );
+        assert_eq!(state.text().to_string(), expected, "{query} all at once");
+    }
+
+    #[gpui::test]
+    fn test_regex_replacement_expands_capture_groups(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_search_regex(true, cx);
+                for case in [
+                    ("a=1 b=2", r"(\w)=(\d)", "$2=$1", "1=a 2=b"),
+                    ("a=1 b=2", r"(?<key>\w)=(?<n>\d)", "$n=${key}s", "1=as 2=bs"),
+                    ("a=1 b=2", r"\w=\d", "[$0]", "[a=1] [b=2]"),
+                    // A group that is not in the pattern or not in the match is
+                    // empty.
+                    ("a b", "(a)|(b)", "<$1$2$3$no>", "<a> <b>"),
+                    ("a b", "(a)|(b)", "<$1|$2>", "<a|> <|b>"),
+                    // A number ends at the last digit that still names a group.
+                    ("a=1 b=2", r"(\w)=(\d)", "$1_$2", "a_1 b_2"),
+                    ("a=1 b=2", r"(\w)=(\d)", "$12$20", "a210 b220"),
+                    ("a b", "(a|b)", "$1st ${1}st", "ast ast bst bst"),
+                    ("a b", "(a|b)", "$$1_ $$$1_", "$1_ $a_ $1_ $b_"),
+                    ("a b", "(a|b)", "$$1 $ $$$1", "$1 $ $a $1 $ $b"),
+                    // The groups depend on the text around the match.
+                    (
+                        "xcatx cat",
+                        r"\B(cat)\B|(cat)",
+                        "<$1|$2>",
+                        "x<cat|>x <|cat>",
+                    ),
+                    ("aa\naa", "^(a)|(a)", "<$1|$2>", "<a|><|a>\n<a|><|a>"),
+                    ("aa\naa", "(a)$|(a)", "<$1|$2>", "<|a><a|>\n<|a><a|>"),
+                    ("one\r\ntwo\r\n", r"^(\w)(\w+)$", "$2$1", "neo\r\nwot\r\n"),
+                    ("one\r\ntwo", r"(\w+)(\s+)(\w+)", "$3$2$1", "two\r\none"),
+                    (
+                        "clé=été 键=値🦀",
+                        r"(\w+)=(\w+)",
+                        "$2=$1",
+                        "été=clé 値=键🦀",
+                    ),
+                ] {
+                    check_replacement(state, case, window, cx);
+                }
+
+                // The bounds of a whole word do not shift the group numbers.
+                state.set_search_whole_word(true, cx);
+                let case = ("cat cats", "(cat)(s)?", "$2-$1", "-cat s-cat");
+                check_replacement(state, case, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_regex_replacement_expands_capture_groups_in_one_line(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_search_regex(true, cx);
+                let case = ("é=1 bb=22", r"(\w+)=(\d+)", "$2=$1$1", "1=éé 22=bbbb");
+                check_replacement(state, case, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_literal_search_inserts_the_replacement_as_typed(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let case = (
+                    "(a) (a)",
+                    "(a)",
+                    "$0 $1 ${1} $$",
+                    "$0 $1 ${1} $$ $0 $1 ${1} $$",
+                );
+                check_replacement(state, case, window, cx);
+
+                // Turning the option off ends the expansion.
+                state.set_search_regex(true, cx);
+                check_replacement(state, ("a a", "(a)", "$1$1", "aa aa"), window, cx);
+                state.set_search_regex(false, cx);
+                check_replacement(state, case, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_regex_replace_all_is_one_undo_step_and_keeps_the_cursor(cx: &mut TestAppContext) {
+        let input_view = InputView::<EditorMode>::new(cx);
+        let input = input_view.input;
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                // One replacement is longer than its match and one is shorter.
+                let text = "a=1\nb=22222\nlast";
+                let replaced = "aaaa1\nbbbb2\nlast";
+                state.set_value(text, window, cx);
+                let last = text.find("last").unwrap();
+                state.set_selected_range(last..last, cx);
+
+                state.set_search_regex(true, cx);
+                state.set_search_query(r"(\w)=(\d)\d*", true, cx);
+                assert_eq!(
+                    state.replace_all_search_matches("$1$1$1$1$2", window, cx),
+                    2
+                );
+                assert_eq!(state.text().to_string(), replaced);
+                let last = replaced.find("last").unwrap();
+                assert_eq!(state.selected_range(), last..last);
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), text);
+                state.redo(&Redo, window, cx);
+                assert_eq!(state.text().to_string(), replaced);
             });
         });
     }
@@ -17462,6 +17735,124 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_accepts_tab_false_propagates_tab_and_shift_tab_for_focus_navigation(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::input::TextareaState;
+
+        struct FormView {
+            before: FocusHandle,
+            textarea: Entity<TextareaState>,
+            after: FocusHandle,
+        }
+
+        impl Render for FormView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .tab_group()
+                    .size_full()
+                    .child(div().id("before").track_focus(&self.before))
+                    .child(self.textarea.clone())
+                    .child(div().id("after").track_focus(&self.after))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let textarea = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .default_value("  hello")
+                        .accepts_tab(false)
+                });
+                FormView {
+                    before: cx.focus_handle().tab_stop(true),
+                    textarea,
+                    after: cx.focus_handle().tab_stop(true),
+                }
+            });
+            crate::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (before, textarea, after) = cx.update(|window, cx| {
+            let root = crate::Root::read(window, cx);
+            let form = root
+                .view()
+                .clone()
+                .downcast::<FormView>()
+                .expect("form view");
+            let form = form.read(cx);
+            (
+                form.before.clone(),
+                form.textarea.clone(),
+                form.after.clone(),
+            )
+        });
+
+        // Tab moves focus forward instead of indenting or inserting a literal tab.
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_indent_with_tab(false, cx);
+                state.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(after.is_focused(window)));
+        textarea.read_with(cx, |state, _| assert_eq!(state.value(), "  hello"));
+
+        // Shift-Tab moves focus backward instead of outdenting.
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(before.is_focused(window)));
+        textarea.read_with(cx, |state, _| assert_eq!(state.value(), "  hello"));
+
+        // Re-enabling accepts_tab restores Tab editing at runtime.
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_accepts_tab(true, cx);
+                state.set_indent_with_tab(true, cx);
+                state.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        textarea.read_with(cx, |state, _| {
+            assert_eq!(state.value(), "    hello");
+        });
+    }
+
+    #[gpui::test]
+    fn test_accepts_tab_false_keeps_explicit_block_indent_shortcuts(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+
+        setup_cursors(&mut cx, &input, "|hello");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_accepts_tab(false, cx);
+                state.indent_block(&Indent, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "  |hello");
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.outdent_block(&Outdent, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &input, "|hello");
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_indent_then_outdent_roundtrips(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -18838,6 +19229,26 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
     pub fn set_indent_with_tab(&mut self, indent_with_tab: bool, cx: &mut Context<Self>) {
         if self.indent_with_tab != indent_with_tab {
             self.indent_with_tab = indent_with_tab;
+            cx.notify();
+        }
+    }
+
+    /// Whether the Tab and Shift-Tab keys edit text instead of propagating for
+    /// focus navigation.
+    ///
+    /// When `false`, inline `Tab` and `Shift-Tab` propagate to ancestor focus
+    /// handlers (such as [`crate::Root`]) instead of indenting, outdenting, or
+    /// inserting a literal tab, while explicit block-indent shortcuts continue
+    /// to work. Defaults to `true`.
+    pub fn accepts_tab(mut self, accepts_tab: bool) -> Self {
+        self.accepts_tab = accepts_tab;
+        self
+    }
+
+    /// See [`Self::accepts_tab`].
+    pub fn set_accepts_tab(&mut self, accepts_tab: bool, cx: &mut Context<Self>) {
+        if self.accepts_tab != accepts_tab {
+            self.accepts_tab = accepts_tab;
             cx.notify();
         }
     }

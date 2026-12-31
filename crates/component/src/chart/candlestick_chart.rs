@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, PointAxes, TooltipContent, ValueExtent,
-    build_band_labels, caller_id, labeled_items, reveal_mask,
+    build_band_labels, caller_id, hovered_band, labeled_items, reveal_mask,
 };
 
 struct PriceLine<Y> {
@@ -799,12 +799,10 @@ where
         }
 
         self.with_x_scale(bounds, |x| {
-            let index = x.nearest_index(position.x.as_f32());
-            let d = self.data.get(index)?;
-            if !self.has_quote(d) {
+            let (index, center) = hovered_band(&self.data, x_fn.as_ref(), x, position.x.as_f32())?;
+            if !self.has_quote(&self.data[index]) {
                 return None;
             }
-            let center = x.tick(&x_fn(d))? + x.band_width() / 2.;
 
             Some(TooltipState::new(
                 index,
@@ -1057,6 +1055,28 @@ mod tests {
                 let at = point(px(left + x.band_width() / 2.), px(30.));
                 let hit = chart.tooltip_state(at, bounds, cx);
                 assert_eq!(hit.is_some(), i != 10);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_repeated_band_does_not_steal_the_next_candles_tooltip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(100.)));
+            for missing in [false, true] {
+                let chart: Chart = CandlestickChart::new(0..3usize)
+                    .x(|i| SharedString::from(["A", "A", "B"][*i]))
+                    .open(|_| 2.)
+                    .high(move |i| if missing && *i == 1 { f64::NAN } else { 4. })
+                    .low(|_| 1.)
+                    .close(|_| 3.);
+                let x = chart.x_scale(bounds).unwrap();
+                let center = x.tick(&SharedString::from("B")).unwrap() + x.band_width() / 2.;
+                let hit = chart
+                    .tooltip_state(point(px(center), px(30.)), bounds, cx)
+                    .unwrap();
+                assert_eq!(hit.index, 2);
+                assert_eq!(hit.cross_line.x, px(center));
             }
         });
     }
