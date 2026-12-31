@@ -1869,15 +1869,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let mut corners = vec![Vec::new(); ranges.len()];
         // The first range that does not end above the row.
         let mut next = ranges.partition_point(|range| range.end <= visible.start);
-        let mut y = last_layout.visible_top;
-        'lines: for (ix, (&line_offset, line)) in last_layout
+        'lines: for ((&line_offset, line), (mut y, _)) in last_layout
             .visible_line_byte_offsets
             .iter()
             .zip(last_layout.lines.iter())
-            .enumerate()
+            .zip(last_layout.row_extents())
         {
-            let (spacer_above, spacer_below) = last_layout.spacers(ix);
-            y += spacer_above;
             let mut offset = line_offset;
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
                 if next == ranges.len() {
@@ -1920,12 +1917,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 offset = end;
                 y += last_layout.line_height;
             }
-            if let Some((ghost_row, ghost_height)) = last_layout.ghost_lines
-                && last_layout.visible_buffer_lines.get(ix) == Some(&ghost_row)
-            {
-                y += ghost_height;
-            }
-            y += spacer_below;
         }
         corners
     }
@@ -2695,16 +2686,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             }
 
             let mut infos = Vec::with_capacity(last_layout.visible_buffer_lines.len());
-            let mut offset_y = last_layout.visible_top;
-
-            for (ix, (line, &buffer_line)) in last_layout
-                .lines
+            for (&buffer_line, (offset_y, _)) in last_layout
+                .visible_buffer_lines
                 .iter()
-                .zip(last_layout.visible_buffer_lines.iter())
-                .enumerate()
+                .zip(last_layout.row_extents())
             {
-                let (spacer_above, spacer_below) = last_layout.spacers(ix);
-                offset_y += spacer_above;
                 if state.display_map.is_fold_candidate(buffer_line) {
                     let is_folded = state.display_map.is_folded_at(buffer_line);
                     infos.push(FoldInfo {
@@ -2714,8 +2700,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         offset_y,
                     });
                 }
-
-                offset_y += line.wrapped_lines.len() * last_layout.line_height + spacer_below;
             }
 
             infos
@@ -2806,14 +2790,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
     /// The background of each folded line and the placeholder right after
     /// its text, as set with `set_fold_background` and
-    /// `set_fold_placeholder_renderer`. Rows below `ghost_rows.0` move down by the
-    /// inline completion's ghost lines, `ghost_rows.1` tall, as the text does.
+    /// `set_fold_placeholder_renderer`.
     fn layout_folded_lines(
         &self,
         original_x: Pixels,
         bounds: &Bounds<Pixels>,
         last_layout: &LastLayout,
-        ghost_rows: Option<(usize, Pixels)>,
         window: &mut Window,
         cx: &mut App,
     ) -> FoldedLines {
@@ -2830,29 +2812,19 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             // Each folded line on screen, the top of its first row, how many
             // rows it wraps to, and where its text ends.
             let mut folded = Vec::new();
-            let mut offset_y = last_layout.visible_top;
-            for (ix, (line, &buffer_line)) in last_layout
+            for ((line, &buffer_line), (top, _)) in last_layout
                 .lines
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
-                .enumerate()
+                .zip(last_layout.row_extents())
             {
-                let (spacer_above, spacer_below) = last_layout.spacers(ix);
-                offset_y += spacer_above;
                 let rows = line.wrapped_lines.len();
                 if state.display_map.is_folded_at(buffer_line)
                     && let Some(last) = line.wrapped_lines.last()
                 {
                     let end = line.row_x(rows - 1, last_layout.content_width) + last.width;
-                    folded.push((buffer_line, offset_y, rows, end));
+                    folded.push((buffer_line, top, rows, end));
                 }
-                offset_y += rows * line_height;
-                if let Some((row, height)) = ghost_rows
-                    && row == buffer_line
-                {
-                    offset_y += height;
-                }
-                offset_y += spacer_below;
             }
             (
                 state.fold_background,
@@ -3585,10 +3557,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .and_then(|c| c.key.as_ref())
             .map_or(bounds.size.width, |k| k.2);
         let mut placements = Vec::new();
-        let mut y = layout.visible_top;
-        for (ix, &row) in layout.visible_buffer_lines.iter().enumerate() {
-            let (spacer_above, spacer_below) = layout.spacers(ix);
-            y += spacer_above;
+        for (ix, (&row, (top, _))) in layout
+            .visible_buffer_lines
+            .iter()
+            .zip(layout.row_extents())
+            .enumerate()
+        {
             let start = state.text.line_start_offset(row);
             let end = state.text.line_end_offset(row);
             let spans = state.token_spans();
@@ -3599,11 +3573,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 {
                     placements.push((
                         state.token_context(span, layout.line_height, width),
-                        bounds.origin + position + point(layout.text_origin_x, y),
+                        bounds.origin + position + point(layout.text_origin_x, top),
                     ));
                 }
             }
-            y += layout.lines[ix].size(layout.line_height).height + spacer_below;
         }
         let mut out = Vec::new();
         let mut token_bounds = std::collections::HashMap::new();
@@ -5228,14 +5201,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             )));
         let fold_icon_layout =
             self.layout_fold_icons(original_x, &bounds, &last_layout, window, cx);
-        let folded_lines = self.layout_folded_lines(
-            original_x,
-            &bounds,
-            &last_layout,
-            current_row.map(|row| (row, ghost_lines_height)),
-            window,
-            cx,
-        );
+        let folded_lines = self.layout_folded_lines(original_x, &bounds, &last_layout, window, cx);
         let ghost_rows = current_row.filter(|_| !ghost_lines.is_empty()).map(|row| {
             let display_map = &self.state.read(cx).display_map;
             let rows = display_map
@@ -6919,6 +6885,40 @@ mod tests {
                 assert_eq!(row_bounds.size.height, height);
             }
         });
+    }
+
+    #[gpui::test]
+    fn what_stands_beside_a_row_follows_it_below_an_inline_completion(cx: &mut TestAppContext) {
+        let (editor, window) = decoration_editor(cx, "a\nfn b {\n    y\n}", false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let (fold_icon, row) = cx.update(|window, cx| {
+            let icons = record_fold_icons(&editor, cx);
+            editor.update(cx, |state, cx| {
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(1, 3)], cx);
+                state.set_cursor_position(lsp_types::Position::new(0, 1), window, cx);
+            });
+            show_inline_completion(&editor, "\nghost\nghost", cx);
+            window.draw(cx).clear(cx);
+
+            let row = editor.read(cx).row_bounds(1).unwrap();
+            let fold_icon = icons.borrow()[0];
+            assert_eq!(fold_icon.center().y, row.center().y);
+
+            editor.update(cx, |state, cx| {
+                assert_eq!(state.range_to_bounds(&(2..4)).unwrap().top(), row.top());
+                let content = state.last_bounds.unwrap();
+                let name = state.bounds_for_range(2..4, content, window, cx).unwrap();
+                assert_eq!(name.top(), row.top());
+                let start = point(name.left() + px(1.), name.center().y);
+                assert_eq!(state.character_index_for_point(start, window, cx), Some(2));
+            });
+            (fold_icon, row)
+        });
+
+        let beside_row = point(fold_icon.center().x, row.center().y);
+        cx.simulate_mouse_move(beside_row, None, gpui::Modifiers::default());
+        cx.simulate_click(beside_row, gpui::Modifiers::default());
+        editor.read_with(&cx, |state, _| assert!(state.display_map().is_folded_at(1)));
     }
 
     /// An editor with focus in an active window, where brackets are outlined.

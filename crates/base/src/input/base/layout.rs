@@ -166,7 +166,7 @@ impl LastLayout {
             .map(move |(ix, (line, &row))| {
                 let (above, below) = self.spacers(ix);
                 top += above;
-                let height = line.size(self.line_height).height;
+                let height = line.wrapped_lines.len() * self.line_height;
                 let extent = (top, height);
                 top += height;
                 if let Some((ghost_row, ghost_height)) = self.ghost_lines
