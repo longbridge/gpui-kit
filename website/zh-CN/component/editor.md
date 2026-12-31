@@ -83,6 +83,8 @@ Enter 时分别匹配光标前、后的文本；未配置增加缩进模式时�
 默认绘制边框。`.match_brackets(false)` 将其关闭，`set_match_brackets` 可在运行时切换；
 两者都不影响 `brackets` 和自动补全。
 
+`.bracket_pair_colors(true)` 可按嵌套层级为配对括号着色，循环使用当前主题的调色板，并为未配对的括号应用错误色；`set_bracket_pair_colors` 可在运行时切换。该选项默认关闭，沿用与 `match_brackets` 相同的语言 `brackets` 与代码上下文规则，并在输入路径之外增量更新（超过 2 MiB 的文档和超过 10,000 字节的单行将跳过着色）。
+
 这是 Monaco 风格语言配置的已支持子集，不直接加载 Monaco JSON 或 `.scm`。
 包围选区、自定义 `onEnterRules` 留待后续实现。
 

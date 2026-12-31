@@ -17,6 +17,8 @@ mod base;
 pub(crate) mod blink_cursor;
 #[path = "editor/bracket_match.rs"]
 mod bracket_match;
+#[path = "editor/bracket_pair_colors.rs"]
+mod bracket_pair_colors;
 #[path = "base/change.rs"]
 mod change;
 #[path = "editor/comment.rs"]

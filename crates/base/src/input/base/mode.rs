@@ -56,6 +56,9 @@ pub(crate) enum LayoutMode {
         /// The brackets marked at the carets, dropped when the language changes.
         bracket_matches: Box<super::bracket_match::BracketMatches>,
         match_brackets: bool,
+        /// Incremental bracket pair colorization state, allocated only when enabled.
+        bracket_pair_color_state: Option<Box<super::bracket_pair_colors::BracketPairColors>>,
+        bracket_pair_colors: bool,
         auto_close: bool,
         smart_indent: bool,
     },
@@ -95,6 +98,8 @@ impl LayoutMode {
             auto_closed_pairs: Default::default(),
             bracket_matches: Default::default(),
             match_brackets: true,
+            bracket_pair_color_state: None,
+            bracket_pair_colors: false,
             auto_close: true,
             smart_indent: true,
         }
@@ -231,6 +236,17 @@ impl LayoutMode {
         } = self
         {
             bracket_matches.adjust(edit, new_len);
+        }
+    }
+
+    pub(super) fn adjust_bracket_pair_colors(&mut self, edit: &Range<usize>, new_len: usize) {
+        if let Self::CodeEditor {
+            bracket_pair_colors: true,
+            bracket_pair_color_state: Some(state),
+            ..
+        } = self
+        {
+            state.adjust(edit, new_len);
         }
     }
 
@@ -396,12 +412,14 @@ impl LayoutMode {
             highlighter_factory,
             highlighter,
             bracket_matches,
+            bracket_pair_color_state,
             ..
         } = self
         {
             *highlighter_factory = Some(factory);
             *highlighter.borrow_mut() = None;
             **bracket_matches = Default::default();
+            *bracket_pair_color_state = None;
         }
     }
 
@@ -503,6 +521,8 @@ mod tests {
             auto_closed_pairs: Default::default(),
             bracket_matches: Default::default(),
             match_brackets: false,
+            bracket_pair_color_state: None,
+            bracket_pair_colors: false,
             auto_close: false,
             smart_indent: false,
         };

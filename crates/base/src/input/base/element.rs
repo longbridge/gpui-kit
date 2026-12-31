@@ -4033,6 +4033,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // hover definition style
         let hover_style = M::hover_definition_style(state, cx);
 
+        let has_bracket_pair_colors = !state.masked && state.has_bracket_pair_colors();
+
         let decoration_layers = if state.masked {
             Vec::new()
         } else {
@@ -4044,6 +4046,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             && diagnostic_styles.is_empty()
             && custom_styles.is_empty()
             && hover_style.is_none()
+            && !has_bracket_pair_colors
             && !decoration_layers.iter().any(|layer| {
                 layer.iter().any(|decoration| {
                     decoration.range.start.max(visible_byte_range.start)
@@ -4063,6 +4066,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // clipped to these at the end so the resulting runs cover exactly the
         // visible (non-folded) lines' bytes.
         let mut group_ranges: Vec<Range<usize>> = Vec::new();
+        // Subset of `group_ranges` excluding lines longer than `MAX_HIGHLIGHT_LINE_LENGTH`,
+        // matching syntax highlighting's long-line guard.
+        let mut bracket_ranges: Vec<Range<usize>> = Vec::new();
 
         // Helper to flush a contiguous range of lines. These ranges are disjoint,
         // so appending avoids repeatedly cloning and recombining prior styles.
@@ -4088,6 +4094,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
 
                 group_ranges.push(byte_start..byte_end);
+                if has_bracket_pair_colors && !skip {
+                    bracket_ranges.push(byte_start..byte_end);
+                }
             };
 
         // Group contiguous visible lines into ranges and call styles() once per range
@@ -4096,7 +4105,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         while let Some(&line) = visible_iter.next() {
             // Check if this line is too long for highlighting
-            if highlighter.is_some() && text.slice_line(line).len() > MAX_HIGHLIGHT_LINE_LENGTH {
+            if (highlighter.is_some() || has_bracket_pair_colors)
+                && text.slice_line(line).len() > MAX_HIGHLIGHT_LINE_LENGTH
+            {
                 // Flush any accumulated range first
                 if let Some(start) = range_start.take() {
                     flush_range(start, line - 1, false, &mut styles);
@@ -4128,9 +4139,28 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             styles.push(hover_style);
         }
 
-        // Compose syntax (or default), semantic, application, then diagnostic styles.
+        let bracket_pair_styles = if has_bracket_pair_colors && !bracket_ranges.is_empty() {
+            state.bracket_pair_highlight_styles(&bracket_ranges)
+        } else {
+            Vec::new()
+        };
+
+        if highlighter.is_none()
+            && diagnostic_styles.is_empty()
+            && custom_styles.is_empty()
+            && !has_hover_style
+            && bracket_pair_styles.is_empty()
+            && decoration_layers.is_empty()
+        {
+            return None;
+        }
+
+        // Compose syntax (or default), semantic, bracket pair, application, then diagnostic styles.
         if highlighter.is_some() || has_hover_style || !custom_styles.is_empty() {
             styles = combine_highlights(styles, custom_styles);
+        }
+        if !bracket_pair_styles.is_empty() {
+            styles = combine_highlights(styles, bracket_pair_styles);
         }
         if !decoration_layers.is_empty() {
             styles = compose_decoration_collections(styles, decoration_layers, visible_byte_range)
@@ -4506,6 +4536,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.display_map.ensure_text_prepared(&state.text, cx);
             M::sync_inlay_hint_widths(state, window, cx);
             state.sync_bracket_matches(window, cx);
+            state.sync_bracket_pair_colors(cx);
             M::sync_document_highlights(state, window, cx);
             state.release_interrupted_scroll();
             if cx.reduce_motion() {
@@ -7032,6 +7063,205 @@ mod tests {
             assert!(state.set_folded(0, true, cx));
         });
         assert_eq!(bracket_outlines(&editor, &mut cx), open[..1]);
+    }
+
+    #[gpui::test]
+    fn bracket_pair_colors_cycle_palette_mark_unmatched_and_respect_decorations_and_folds(
+        cx: &mut TestAppContext,
+    ) {
+        struct Palette([Hsla; 3]);
+        impl crate::input::HighlightStyleResolver for Palette {
+            fn style(&self, _: &str) -> Option<HighlightStyle> {
+                None
+            }
+
+            fn bracket_pair_colors(&self) -> &[Hsla] {
+                &self.0
+            }
+        }
+
+        let palette = [gpui::yellow(), gpui::blue(), gpui::green()];
+        let err_color = gpui::red();
+        let deco_color = gpui::black();
+
+        // Line 0: `(((())))` (depths 0,1,2,3 -> palette 0,1,2,0) + `]` (unmatched -> err_color)
+        // Line 1: `(\n)\n` to test folding clips hidden brackets cleanly.
+        let (editor, window) = decoration_editor(cx, "(((())))]\n(\n)\n()", false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_editor_style(crate::input::InputEditorStyle {
+                    diagnostics: crate::input::DiagnosticColors {
+                        error: err_color,
+                        ..Default::default()
+                    },
+                    highlight_styles: std::sync::Arc::new(Palette(palette)),
+                    ..Default::default()
+                });
+                state.set_bracket_pair_colors(true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let styles = editor.read_with(&cx, |state, _| state.bracket_pair_highlight_styles(&[0..9]));
+        let got: Vec<(Range<usize>, Option<Hsla>)> =
+            styles.into_iter().map(|(r, s)| (r, s.color)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0..1, Some(palette[0])),
+                (1..2, Some(palette[1])),
+                (2..3, Some(palette[2])),
+                (3..4, Some(palette[0])), // wraps around after 3rd color
+                (4..5, Some(palette[0])),
+                (5..6, Some(palette[2])),
+                (6..7, Some(palette[1])),
+                (7..8, Some(palette[0])),
+                (8..9, Some(err_color)), // unmatched `]`
+            ]
+        );
+
+        // Application decorations override bracket pair colors, and folded lines draw cleanly.
+        let _deco = editor.update(&mut cx, |state, cx| {
+            let collection = state.create_decorations_collection(
+                vec![crate::input::TextDecoration::new(
+                    0..1,
+                    HighlightStyle {
+                        color: Some(deco_color),
+                        ..Default::default()
+                    },
+                )],
+                cx,
+            );
+            state.apply_highlighter_fold_candidates(vec![FoldRange::new(1, 3)], cx);
+            assert!(state.set_folded(1, true, cx));
+            collection
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let visible_lines = editor
+                .read(cx)
+                .last_layout
+                .as_ref()
+                .unwrap()
+                .visible_buffer_lines
+                .clone();
+            let text_len = editor.read(cx).text.len();
+            let composed = TextElement::new(editor.clone())
+                .highlight_lines(&visible_lines, px(0.), 0..text_len, cx)
+                .expect("composed highlight styles");
+            let color_at = |byte: usize| {
+                composed
+                    .iter()
+                    .find(|(r, _)| r.contains(&byte))
+                    .and_then(|(_, s)| s.color)
+            };
+            // Decoration overrides byte 0 (`(`); remaining brackets keep depth colors and error color.
+            assert_eq!(color_at(0), Some(deco_color));
+            assert_eq!(color_at(1), Some(palette[1]));
+            assert_eq!(color_at(2), Some(palette[2]));
+            assert_eq!(color_at(3), Some(palette[0]));
+            assert_eq!(color_at(8), Some(err_color));
+            // Folded line 2 (`)`) is clipped out of the composed visible runs, while line 3 (`()`) stays colored.
+            let line2_start = editor.read(cx).text.line_start_offset(2);
+            let line3_start = editor.read(cx).text.line_start_offset(3);
+            assert!(!composed.iter().any(|(r, _)| r.contains(&line2_start)));
+            assert_eq!(color_at(line3_start), Some(palette[0]));
+            assert_eq!(color_at(line3_start + 1), Some(palette[0]));
+        });
+    }
+
+    #[gpui::test]
+    fn bracket_pair_colors_skip_lines_longer_than_max_highlight_length(cx: &mut TestAppContext) {
+        struct Palette([Hsla; 3]);
+        impl crate::input::HighlightStyleResolver for Palette {
+            fn style(&self, _: &str) -> Option<HighlightStyle> {
+                None
+            }
+
+            fn bracket_pair_colors(&self) -> &[Hsla] {
+                &self.0
+            }
+        }
+
+        let palette = [gpui::yellow(), gpui::blue(), gpui::green()];
+        let long_line = format!("    let x = [{}[]];\n", "[],".repeat(4000));
+        assert!(long_line.len() > MAX_HIGHLIGHT_LINE_LENGTH);
+        let doc = format!("fn f() {{\n{long_line}    let y = (1);\n}}\n");
+        let line0_brace = doc.find('{').unwrap();
+        let line1_start = doc.find('\n').unwrap() + 1;
+        let line1_first_bracket = line1_start + long_line.find('[').unwrap();
+        let line1_last_bracket = line1_start + long_line.rfind(']').unwrap();
+        let line2_start = line1_start + long_line.len();
+        let line2_open = doc[line2_start..].find('(').unwrap() + line2_start;
+        let line2_close = doc[line2_start..].find(')').unwrap() + line2_start;
+        let line3_brace = doc.rfind('}').unwrap();
+
+        let (editor, window) = decoration_editor(cx, &doc, false);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_editor_style(crate::input::InputEditorStyle {
+                    diagnostics: crate::input::DiagnosticColors {
+                        error: gpui::red(),
+                        ..Default::default()
+                    },
+                    highlight_styles: std::sync::Arc::new(Palette(palette)),
+                    ..Default::default()
+                });
+                state.set_bracket_pair_colors(true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let text_len = editor.read(cx).text.len();
+            let composed = TextElement::new(editor.clone())
+                .highlight_lines(&[0, 1, 2, 3], px(0.), 0..text_len, cx)
+                .expect("composed highlight styles");
+            let color_at = |byte: usize| {
+                composed
+                    .iter()
+                    .find(|(r, _)| r.contains(&byte))
+                    .and_then(|(_, s)| s.color)
+            };
+            // Surrounding normal lines keep exact nesting depth across the long line.
+            assert_eq!(color_at(line0_brace), Some(palette[0]));
+            assert_eq!(color_at(line2_open), Some(palette[1]));
+            assert_eq!(color_at(line2_close), Some(palette[1]));
+            assert_eq!(color_at(line3_brace), Some(palette[0]));
+            // The >10 KB line is skipped without generating thousands of bracket style runs.
+            assert_eq!(color_at(line1_first_bracket), None);
+            assert_eq!(color_at(line1_last_bracket), None);
+            assert!(
+                composed.len() < 32,
+                "long line should not emit per-bracket runs, got {}",
+                composed.len()
+            );
+        });
+
+        // A document consisting solely of one minified >10 KB line emits no bracket runs at all.
+        let minified = format!("[{}[]]", "[],".repeat(4000));
+        cx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_value(minified, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let text_len = editor.read(cx).text.len();
+            assert!(
+                TextElement::new(editor.clone())
+                    .highlight_lines(&[0], px(0.), 0..text_len, cx)
+                    .is_none(),
+                "single line exceeding MAX_HIGHLIGHT_LINE_LENGTH should skip bracket color styles"
+            );
+        });
     }
 
     #[gpui::test]

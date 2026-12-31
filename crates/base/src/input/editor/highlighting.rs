@@ -12,6 +12,14 @@ use crate::SemanticThemeTokens;
 /// applications can provide any resolver, independently of their parser.
 pub trait HighlightStyleResolver: Send + Sync {
     fn style(&self, name: &str) -> Option<HighlightStyle>;
+
+    /// Colors cycled by nesting depth for matched bracket pairs.
+    ///
+    /// Returns an empty slice by default, leaving matched brackets in their
+    /// syntax highlight color.
+    fn bracket_pair_colors(&self) -> &[Hsla] {
+        &[]
+    }
 }
 
 #[derive(Default)]
