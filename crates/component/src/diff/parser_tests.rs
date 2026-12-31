@@ -70,6 +70,28 @@ fn newline_markers_and_transport_are_distinct() {
 }
 
 #[test]
+fn translated_newline_markers_end_a_line_without_a_newline() {
+    // GNU diff writes the marker in the language of its locale.
+    for marker in [
+        "\\ No newline at end of file",
+        "\\ 文件末尾没有换行符",
+        "\\ Kein Zeilenumbruch am Dateiende.",
+    ] {
+        let changed = format!("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n{marker}\n+new\n{marker}\n");
+        let context = format!("--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n{marker}\n");
+        let truncated = DiffParseOptions::new().truncated_hunks(true);
+        for options in [DiffParseOptions::new(), truncated] {
+            let files = DiffFile::parse_with(&changed, options).expect(marker);
+            assert_eq!(files[0].source(DiffSide::Original), "old");
+            assert_eq!(files[0].source(DiffSide::Modified), "new");
+            let files = DiffFile::parse_with(&context, options).expect(marker);
+            assert_eq!(files[0].source(DiffSide::Original), "old\nsame");
+            assert_eq!(files[0].source(DiffSide::Modified), "new\nsame");
+        }
+    }
+}
+
+#[test]
 fn quoted_git_paths_and_context_prefixes() {
     let files = DiffFile::parse("diff --git \"a/\\344\\270\\255.rs\" \"b/\\344\\270\\255.rs\"\n--- \"a/\\344\\270\\255.rs\"\n+++ \"b/\\344\\270\\255.rs\"\n@@ -1,2 +1,2 @@\n --- source text\n-old\n+new\n").unwrap();
     assert_eq!(files[0].original_path().unwrap().as_str(), "中.rs");

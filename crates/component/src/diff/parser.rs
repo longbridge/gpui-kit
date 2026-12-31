@@ -264,7 +264,7 @@ pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFi
         if (line.starts_with('+')
             || line.starts_with('-')
             || line.starts_with(' ')
-            || line.starts_with("\\ No newline"))
+            || is_newline_marker(line))
             && current.as_ref().is_some_and(|file| file.headers)
         {
             return Err(DiffParseError::new(ix + 1, "source line outside a hunk"));
@@ -356,7 +356,7 @@ fn parse_hunk(
             break;
         }
         let content = lines[ix];
-        if content == "\\ No newline at end of file" {
+        if is_newline_marker(content) {
             match last {
                 Some(b'-') => file.original.remove_final_newline(),
                 Some(b'+') => file.modified.remove_final_newline(),
@@ -457,6 +457,12 @@ fn parse_hunk(
     Ok(ix)
 }
 
+/// Whether `line` says that the source line above it has no line ending. Only
+/// the leading `\ ` is fixed: GNU diff translates the words after it.
+fn is_newline_marker(line: &str) -> bool {
+    line.starts_with("\\ ")
+}
+
 /// Finds a unified file header inside a short hunk. A header-looking pair
 /// can also be source text, so a complete hunk interpretation wins. Scan
 /// once before parsing rather than looking ahead again at every such pair.
@@ -469,7 +475,7 @@ fn truncated_file_header(
     let mut header = None;
     for ix in start..lines.len() {
         let line = lines[ix];
-        if line == "\\ No newline at end of file" {
+        if is_newline_marker(line) {
             continue;
         }
         if old_remaining == 0 && new_remaining == 0 {
