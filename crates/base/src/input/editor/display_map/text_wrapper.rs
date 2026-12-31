@@ -461,39 +461,64 @@ fn estimated_rows(
     rows
 }
 
-/// The rows of a line that would not get the direction of its paragraph when shaped alone.
-#[derive(Debug, Clone)]
-struct TurnedRows {
-    paragraph: Level,
-    /// Indices of the rows, in order.
-    rows: Vec<usize>,
+/// Whether `text` can have a character that starts a right-to-left paragraph.
+///
+/// It compares bytes and not characters, so a long line without a letter costs next to nothing
+/// here, while [`get_base_direction`] looks up every character of it.
+fn can_have_rtl(text: &str) -> bool {
+    let is_candidate = |lead: u8, next: u8| {
+        // U+0580..=U+07FF, U+0800..=U+08FF, U+FB00..=U+FEFF, U+10000..=U+10FFF,
+        // U+1E000..=U+1EFFF, and U+200F, which ends in these two bytes.
+        (0xD6..=0xDF).contains(&lead)
+            | ((lead == 0xE0) & (0xA0..=0xA3).contains(&next))
+            | ((lead == 0xEF) & (0xAC..=0xBB).contains(&next))
+            | ((lead == 0xF0) & ((next == 0x90) | (next == 0x9E)))
+            | ((lead == 0x80) & (next == 0x8F))
+    };
+    let bytes = text.as_bytes();
+    let next = bytes.get(1..).unwrap_or_default();
+    // Whole chunks without an early exit, for the compiler to use vector instructions.
+    bytes.chunks(64).zip(next.chunks(64)).any(|(lead, next)| {
+        let pairs = lead.iter().zip(next);
+        pairs.fold(false, |found, (&lead, &next)| {
+            found | is_candidate(lead, next)
+        })
+    })
 }
 
-impl TurnedRows {
-    /// The direction is that of the first strong character (UAX #9, P2 and P3). A line without
-    /// one has none to keep, and one in a single row is a whole paragraph already.
-    fn find(line: &str, rows: &[Range<usize>]) -> Option<Box<Self>> {
-        // On Windows official GPUI lays every line out from left to right.
-        let one_direction = cfg!(all(windows, not(feature = "gpui-fast")));
-        if one_direction || rows.len() < 2 || line.is_ascii() {
-            return None;
-        }
-        let paragraph = match get_base_direction(line) {
-            Direction::Rtl => Level::rtl(),
-            Direction::Ltr => Level::ltr(),
-            Direction::Mixed => return None,
-        };
-        let is_turned = |range: &Range<usize>| {
-            let row = &line[range.clone()];
-            let is_rtl = get_base_direction(row) == Direction::Rtl;
-            // Tabs are only widened from left to right, so a row with one is not turned.
-            !row.is_empty()
-                && is_rtl != paragraph.is_rtl()
-                && (paragraph.is_ltr() || !row.contains('\t'))
-        };
-        let rows: Vec<_> = (0..rows.len()).filter(|&ix| is_turned(&rows[ix])).collect();
-        (!rows.is_empty()).then(|| Box::new(Self { paragraph, rows }))
+/// Whether the text system finds a right-to-left direction in `text`, which is that of its
+/// first strong character (UAX #9, P2 and P3).
+fn starts_right_to_left(text: &str) -> bool {
+    !text.is_ascii() && get_base_direction(text) == Direction::Rtl
+}
+
+/// Whether `row` has to be turned to get the direction of its `paragraph`.
+fn is_turned(row: &str, paragraph: Level) -> bool {
+    // Tabs are only widened from left to right, so a row with one is not turned to the other side.
+    !row.is_empty()
+        && starts_right_to_left(row) != paragraph.is_rtl()
+        && (paragraph.is_ltr() || !row.contains('\t'))
+}
+
+/// The direction of the paragraph `line`, when one of its `rows` has to be turned to get it.
+///
+/// A line without a strong character has no direction to keep, and one in a single row is a
+/// whole paragraph already.
+fn turned_paragraph(line: &str, rows: &[Range<usize>]) -> Option<Level> {
+    // On Windows official GPUI lays every line out from left to right.
+    let one_direction = cfg!(all(windows, not(feature = "gpui-fast")));
+    if one_direction || rows.len() < 2 || line.is_ascii() || !can_have_rtl(line) {
+        return None;
     }
+    let paragraph = match get_base_direction(line) {
+        Direction::Rtl => Level::rtl(),
+        Direction::Ltr => Level::ltr(),
+        Direction::Mixed => return None,
+    };
+    let any = rows
+        .iter()
+        .any(|row| is_turned(&line[row.clone()], paragraph));
+    any.then_some(paragraph)
 }
 
 /// A line with soft wrapped lines info.
@@ -505,13 +530,15 @@ pub(crate) struct LineItem {
     /// lines, when [`WrappingIndent::Same`] is used.
     ///
     /// Zero when [`WrappingIndent::None`] is used or the line is not wrapped.
-    pub(crate) indent: u32,
+    /// At most [`gpui::LineWrapper::MAX_INDENT`].
+    pub(crate) indent: u16,
+    /// The direction of the paragraph, when a row has to be turned to get it. Found when the
+    /// line is wrapped, so that a draw does not read a whole line for it.
+    turned_paragraph: Option<Level>,
     /// The soft wrapped lines relative byte range (0..len) of this line (Include first line).
     ///
     /// Not contains the line end `\n`.
     pub(crate) wrapped_lines: SmallVec<[Range<usize>; 1]>,
-    /// Found when the line is wrapped, so that a draw does not read the text for it.
-    turned_rows: Option<Box<TurnedRows>>,
     /// Width-only reuse is valid only while every measured fit decision stays unchanged.
     valid_widths: WidthRange,
     /// The wrapper's generation when the line was wrapped. A lower one than the wrapper's
@@ -533,11 +560,10 @@ impl LineItem {
         self.wrapped_lines.len()
     }
 
-    /// The direction to shape a row in, when it is not the one the row gets on its own.
-    pub(crate) fn row_direction(&self, row: usize) -> Option<Level> {
-        let turned = self.turned_rows.as_ref()?;
-        turned.rows.binary_search(&row).ok()?;
-        Some(turned.paragraph)
+    /// The direction to shape `row` of this line in, when it is not the one it gets on its own.
+    pub(crate) fn row_direction(&self, row: &str) -> Option<Level> {
+        self.turned_paragraph
+            .filter(|paragraph| is_turned(row, *paragraph))
     }
 
     /// A line of `len` bytes shown as one row, as [`TextWrapper::wrap_line_item`] makes it when
@@ -549,7 +575,7 @@ impl LineItem {
             len,
             indent: 0,
             wrapped_lines,
-            turned_rows: None,
+            turned_paragraph: None,
             valid_widths: WidthRange::all(),
             generation,
         }
@@ -1060,7 +1086,7 @@ impl TextWrapper {
                         line.len(),
                         bytes_per_row,
                     ),
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: self.generation,
                 })
@@ -1890,8 +1916,8 @@ impl TextWrapper {
 
         LineItem {
             len: line_str.len(),
-            indent: indent_chars,
-            turned_rows: TurnedRows::find(line_str, &wrapped_lines),
+            indent: indent_chars as u16,
+            turned_paragraph: turned_paragraph(line_str, &wrapped_lines),
             wrapped_lines,
             valid_widths,
             generation,
@@ -2805,6 +2831,21 @@ mod tests {
         )
     }
 
+    #[test]
+    fn no_right_to_left_character_is_overlooked() {
+        for c in '\0'..=char::MAX {
+            let text = format!("1{c}");
+            let is_rtl = get_base_direction(text.as_str()) == Direction::Rtl;
+            assert!(!is_rtl || can_have_rtl(&text), "{c:?}");
+        }
+        assert!(!can_have_rtl("12 345,67 € – 890,12 € 合计，ไทย हिन्दी 🙂"));
+        // At every place around the edge of a chunk.
+        for len in 60..70 {
+            assert!(can_have_rtl(&format!("{}غ", "1".repeat(len))));
+            assert!(can_have_rtl(&format!("{}\u{200F}", "1".repeat(len))));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn production_wrap_keeps_shaped_cjk_latin_boundary_during_edits() {
@@ -3401,7 +3442,7 @@ mod tests {
                     len: 2,
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..2],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3409,7 +3450,7 @@ mod tests {
                     len: 4,
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..2, 2..4],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3417,7 +3458,7 @@ mod tests {
                     len: 1,
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..1],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3593,7 +3634,7 @@ mod tests {
                     len: Rope::from("first line").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..10],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3601,7 +3642,7 @@ mod tests {
                     len: Rope::from("this one wraps").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..9, 9..14],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3655,7 +3696,7 @@ mod tests {
                     len: Rope::from("Hello, 世界!\r").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..15],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3664,7 +3705,7 @@ mod tests {
                     len: Rope::from("This is second line.\n").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..10, 10..20],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3673,7 +3714,7 @@ mod tests {
                     len: Rope::from("This is third line.\n").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3682,7 +3723,7 @@ mod tests {
                     len: Rope::from("这里是第 4 行。").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..22],
-                    turned_rows: None,
+                    turned_paragraph: None,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },

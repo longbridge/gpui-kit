@@ -108,24 +108,24 @@ impl BidiCaretMap {
         }
         raw.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
-        // The distinct glyph x positions, to give each glyph its right edge.
-        let mut xs: Vec<Pixels> = raw.iter().map(|glyph| glyph.0).collect();
-        xs.sort();
-        xs.dedup();
-        let right_of = |x: Pixels| match xs.binary_search(&x) {
-            Ok(ix) => xs.get(ix + 1).copied().unwrap_or(layout.width.max(x)),
-            Err(ix) => xs.get(ix).copied().unwrap_or(layout.width.max(x)),
-        };
-
-        let glyphs: Vec<VisualGlyph> = raw
-            .iter()
-            .map(|&(x, index)| VisualGlyph {
+        // A glyph ends where the next one to its right starts. Glyphs at the same x (marks)
+        // share that edge, and the last ones end with the line.
+        let mut glyphs: Vec<VisualGlyph> = Vec::with_capacity(raw.len());
+        let mut next_x = None;
+        for &(x, index) in raw.iter().rev() {
+            let right = match glyphs.last() {
+                Some(previous) if previous.x == x => previous.right,
+                _ => next_x.unwrap_or(layout.width.max(x)),
+            };
+            next_x = Some(x);
+            glyphs.push(VisualGlyph {
                 x,
-                right: right_of(x),
+                right,
                 index,
                 rtl: level_at(index).is_rtl(),
-            })
-            .collect();
+            });
+        }
+        glyphs.reverse();
 
         // The boundary before a glyph: its right edge in an RTL run, its left
         // edge in an LTR one. Several glyphs may share an index (marks); keep
@@ -140,8 +140,12 @@ impl BidiCaretMap {
             });
         }
 
+        // Only the glyphs have a boundary so far.
+        let mut cluster_starts = Vec::with_capacity(glyphs.len());
+        cluster_starts.extend((0..=len).filter(|&index| x_by_index[index].is_some()));
+
         // The end of the line: after the last character in logical order.
-        let last_index = glyphs.iter().map(|glyph| glyph.index).max()?;
+        let last_index = *cluster_starts.last()?;
         if last_index < len {
             x_by_index[len] = Some(if level_at(last_index).is_rtl() {
                 glyphs
@@ -177,10 +181,6 @@ impl BidiCaretMap {
             .copied()
             .unwrap_or(px(0.));
         let x_by_index: Vec<Pixels> = x_by_index.into_iter().map(|x| x.unwrap_or(first)).collect();
-
-        let mut cluster_starts: Vec<usize> = glyphs.iter().map(|glyph| glyph.index).collect();
-        cluster_starts.sort_unstable();
-        cluster_starts.dedup();
 
         Some(Self {
             x_by_index,

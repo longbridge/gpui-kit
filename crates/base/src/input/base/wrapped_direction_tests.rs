@@ -407,3 +407,40 @@ fn a_draw_takes_the_direction_from_the_wrapped_line() {
         assert_eq!(row.1, drawn_alone(&row.0));
     });
 }
+
+#[test]
+fn a_turned_row_is_kept_until_it_changes() {
+    let kept = std::cell::RefCell::new(Vec::new());
+    let remember = |state: &TextareaState| *kept.borrow_mut() = state.turned_rows.borrow().kept();
+
+    with_changed_textarea(
+        EXAMPLE,
+        24,
+        true,
+        |state, _, _| remember(state),
+        |state| {
+            assert_eq!(kept.borrow().len(), 1);
+            assert_eq!(kept.borrow()[0].0, "Eight غدا.");
+            assert_eq!(state.turned_rows.borrow().kept(), *kept.borrow());
+        },
+    );
+    with_changed_textarea(
+        EXAMPLE,
+        24,
+        true,
+        |state, window, cx| state.set_value("مرحبا", window, cx),
+        |state| assert!(state.turned_rows.borrow().kept().is_empty()),
+    );
+    with_changed_textarea(
+        EXAMPLE,
+        24,
+        true,
+        |state, window, cx| state.set_value(EXAMPLE.replace("Eight", "Seven"), window, cx),
+        |state| {
+            let kept = state.turned_rows.borrow().kept();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].0, "Seven غدا.");
+            assert_eq!(rows(state, 0)[1].1, ".ادغ Seven");
+        },
+    );
+}
