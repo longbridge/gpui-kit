@@ -467,14 +467,26 @@ impl AppMenu {
 
     fn handle_dismiss(
         &mut self,
-        _: &Entity<PopupMenu>,
+        popup_menu: &Entity<PopupMenu>,
         _: &DismissEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An item whose action moved the focus (say, to a search box) keeps it
+        // there: only a focus still in the menu, or nowhere, goes back.
+        let focused = window.focused(cx);
+        let focus_moved = focused.is_some()
+            && !popup_menu
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx);
+
         self._subscription.take();
         self.popup_menu.take();
         self.menu_bar.update(cx, |state, cx| {
+            if focus_moved && focused != state.action_context {
+                state.action_context = None;
+            }
             state.on_cancel(&Cancel, window, cx);
         });
     }
@@ -857,5 +869,40 @@ mod tests {
             Some(1),
             "the focused title, not the bar's first"
         );
+    }
+
+    fn focused(cx: &mut gpui::VisualTestContext) -> Option<FocusHandle> {
+        cx.update(|window, cx| window.focused(cx))
+    }
+
+    #[gpui::test]
+    fn a_menu_opened_from_the_keyboard_gives_the_focus_back(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.on_action(|_: &TestItem, _| {});
+        });
+        let (bar, cx) = open_bar(&["File", "Edit"], cx);
+        let opened =
+            |cx: &mut gpui::VisualTestContext| bar.read_with(cx, |bar, _| bar.selected_index);
+
+        let app_focus = focused(cx);
+        for close in ["escape", "enter"] {
+            press("f10", cx);
+            press("enter", cx);
+            assert_eq!(opened(cx), Some(0));
+            press("down", cx);
+            press(close, cx);
+            assert_eq!(opened(cx), None);
+            assert_eq!(focused(cx), app_focus, "F10, closed with {close}");
+        }
+
+        cx.update(|window, cx| window.focus_next(cx));
+        redraw(cx);
+        let title = focused(cx);
+        assert_ne!(title, app_focus);
+        press("enter", cx);
+        assert_eq!(opened(cx), Some(0));
+        press("escape", cx);
+        assert_eq!(opened(cx), None);
+        assert_eq!(focused(cx), title, "a title reached with Tab");
     }
 }
