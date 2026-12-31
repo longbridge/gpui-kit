@@ -1314,6 +1314,20 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
         return String::new();
     }
 
+    // `**` and its like neither open before white space nor close after it, so
+    // white space at the edges, as in half a bold phrase, stays outside.
+    let content = text.trim();
+    if content.len() < text.len() && (mark.bold || mark.italic || mark.strikethrough) && !mark.code
+    {
+        let start = text.len() - text.trim_start().len();
+        return format!(
+            "{}{}{}",
+            &text[..start],
+            wrap_with_mark(content, mark),
+            &text[start + content.len()..]
+        );
+    }
+
     let mut out = text.to_string();
     if mark.code {
         out = code_span(&out);
@@ -6630,6 +6644,32 @@ mod tests {
         assert_eq!(
             reconstruct_markdown("x", &[(0..1, link)], 0..1),
             "[x](https://example.com)"
+        );
+    }
+
+    #[test]
+    fn reconstruct_markdown_leaves_white_space_outside_the_emphasis() {
+        let text = "see the whole phrase now";
+        let copy =
+            |mark: TextMark, selection| reconstruct_markdown(text, &[(4..20, mark)], selection);
+        assert_eq!(copy(TextMark::default().bold(), 0..8), "see **the** ");
+        assert_eq!(
+            copy(TextMark::default().bold(), 7..24),
+            " **whole phrase** now"
+        );
+        assert_eq!(copy(TextMark::default().bold(), 7..8), " ");
+        assert_eq!(
+            copy(TextMark::default().bold().italic(), 0..14),
+            "see ***the whole*** "
+        );
+        assert_eq!(
+            copy(TextMark::default().strikethrough(), 0..8),
+            "see ~~the~~ "
+        );
+        // White space inside a code span is part of the code.
+        assert_eq!(
+            copy(TextMark::default().bold().code(), 0..8),
+            "see **`the `**"
         );
     }
 
