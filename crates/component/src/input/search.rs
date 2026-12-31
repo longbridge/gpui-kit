@@ -111,6 +111,11 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
             .unwrap_or_else(|| self.search_input.read(cx).value())
     }
 
+    /// The text of the panel's replace input.
+    pub(super) fn replacement(&self, cx: &App) -> gpui::SharedString {
+        self.replace_input.read(cx).value()
+    }
+
     /// The panel's search input, so a test can assert what re-invoking search
     /// does to its value and selection.
     #[cfg(test)]
@@ -126,37 +131,27 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
 
     pub(crate) fn new(
         editor: Entity<InputBaseState<M>>,
+        replacement: gpui::SharedString,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
         let search_input = cx.new(|cx| InputState::new(window, cx));
-        let replacement = editor.read(cx).search_session().replacement.clone();
         let replace_input = cx.new(|cx| InputState::new(window, cx).default_value(replacement));
 
         cx.new(|cx| {
-            let _subscriptions = vec![
-                cx.subscribe(&search_input, |this: &mut Self, _, ev: &InputEvent, cx| {
-                    // Handle search input changes
-                    match ev {
-                        InputEvent::Change => {
-                            this.given_query = None;
-                            this.update_search_query(None, cx);
+            let _subscriptions =
+                vec![
+                    cx.subscribe(&search_input, |this: &mut Self, _, ev: &InputEvent, cx| {
+                        // Handle search input changes
+                        match ev {
+                            InputEvent::Change => {
+                                this.given_query = None;
+                                this.update_search_query(None, cx);
+                            }
+                            _ => {}
                         }
-                        _ => {}
-                    }
-                }),
-                cx.subscribe(
-                    &replace_input,
-                    |this: &mut Self, input, ev: &InputEvent, cx| {
-                        if matches!(ev, InputEvent::Change) {
-                            let replacement = input.read(cx).text().to_string();
-                            let _ = this.editor.update(cx, |state, cx| {
-                                state.set_search_replacement(replacement, cx);
-                            });
-                        }
-                    },
-                ),
-            ];
+                    }),
+                ];
 
             Self {
                 editor: editor.downgrade(),
@@ -360,7 +355,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
             return;
         }
 
-        let replacement = self.replace_input.read(cx).value();
+        let replacement = self.replacement(cx);
         let _ = self.editor.update(cx, |state, cx| {
             _ = state.replace_current_search_match(&replacement, window, cx);
         });
@@ -373,7 +368,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
             return;
         }
 
-        let replacement = self.replace_input.read(cx).value();
+        let replacement = self.replacement(cx);
         let _ = self.editor.update(cx, |state, cx| {
             _ = state.replace_all_search_matches(&replacement, window, cx);
         });

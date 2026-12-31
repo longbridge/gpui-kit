@@ -169,13 +169,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Remember the replacement for the next time the built-in panel is created.
-    #[doc(hidden)]
-    pub fn set_search_replacement(&mut self, replacement: String, cx: &mut Context<Self>) {
-        self.search_session.replacement = replacement;
-        cx.notify();
-    }
-
     /// Returns true if the search panel can replace the matches.
     ///
     /// This is false when the input is not `replaceable`, or when it is
