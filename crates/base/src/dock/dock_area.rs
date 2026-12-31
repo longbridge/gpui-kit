@@ -92,6 +92,24 @@ struct CachedSplit {
     _subscription: Subscription,
 }
 
+/// Which regions the bottom dock sits beneath.
+///
+/// `Left` and `Right` name the docks as [`DockPlacement`] does, so a
+/// right-to-left layout mirrors them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BottomDockSpan {
+    /// The center alone. Both side docks keep the full height.
+    #[default]
+    Center,
+    /// The left dock and the center. The right dock keeps the full height.
+    LeftAndCenter,
+    /// The center and the right dock. The left dock keeps the full height.
+    CenterAndRight,
+    /// The whole area. Neither side dock keeps the full height.
+    Full,
+}
+
 /// The main area of the dock.
 ///
 /// It owns one [`PaneTree`] per region and the entity cache that mirrors
@@ -111,7 +129,7 @@ pub struct DockArea {
 
     locked: bool,
     center_emptiable: bool,
-    bottom_dock_spans_sides: bool,
+    bottom_dock_span: BottomDockSpan,
     zoomed: Option<Zoomed>,
     center_min_size: Size<Pixels>,
     focus_handle: FocusHandle,
@@ -146,7 +164,7 @@ impl DockArea {
             panels: HashMap::new(),
             locked: false,
             center_emptiable: false,
-            bottom_dock_spans_sides: false,
+            bottom_dock_span: BottomDockSpan::default(),
             zoomed: None,
             center_min_size: size(PANEL_MIN_SIZE, PANEL_MIN_SIZE),
             focus_handle: cx.focus_handle(),
@@ -188,26 +206,41 @@ impl DockArea {
         cx.notify();
     }
 
-    /// Whether the bottom dock spans the full area beneath the side docks.
+    /// Which regions the bottom dock sits beneath.
     ///
-    /// Defaults to `false`: the bottom dock shares the center column beside the
-    /// left and right docks. When `true`, the area lays out a row of left,
-    /// center and right above a full-width bottom dock. Runtime-only, like
+    /// Defaults to [`BottomDockSpan::Center`]. Runtime-only, like
     /// [`Self::center_min_size`], and not persisted in [`DockAreaState`].
+    pub fn bottom_dock_span(&self) -> BottomDockSpan {
+        self.bottom_dock_span
+    }
+
+    /// Choose which regions the bottom dock sits beneath.
+    ///
+    /// See [`Self::bottom_dock_span`]. Layout trees, persistence and dock
+    /// behavior are unchanged; only the outer arrangement of the regions changes.
+    pub fn set_bottom_dock_span(&mut self, span: BottomDockSpan, cx: &mut Context<Self>) {
+        if self.bottom_dock_span == span {
+            return;
+        }
+        self.bottom_dock_span = span;
+        cx.notify();
+    }
+
+    /// Whether the bottom dock spans the full area beneath the side docks.
+    #[deprecated(since = "1.3.0", note = "use `bottom_dock_span` instead")]
     pub fn bottom_dock_spans_sides(&self) -> bool {
-        self.bottom_dock_spans_sides
+        self.bottom_dock_span == BottomDockSpan::Full
     }
 
     /// Choose whether the bottom dock spans the full area beneath the side docks.
-    ///
-    /// See [`Self::bottom_dock_spans_sides`]. Layout trees, persistence and dock
-    /// behavior are unchanged; only the outer arrangement of the regions changes.
+    #[deprecated(since = "1.3.0", note = "use `set_bottom_dock_span` instead")]
     pub fn set_bottom_dock_spans_sides(&mut self, spans: bool, cx: &mut Context<Self>) {
-        if self.bottom_dock_spans_sides == spans {
-            return;
-        }
-        self.bottom_dock_spans_sides = spans;
-        cx.notify();
+        let span = if spans {
+            BottomDockSpan::Full
+        } else {
+            BottomDockSpan::Center
+        };
+        self.set_bottom_dock_span(span, cx);
     }
 
     pub fn id(&self) -> SharedString {
@@ -1858,7 +1891,7 @@ impl Render for DockArea {
         self.refresh_stale_constraints(window, cx);
         let area = cx.entity();
         let renderer = self.renderer.clone();
-        let bottom_spans_sides = self.bottom_dock_spans_sides;
+        let span = self.bottom_dock_span;
 
         let frame = renderer
             .frame(window, cx)
@@ -1872,7 +1905,7 @@ impl Render for DockArea {
             .relative()
             .size_full()
             .overflow_hidden();
-        let frame = if bottom_spans_sides {
+        let frame = if span == BottomDockSpan::Full {
             frame.flex().flex_col()
         } else {
             // Left dock on the start edge: the right edge in RTL.
@@ -1886,8 +1919,22 @@ impl Render for DockArea {
             .track_focus(&self.focus_handle)
             .map(|frame| match self.zoomed_view() {
                 Some(view) => frame.child(view),
-                None if bottom_spans_sides => frame
-                    .child(
+                None => {
+                    let left = self.render_dock(DockPlacement::Left, window, cx);
+                    let right = self.render_dock(DockPlacement::Right, window, cx);
+                    let bottom = self.render_dock(DockPlacement::Bottom, window, cx);
+                    // Same reason as the frame above: the centre is whatever the
+                    // side docks leave, in a column with the bottom dock. Without
+                    // this it is neither, and shrinks to its content.
+                    let center = renderer
+                        .center_frame(window, cx)
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(self.render_node(self.center.root(), window, cx));
+                    // The regions that share a row above the bottom dock.
+                    let row = || {
                         div()
                             .flex()
                             // Left dock on the start edge: the right edge in RTL.
@@ -1896,54 +1943,49 @@ impl Render for DockArea {
                             .min_h(px(0.))
                             .w_full()
                             .overflow_hidden()
-                            .when_some(
-                                self.render_dock(DockPlacement::Left, window, cx),
-                                ParentElement::child,
-                            )
-                            .child(
-                                renderer
-                                    .center_frame(window, cx)
-                                    .flex()
-                                    .flex_1()
-                                    .flex_col()
-                                    .overflow_hidden()
-                                    .child(self.render_node(self.center.root(), window, cx)),
-                            )
-                            .when_some(
-                                self.render_dock(DockPlacement::Right, window, cx),
-                                ParentElement::child,
-                            ),
-                    )
-                    .when_some(
-                        self.render_dock(DockPlacement::Bottom, window, cx),
-                        ParentElement::child,
-                    ),
-                None => frame
-                    .when_some(
-                        self.render_dock(DockPlacement::Left, window, cx),
-                        ParentElement::child,
-                    )
-                    .child(
-                        renderer
-                            .center_frame(window, cx)
-                            // Same reason as the frame above: the centre is
-                            // whatever the side docks leave, in a column with
-                            // the bottom dock. Without this it is neither, and
-                            // shrinks to its content.
+                    };
+                    let column = || {
+                        div()
                             .flex()
                             .flex_1()
                             .flex_col()
+                            .h_full()
+                            .min_w(px(0.))
                             .overflow_hidden()
-                            .child(self.render_node(self.center.root(), window, cx))
-                            .when_some(
-                                self.render_dock(DockPlacement::Bottom, window, cx),
-                                ParentElement::child,
-                            ),
-                    )
-                    .when_some(
-                        self.render_dock(DockPlacement::Right, window, cx),
-                        ParentElement::child,
-                    ),
+                    };
+                    match span {
+                        BottomDockSpan::Center => frame
+                            .when_some(left, ParentElement::child)
+                            .child(center.when_some(bottom, ParentElement::child))
+                            .when_some(right, ParentElement::child),
+                        BottomDockSpan::LeftAndCenter => frame
+                            .child(
+                                column()
+                                    .child(
+                                        row().when_some(left, ParentElement::child).child(center),
+                                    )
+                                    .when_some(bottom, ParentElement::child),
+                            )
+                            .when_some(right, ParentElement::child),
+                        BottomDockSpan::CenterAndRight => {
+                            frame.when_some(left, ParentElement::child).child(
+                                column()
+                                    .child(
+                                        row().child(center).when_some(right, ParentElement::child),
+                                    )
+                                    .when_some(bottom, ParentElement::child),
+                            )
+                        }
+                        BottomDockSpan::Full => frame
+                            .child(
+                                row()
+                                    .when_some(left, ParentElement::child)
+                                    .child(center)
+                                    .when_some(right, ParentElement::child),
+                            )
+                            .when_some(bottom, ParentElement::child),
+                    }
+                }
             })
     }
 }
@@ -2370,11 +2412,10 @@ pub trait DockAreaRenderer: 'static {
         div().id(("dock-split-frame", node.as_u64()))
     }
 
-    /// The column holding the center, and the bottom dock unless
-    /// [`DockArea::bottom_dock_spans_sides`] is enabled.
+    /// The column holding the center, and the bottom dock while
+    /// [`DockArea::bottom_dock_span`] is [`BottomDockSpan::Center`].
     /// Appearance only; see [`DockAreaRenderer::frame`]. The centre fills what
-    /// the side docks leave and stacks with the bottom dock unless the bottom
-    /// dock spans the side docks.
+    /// the side docks leave.
     fn center_frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         div().id("dock-area-center")
     }
@@ -2737,7 +2778,10 @@ mod tests {
         let right = bounds("Right", cx);
         let bottom = bounds("Bottom", cx);
         let default_bottom = bottom;
-        assert!(!cx.read(|cx| area.read(cx).bottom_dock_spans_sides()));
+        assert_eq!(
+            cx.read(|cx| area.read(cx).bottom_dock_span()),
+            BottomDockSpan::Center
+        );
         assert!(
             bottom.origin.x >= left.origin.x + left.size.width - px(1.),
             "by default the bottom dock starts beside the left dock"
@@ -2749,7 +2793,9 @@ mod tests {
         let dump_before = cx.read(|cx| serde_json::to_value(area.read(cx).dump(cx)).unwrap());
 
         cx.update(|_, cx| {
-            area.update(cx, |area, cx| area.set_bottom_dock_spans_sides(true, cx));
+            area.update(cx, |area, cx| {
+                area.set_bottom_dock_span(BottomDockSpan::Full, cx)
+            });
         });
         cx.run_until_parked();
         draw_frames(cx, 3);
@@ -2758,7 +2804,10 @@ mod tests {
         let right = bounds("Right", cx);
         let center = bounds("Center", cx);
         let bottom = bounds("Bottom", cx);
-        assert!(cx.read(|cx| area.read(cx).bottom_dock_spans_sides()));
+        assert_eq!(
+            cx.read(|cx| area.read(cx).bottom_dock_span()),
+            BottomDockSpan::Full
+        );
         assert!(
             (bottom.origin.x - left.origin.x).as_f32().abs() <= 1.,
             "spanning bottom dock starts at the left dock's outer edge"
@@ -2789,7 +2838,9 @@ mod tests {
         );
 
         cx.update(|_, cx| {
-            area.update(cx, |area, cx| area.set_bottom_dock_spans_sides(false, cx));
+            area.update(cx, |area, cx| {
+                area.set_bottom_dock_span(BottomDockSpan::Center, cx)
+            });
         });
         cx.run_until_parked();
         draw_frames(cx, 3);
@@ -2801,12 +2852,86 @@ mod tests {
     }
 
     #[gpui::test]
+    #[allow(deprecated)]
+    fn the_deprecated_span_setter_maps_to_full_and_center(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        for (spans, span) in [
+            (true, BottomDockSpan::Full),
+            (false, BottomDockSpan::Center),
+        ] {
+            cx.update(|_, cx| {
+                area.update(cx, |area, cx| {
+                    area.set_bottom_dock_spans_sides(spans, cx);
+                    assert_eq!(area.bottom_dock_span(), span);
+                    assert_eq!(area.bottom_dock_spans_sides(), spans);
+                });
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_bottom_dock_can_span_one_side_dock(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::tabs().panel(MeasuredPanel::new("Center", cx)),
+                    window,
+                    cx,
+                );
+                for (placement, name) in [
+                    (DockPlacement::Left, "Left"),
+                    (DockPlacement::Right, "Right"),
+                    (DockPlacement::Bottom, "Bottom"),
+                ] {
+                    let layout = DockLayout::tabs().panel(MeasuredPanel::new(name, cx));
+                    area.set_dock(placement, layout, window, cx);
+                    area.set_dock_size(placement, px(140.), window, cx);
+                }
+            });
+        });
+
+        for direction in [crate::LayoutDirection::Ltr, crate::LayoutDirection::Rtl] {
+            for (span, beneath, beside) in [
+                (BottomDockSpan::LeftAndCenter, "Left", "Right"),
+                (BottomDockSpan::CenterAndRight, "Right", "Left"),
+            ] {
+                cx.update(|_, cx| {
+                    direction.set_global(cx);
+                    area.update(cx, |area, cx| area.set_bottom_dock_span(span, cx));
+                });
+                cx.run_until_parked();
+                draw_frames(cx, 3);
+
+                let bottom = cx.debug_bounds("Bottom").unwrap();
+                let beneath = cx.debug_bounds(beneath).unwrap();
+                let beside = cx.debug_bounds(beside).unwrap();
+                let center = cx.debug_bounds("Center").unwrap();
+                assert!(bottom.top() >= beneath.bottom() - px(1.), "{span:?}");
+                assert!(bottom.top() >= center.bottom() - px(1.), "{span:?}");
+                assert!(bottom.left() <= beneath.left() + px(1.), "{span:?}");
+                assert!(bottom.right() >= beneath.right() - px(1.), "{span:?}");
+                assert!(
+                    beside.bottom() >= bottom.bottom() - px(1.),
+                    "{span:?} keeps the other side dock at full height"
+                );
+                assert!(
+                    beside.left() >= bottom.right() - px(1.)
+                        || beside.right() <= bottom.left() + px(1.),
+                    "{span:?} ends beside the other side dock"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
     fn a_spanning_bottom_dock_still_resizes_closes_and_reopens(cx: &mut TestAppContext) {
         let (area, cx) = setup(cx);
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, cx| {
             area.update(cx, |area, cx| {
-                area.set_bottom_dock_spans_sides(true, cx);
+                area.set_bottom_dock_span(BottomDockSpan::Full, cx);
                 area.set_center(
                     DockLayout::tabs().panel(MeasuredPanel::new("Center", cx)),
                     window,
