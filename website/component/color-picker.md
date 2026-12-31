@@ -175,7 +175,7 @@ A text input field that allows direct entry of hex color values:
 - Supports standard 6-digit hex format (#RRGGBB)
 - Real-time validation and preview
 - Updates color picker state automatically
-- Press Enter to confirm selection
+- Press Enter to confirm selection. Closing the picker without it drops the typed color
 
 ## Color Formats
 

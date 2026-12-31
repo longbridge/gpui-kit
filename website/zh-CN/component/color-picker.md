@@ -161,7 +161,7 @@ ColorSelect::new(&color_picker).placeholder("Pick a color")
 - 支持标准 6 位格式 `#RRGGBB`
 - 实时校验并预览
 - 会自动同步到组件状态
-- 按 Enter 确认
+- 按 Enter 确认；未按 Enter 就关闭时，输入的颜色会被丢弃
 
 ## 颜色格式
 

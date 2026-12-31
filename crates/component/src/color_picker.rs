@@ -1,5 +1,5 @@
 use gpui::{
-    Anchor, AnyElement, App, ElementId, Entity, FocusHandle, Focusable, Hsla,
+    Anchor, AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, TextAlign, Window, div, hsla,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
@@ -521,16 +521,16 @@ impl RenderOnce for ColorPicker {
             .when_some(self.accessibility_id.clone(), |this, id| {
                 this.accessibility_id(id)
             })
-            .on_open_change(move |open, _, cx| {
-                open_state.update(cx, |state, cx| state.set_open(open, cx));
+            .on_open_change(move |open, window, cx| {
+                open_state.update(cx, |state, cx| change_open(state, open, window, cx));
             })
             .child(
                 Popover::new("popover")
                     .anchor(self.anchor)
                     .open(open)
                     .w_72()
-                    .on_open_change(move |open: &bool, _, cx| {
-                        popover_state.update(cx, |state, cx| state.set_open(*open, cx));
+                    .on_open_change(move |open: &bool, window, cx| {
+                        popover_state.update(cx, |state, cx| change_open(state, *open, window, cx));
                     })
                     .when(self.field, |this| {
                         this.trigger_style(StyleRefinement::default().w_full())
@@ -630,9 +630,23 @@ impl RenderOnce for ColorSelect {
     }
 }
 
+/// Opens or closes the picker for the user. Closing it drops a color that was
+/// typed or hovered but not chosen, so the next opening starts from the value.
+fn change_open(
+    state: &mut ColorPickerState,
+    open: bool,
+    window: &mut Window,
+    cx: &mut Context<ColorPickerState>,
+) {
+    if !open {
+        state.clear_preview(window, cx);
+    }
+    state.set_open(open, cx);
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, Context, Render, TestAppContext, px};
+    use gpui::{AppContext as _, Context, Render, TestAppContext, VisualTestContext, px};
 
     use super::*;
 
@@ -817,6 +831,66 @@ mod tests {
                 Some(1)
             );
         });
+    }
+
+    /// A color typed or hovered but not chosen is only a preview, so it is gone
+    /// once the picker closes.
+    #[gpui::test]
+    fn closing_the_picker_drops_a_color_that_was_not_chosen(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state =
+                cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla(0., 1., 0.5, 1.)));
+            state.update(cx, |state, cx| state.set_open(true, cx));
+            OpenPickerHarness { state }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.update(|window, cx| {
+            let input = state.read(cx).hex_input().clone();
+            input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+        });
+        cx.simulate_input("#0000FF");
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.read(|cx| {
+            let state = state.read(cx);
+            assert_eq!(
+                state.preview().map(|color| color.to_hex()).as_deref(),
+                Some("#0000FF")
+            );
+        });
+
+        let closed_on_red = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("escape");
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            cx.read(|cx| {
+                let state = state.read(cx);
+                assert!(!state.is_open());
+                assert_eq!(state.preview(), Some(hsla(0., 1., 0.5, 1.)));
+                assert_eq!(state.hex_input().read(cx).value().as_ref(), "#FF0000");
+                assert_eq!(state.sliders().hue().read(cx).value().start(), 0.);
+            });
+        };
+        closed_on_red(cx);
+
+        // An unfinished color sets no preview, and is dropped too.
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_open(true, cx)));
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.update(|window, cx| {
+            let input = state.read(cx).hex_input().clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        cx.simulate_keystrokes("end backspace");
+        cx.read(|cx| {
+            let state = state.read(cx);
+            assert_eq!(state.hex_input().read(cx).value().as_ref(), "#FF000");
+            assert_eq!(state.preview(), state.value());
+        });
+        closed_on_red(cx);
     }
 
     struct SelectHarness {
