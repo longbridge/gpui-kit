@@ -41,6 +41,7 @@ use super::{
 use crate::ScrollbarPlacement;
 use crate::Side;
 use crate::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
+use crate::event::observe_window_frame;
 use crate::input::blink_cursor::CURSOR_WIDTH;
 use crate::input::movement::MoveDirection;
 use crate::input::rope_ext::{
@@ -1146,7 +1147,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     }
                 }
             }),
-            cx.observe_window_bounds(window, |input, _, cx| input.cancel_mouse_gesture(cx)),
+            observe_window_frame(window, cx, |input, cx| input.cancel_mouse_gesture(cx)),
             cx.on_focus(&focus_handle, window, Self::on_focus),
             cx.on_blur(&focus_handle, window, Self::on_blur),
         ];
@@ -14860,6 +14861,41 @@ mod tests {
             assert!(!state.selecting);
             assert_eq!(state.selected_value(), selected);
         });
+    }
+
+    /// On Windows, the press that activates a window reaches it before the
+    /// activation does, and GPUI reports an activation as a bounds change (#5353).
+    #[gpui::test]
+    fn test_drag_that_activates_the_window_selects(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "|alpha bravo charlie delta");
+        let (start, end) = view.input.read_with(&cx, |state, _| {
+            (
+                state.range_to_bounds(&(0..1)).unwrap().center(),
+                state.range_to_bounds(&(6..7)).unwrap().center(),
+            )
+        });
+        cx.deactivate_window();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, _| {
+            assert!(!window.is_window_active());
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(window.is_window_active()));
+        cx.simulate_mouse_move(end, MouseButton::Left, gpui::Modifiers::default());
+        view.input.read_with(&cx, |state, _| {
+            assert!(state.selecting);
+            assert!(!state.selected_value().is_empty());
+        });
+
+        // A new size still ends the drag: its release may be lost.
+        let size = cx.update(|window, _| window.bounds().size);
+        cx.simulate_resize(gpui::size(size.width + px(10.), size.height));
+        view.input
+            .read_with(&cx, |state, _| assert!(!state.selecting));
     }
 
     #[gpui::test]
