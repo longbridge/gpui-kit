@@ -570,6 +570,38 @@ Dock:
     zh-HK: 目前版本無法顯示此面板。
     zh-TW: 目前版本無法顯示此面板。
     it: Questo pannello non è disponibile in questa versione.
+  Panel Menu:
+    en: Panel menu
+    ar: "قائمة اللوحة"
+    da: "Panelmenu"
+    de: "Bereichsmenü"
+    es: "Menú del panel"
+    fr: "Menu du panneau"
+    ja: "パネルメニュー"
+    ko: "패널 메뉴"
+    pt-BR: "Menu do painel"
+    ru: "Меню панели"
+    uk: "Меню панелі"
+    zh-CN: 面板菜单
+    zh-HK: 面板選單
+    zh-TW: 面板選單
+    it: Menu del pannello
+  All Tabs:
+    en: All tabs
+    ar: "كل علامات التبويب"
+    da: "Alle faner"
+    de: "Alle Tabs"
+    es: "Todas las pestañas"
+    fr: "Tous les onglets"
+    ja: "すべてのタブ"
+    ko: "모든 탭"
+    pt-BR: "Todas as abas"
+    ru: "Все вкладки"
+    uk: "Усі вкладки"
+    zh-CN: 所有标签页
+    zh-HK: 所有分頁
+    zh-TW: 所有分頁
+    it: Tutte le schede
 ColorPicker:
   Palette:
     en: Palette
