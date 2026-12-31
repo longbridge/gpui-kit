@@ -4,9 +4,12 @@
 
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, Point, TextAlign, WrappedLineLayout, point, px};
+use gpui::{Bounds, LineLayout, Pixels, Point, TextAlign, WrappedLineLayout, point, px};
 
-use super::editor_host::{Caret, CaretAffinity};
+use super::{
+    editor_host::{Caret, CaretAffinity},
+    inline::aligned_row_left,
+};
 
 /// The shaped lines of one text element as a frame painted them.
 pub(super) trait PaintedLines {
@@ -32,7 +35,7 @@ pub(super) trait PaintedLines {
             })
         };
         let start = row.checked_sub(1).map_or(Pixels::ZERO, boundary);
-        super::inline::aligned_row_left(align, self.bounds().size.width, boundary(row) - start)
+        aligned_row_left(align, self.bounds().size.width, boundary(row) - start)
     }
 }
 
@@ -56,7 +59,7 @@ pub(super) fn whole_caret_at(layout: &impl PaintedLines, at: Point<Pixels>) -> C
             };
             let index = nearer_side_of_last_glyph(line, local, row, index);
             // At the next row's start the click was on this row's end.
-            return if wrap_starts(line).nth(row) == Some(index) {
+            return if wrap_start(line, row) == Some(index) {
                 Caret::upstream(start + index)
             } else {
                 Caret::new(start + index)
@@ -84,14 +87,14 @@ fn nearer_side_of_last_glyph(
     if index != layout.len {
         return index;
     }
-    let Some(last) = layout.runs.iter().flat_map(|run| &run.glyphs).last() else {
+    let Some(last) = layout.runs.iter().rev().find_map(|run| run.glyphs.last()) else {
         return index;
     };
     // `local` is measured from the left of its row.
     let row_start = match row.checked_sub(1) {
         None => 0,
-        Some(wrap) => match line.wrap_boundaries.get(wrap) {
-            Some(boundary) => layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index,
+        Some(wrap) => match wrap_start(line, wrap) {
+            Some(start) => start,
             None => return index,
         },
     };
@@ -106,11 +109,31 @@ fn nearer_side_of_last_glyph(
     }
 }
 
-/// The byte offsets where each soft-wrapped row after the first starts.
-fn wrap_starts(line: &WrappedLineLayout) -> impl Iterator<Item = usize> + '_ {
-    line.wrap_boundaries
-        .iter()
-        .map(|b| line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
+/// The byte offset where the row after soft wrap `wrap` starts.
+fn wrap_start(line: &WrappedLineLayout, wrap: usize) -> Option<usize> {
+    let boundary = line.wrap_boundaries.get(wrap)?;
+    Some(line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index)
+}
+
+/// `x_for_index(to) - x_for_index(from)`, where `from <= to`, in one walk: the
+/// first glyph at or after `to` is never before the first at or after `from`.
+fn x_between(layout: &LineLayout, from: usize, to: usize) -> Pixels {
+    let mut start = None;
+    let mut next = from;
+    for run in &layout.runs {
+        for glyph in run.glyphs.iter() {
+            if glyph.index < next {
+                continue;
+            }
+            let x = glyph.position.x;
+            let start = *start.get_or_insert(x);
+            if glyph.index >= to {
+                return x - start;
+            }
+            next = to;
+        }
+    }
+    start.map_or(Pixels::ZERO, |start| layout.width - start)
 }
 
 /// The top of `caret` in a whole-leaf layout, on the row its affinity names.
@@ -126,20 +149,34 @@ pub(super) fn whole_position_for_caret(
         if index <= start + line.len() {
             let local = index - start;
             let unwrapped = &line.unwrapped_layout;
-            // Row starts: 0, then each wrap. Pick the last row starting at or
-            // before `local`; upstream steps back off a row that starts there.
-            let mut row = 0;
-            let mut row_start = 0;
-            for (ix, wrap) in wrap_starts(line).enumerate() {
-                if wrap < local || (wrap == local && caret.affinity == CaretAffinity::Downstream) {
-                    row = ix + 1;
-                    row_start = wrap;
-                } else {
-                    break;
-                }
+            let wraps = line.wrap_boundaries.as_slice();
+            let wrap = |ix: usize| {
+                let boundary = wraps.get(ix)?;
+                Some(&unwrapped.runs[boundary.run_ix].glyphs[boundary.glyph_ix])
+            };
+            // The glyphs the row and the one below it start at. Pick the last
+            // row starting at or before `local`; upstream steps back off a row
+            // that starts there.
+            let (mut row, mut first, mut next) = (0, None, wrap(0));
+            while let Some(glyph) = next
+                && (glyph.index < local
+                    || (glyph.index == local && caret.affinity == CaretAffinity::Downstream))
+            {
+                row += 1;
+                first = next;
+                next = wrap(row);
             }
-            let x = unwrapped.x_for_index(local) - unwrapped.x_for_index(row_start);
-            return Some(origin + point(x + layout.row_left(line, row), line_height * row as f32));
+            let mut x = match first {
+                None => unwrapped.x_for_index(local) - unwrapped.x_for_index(0),
+                Some(first) => x_between(unwrapped, first.index, local),
+            };
+            let align = layout.alignment();
+            if align != TextAlign::Left {
+                let end = next.map_or(unwrapped.width, |glyph| glyph.position.x);
+                let start = first.map_or(Pixels::ZERO, |glyph| glyph.position.x);
+                x += aligned_row_left(align, layout.bounds().size.width, end - start);
+            }
+            return Some(origin + point(x, line_height * row as f32));
         }
         start += line.len() + 1;
         origin.y += line.size(line_height).height;

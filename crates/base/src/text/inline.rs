@@ -422,6 +422,10 @@ pub(super) struct Inline {
     styled_text: StyledText,
     /// The resolved style from a parent deferred layout, when there is one.
     text_style: Option<TextStyle>,
+    /// The alignment of the style this frame's layout resolved, kept because
+    /// resolving the whole style again at paint costs every paragraph. An
+    /// ancestor that realigns only at paint, as on hover, is not seen.
+    text_align: TextAlign,
     paint_origin: Option<Point<Pixels>>,
     selection_bounds: Option<Bounds<Pixels>>,
     /// Where the text cursor shows, when the text is one fragment of an
@@ -828,7 +832,7 @@ impl Inline {
     /// Editor seam (design D3): report this leaf's layout and take the
     /// editor's backgrounds. Inert unless the state carries an editor key
     /// and an editor sink is installed.
-    fn report_to_editor(&mut self, window: &Window) {
+    fn report_to_editor(&mut self) {
         // The sink (a thread-local read) is checked first: outside an
         // editor's prepaint no lock is taken.
         let Some(sink) = super::editor_seam::current() else {
@@ -853,11 +857,7 @@ impl Inline {
         let Some(key) = self.state.lock().ok().and_then(|state| state.editor_key) else {
             return;
         };
-        sink.report(
-            key,
-            self.styled_text.layout(),
-            window.text_style().text_align,
-        );
+        sink.report(key, self.styled_text.layout(), self.text_align);
         self.range_backgrounds.extend(
             sink.backgrounds(key)
                 .into_iter()
@@ -933,6 +933,7 @@ impl Inline {
             text: text.clone(),
             styled_text: StyledText::new(text),
             text_style: None,
+            text_align: TextAlign::Left,
             paint_origin: None,
             selection_bounds: None,
             cursor_bounds: None,
@@ -1484,6 +1485,7 @@ impl Element for Inline {
             .text_style
             .clone()
             .unwrap_or_else(|| window.text_style());
+        self.text_align = text_style.text_align;
         let hovered_link = self
             .state
             .lock()
@@ -1544,7 +1546,7 @@ impl Element for Inline {
         let bounds = Bounds::new(self.paint_origin.unwrap_or(bounds.origin), bounds.size);
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
-        self.report_to_editor(window);
+        self.report_to_editor();
 
         // Report this element's laid-out extent so an ancestor TextView with
         // `max_lines` can snap its clip to a whole-line boundary. The state
@@ -1797,10 +1799,8 @@ impl Element for Inline {
         {
             let adapter = &text_view_state.read(cx).selection_adapter;
             let mut copy_layout = PaintedSelectionLayout::new(&text_layout);
-            // InlineFlow has already placed each fragment within its row.
-            if self.selection_bounds.is_none() && adapter.records_hit_test() {
-                copy_layout.alignment = window.text_style().text_align;
-            }
+            // Left for a fragment, which `InlineFlow` has placed in its row.
+            copy_layout.alignment = self.text_align;
             if is_selectable {
                 let mask_bounds = window.content_mask().bounds;
                 let mut text_bounds =
