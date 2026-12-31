@@ -33,7 +33,7 @@ use gpui::{Bounds, EntityId, Hsla, Pixels, SharedString};
 use super::{
     document::ParsedDocument,
     inline::state_key,
-    node::{BlockNode, Paragraph, SourceSegment},
+    node::{BlockNode, InlineNode, Paragraph, SourceSegment},
     stream_fade::{TextLeaf, TextLeafKey, text_leaves},
 };
 
@@ -605,16 +605,25 @@ impl IndexBuilder {
         }
     }
 
+    /// Makes room in the text for `parts`, the rest of a paragraph, as pushing
+    /// them whole would: one by one they can end in a larger buffer.
+    #[cold]
+    #[inline(never)]
+    fn grow_text(&mut self, parts: &[InlineNode]) {
+        // Adding up many lengths costs more than the larger buffer.
+        if parts.len() <= 64 {
+            let len = parts.iter().map(|part| part.text.len()).sum();
+            self.text.reserve(len);
+        }
+    }
+
     fn push_paragraph(&mut self, paragraph: &Paragraph, key: Option<TextLeafKey>) {
         let start = self.text.len();
         let mut objects = Vec::new();
         // Where the text the next state holds starts: an inline object or an
         // image holds the text before it, and the paragraph the rest.
         let mut run_start = start;
-        // Most children are one segment, so a long paragraph grows the map once
-        // instead of copying it at every doubling.
-        self.source_map.reserve(paragraph.children.len());
-        for child in &paragraph.children {
+        for (index, child) in paragraph.children.iter().enumerate() {
             let offset = self.text.len();
             if key.is_some() && (child.custom.is_some() || child.image.is_some()) {
                 self.push_run(state_key(&child.state), run_start..offset);
@@ -637,7 +646,11 @@ impl IndexBuilder {
                     segments => self.push_source_segments(offset, &child.text, segments),
                 }
             }
-            self.text.push_str(&child.text);
+            let part = child.text.as_str();
+            if self.text.capacity() - self.text.len() < part.len() {
+                self.grow_text(&paragraph.children[index..]);
+            }
+            self.text.push_str(part);
         }
         if key.is_some() {
             self.push_run(state_key(&paragraph.state), run_start..self.text.len());
@@ -735,7 +748,7 @@ impl IndexBuilder {
     /// How many leading segments to search, those in source order by both their
     /// starts and their ends, or 0 when a scan of the map is as fast.
     fn ordered_source_len(&self) -> usize {
-        const SEARCHED: usize = 32;
+        const SEARCHED: usize = 48;
         let ordered = self.first_unordered.unwrap_or(self.source_map.len());
         if ordered < SEARCHED { 0 } else { ordered }
     }
