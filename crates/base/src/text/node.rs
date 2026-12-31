@@ -1544,14 +1544,21 @@ fn emit_run(
     selected
 }
 
-/// The Markdown source for an inline image, e.g. `![alt](url "title")`.
+/// The Markdown source for an inline image, e.g. `![alt](url "title")`, inside
+/// its link when it has one.
 fn image_markdown(image: &ImageNode) -> String {
     let alt = image.alt.clone().unwrap_or_default();
     let title = image
         .title
         .clone()
         .map_or(String::new(), |title| format!(" \"{}\"", title));
-    format!("![{}]({}{})", alt, image.url, title)
+    let markdown = format!("![{}]({}{})", alt, image.url, title);
+    match &image.link {
+        Some(link) if !link.url.is_empty() => {
+            wrap_with_mark(&markdown, &TextMark::default().link(link.clone()))
+        }
+        _ => markdown,
+    }
 }
 
 /// Reconstruct the Markdown source for the `selection` sub-range of a text run
@@ -7714,6 +7721,35 @@ mod tests {
                 crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
             assert_eq!(&document.to_markdown(), source);
         }
+    }
+
+    #[test]
+    fn copied_image_keeps_its_link() {
+        let source = "Build [![passing](badge.svg)](https://example.com/ci) on main";
+        let document =
+            crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.blocks[0].to_markdown(), source);
+
+        // The same for a selection from the text before the image to the text after it.
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        for (state, text) in [
+            (&paragraph.children[1].state, "Build "),
+            (&paragraph.state, " on main"),
+        ] {
+            let mut state = state.lock().unwrap();
+            state.set_text(text.into());
+            state.selection = Some((0..text.len()).into());
+        }
+        assert_eq!(paragraph.selected_source(), source);
+
+        // A reference link keeps its label where a title goes. That is none.
+        let source = "Build [![passing](badge.svg)][ci]\n\n[ci]: https://example.com/ci";
+        let document =
+            crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+        let copied = document.blocks[0].to_markdown();
+        assert!(!copied.contains("\"ci\""), "{copied}");
     }
 
     #[test]
