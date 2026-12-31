@@ -62,6 +62,19 @@ pub(super) struct ScrolledOut {
     depth: usize,
 }
 
+#[cfg(test)]
+impl ScrolledOut {
+    /// One that scrolled out of `viewport` without moving.
+    pub(super) fn out_of(viewport: Bounds<Pixels>) -> Self {
+        Self {
+            offset: Point::default(),
+            viewport,
+            leads: false,
+            depth: 0,
+        }
+    }
+}
+
 /// Where a participant was when the last frame finished.
 #[derive(Clone, Copy)]
 pub(super) struct SettledGeometry {
