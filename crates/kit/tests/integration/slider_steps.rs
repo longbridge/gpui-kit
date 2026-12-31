@@ -4,8 +4,8 @@ use gpui_kit::base::Slider as BaseSlider;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Context, Entity, MouseButton, Role, Subscription, TestAppContext, Window, div,
-    point, prelude::*, px, size,
+    AppContext, Context, Entity, InputEvent as _, MouseButton, Role, Subscription, TestAppContext,
+    TouchDragEvent, TouchPhase, Window, div, point, prelude::*, px, size,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -123,6 +123,52 @@ fn slider_thumb_drag_updates_live_and_stops_after_release(cx: &mut TestAppContex
     .unwrap();
     cx.run_until_parked();
     assert_eq!(&*events.borrow(), &[("release", SliderValue::Single(80.))]);
+}
+
+#[gpui_kit::test]
+fn stacked_thumb_touch_drag(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let state = cx.new(|_| SliderState::new().step(10.).default_value((50., 50.)));
+    let (events, _subscription) = record(&state, cx);
+    let (handle, _) = common::open_window(cx, Some(size(px(400.), px(240.))), |_, cx| {
+        cx.new(|_| Volume {
+            state: state.clone(),
+            disabled: false,
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("slider-bar-container").bounds();
+        let at = |part: f32| point(bounds.left() + bounds.size.width * part, bounds.center().y);
+        for (phase, part) in [
+            (TouchPhase::Started, 0.5),
+            (TouchPhase::Moved, 0.7),
+            (TouchPhase::Moved, 0.2),
+            (TouchPhase::Ended, 0.2),
+        ] {
+            window.dispatch_event(
+                TouchDragEvent {
+                    phase,
+                    start_position: at(0.5),
+                    position: at(part),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        &*events.borrow(),
+        &[
+            ("change", SliderValue::Range(50., 50.)),
+            ("change", SliderValue::Range(50., 70.)),
+            ("change", SliderValue::Range(20., 50.)),
+            ("release", SliderValue::Range(20., 50.)),
+        ]
+    );
 }
 
 #[gpui_kit::test]
