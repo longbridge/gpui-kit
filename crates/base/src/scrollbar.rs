@@ -3,7 +3,7 @@ use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 use std::time::Duration;
 use web_time::Instant;
 
-use crate::scroll_bounce::{scroll_taken_since, taken_scroll_count};
+use crate::scroll_bounce::{note_taken_scroll, scroll_taken_since, taken_scroll_count};
 use crate::{
     AxisExt,
     animation::{ease_in_cubic, ease_out_cubic},
@@ -143,6 +143,14 @@ impl ScrollbarHandle for ListState {
     fn end_drag(&self) {
         self.scrollbar_drag_ended();
     }
+}
+
+/// Take the next change of the offset of `handle` as the user's, so that its
+/// scrollbar shows for a scroll made from the keyboard, such as a list moving
+/// its selection out of the viewport.
+#[doc(hidden)]
+pub fn reveal_scrollbar(handle: &dyn ScrollbarHandle, window: &Window, cx: &mut App) {
+    note_taken_scroll(handle, window, cx);
 }
 
 #[doc(hidden)]
@@ -1500,7 +1508,8 @@ impl Element for Scrollbar {
         });
 
         // Only a scroll the user makes reveals the scrollbar: a wheel or
-        // touch scroll, a drag, a press on the track. The first frame adopts
+        // touch scroll, a drag, a press on the track, a key that content
+        // passes on with [`reveal_scrollbar`]. The first frame adopts
         // the offset the content opens at, and the application's own scrolls
         // (`scroll_to_item`, following a growing list, rows measured again)
         // move the thumb without showing it, as AppKit's overlay scrollers do.
@@ -3214,6 +3223,17 @@ mod tests {
         let (cx, handle, _) = scrolling_content(cx, Point::default(), true);
 
         wheel(cx);
+
+        assert!(track_takes_a_press(cx, &handle));
+    }
+
+    #[gpui::test]
+    fn a_scroll_from_the_keyboard_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        let (cx, handle, view) = scrolling_content(cx, Point::default(), false);
+
+        // The content moves for a key, as a list moving its selection does.
+        cx.update(|window, cx| reveal_scrollbar(&handle, window, cx));
+        application_scrolls(cx, &handle, &view);
 
         assert!(track_takes_a_press(cx, &handle));
     }
