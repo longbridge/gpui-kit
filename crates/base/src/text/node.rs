@@ -1261,6 +1261,48 @@ fn fenced_code(lang: &str, code: &str) -> String {
     format!("{fence}{lang}\n{code}\n{fence}")
 }
 
+/// What a link or an image has between its parentheses. A space or an unpaired
+/// parenthesis would end the address early, and a backslash can escape what
+/// follows it, so such a `url` goes in angle brackets.
+fn link_target(url: &str, title: Option<&SharedString>) -> String {
+    let mut open = 0usize;
+    let ends_early = url.chars().any(|c| match c {
+        '(' => {
+            open += 1;
+            false
+        }
+        ')' if open > 0 => {
+            open -= 1;
+            false
+        }
+        _ => matches!(c, ')' | ' ' | '\\') || c.is_ascii_control(),
+    }) || open > 0
+        || url.starts_with('<')
+        // Without an address the title would be read as one.
+        || (url.is_empty() && title.is_some());
+    let mut target = String::new();
+    if ends_early {
+        target.push('<');
+        for c in url.chars() {
+            match c {
+                // Not even angle brackets can hold a line break.
+                '\n' => target.push_str("%0A"),
+                '\r' => target.push_str("%0D"),
+                '\\' | '<' | '>' => target.extend(['\\', c]),
+                _ => target.push(c),
+            }
+        }
+        target.push('>');
+    } else {
+        target.push_str(url);
+    }
+    if let Some(title) = title {
+        let title = title.replace('\\', "\\\\").replace('"', "\\\"");
+        target.push_str(&format!(" \"{title}\""));
+    }
+    target
+}
+
 /// Wrap `text` with the Markdown syntax implied by `mark`.
 ///
 /// This mirrors the per-mark formatting in [`Paragraph::to_markdown`] but
@@ -1300,10 +1342,7 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
         out = format!("=={}==", out);
     }
     if let Some(link) = &mark.link {
-        out = match &link.title {
-            Some(title) => format!("[{}]({} \"{}\")", out, link.url, title),
-            None => format!("[{}]({})", out, link.url),
-        };
+        out = format!("[{}]({})", out, link_target(&link.url, link.title.as_ref()));
     }
     out
 }
@@ -1547,11 +1586,11 @@ fn emit_run(
 /// The Markdown source for an inline image, e.g. `![alt](url "title")`.
 fn image_markdown(image: &ImageNode) -> String {
     let alt = image.alt.clone().unwrap_or_default();
-    let title = image
-        .title
-        .clone()
-        .map_or(String::new(), |title| format!(" \"{}\"", title));
-    format!("![{}]({}{})", alt, image.url, title)
+    format!(
+        "![{}]({})",
+        alt,
+        link_target(&image.url, image.title.as_ref())
+    )
 }
 
 /// Reconstruct the Markdown source for the `selection` sub-range of a text run
@@ -7544,6 +7583,25 @@ mod tests {
         ];
         let paragraph = paragraph_with_children(children);
         assert_eq!(paragraph.to_markdown(), "mc<sup>2</sup> H<sub>2</sub>O\n\n");
+    }
+
+    #[test]
+    fn paragraph_to_markdown_keeps_link_addresses_and_titles_whole() {
+        for source in [
+            "Open [the report](<my report.pdf>) now",
+            "Open [the report](<report(1.pdf>) now",
+            "Open [the report](<report)1(.pdf> \"Draft\") now",
+            "Open [the report](report_(1).pdf) now",
+            "Open [the report](report.pdf \"The \\\"final\\\" one\") now",
+            "Open [the report](<> \"Draft\") now",
+            "Look ![at this](<my shot.png> \"A \\\"shot\\\"\") now",
+            r#"Open [the report](<C:\\My Docs\\_a\\> "a\\\"b") now"#,
+        ] {
+            let document =
+                crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.blocks[0].to_markdown(), source);
+        }
+        assert_eq!(link_target("a\nb", None), "<a%0Ab>");
     }
 
     /// Every mark round-trips, including the two Markdown has no plain syntax
