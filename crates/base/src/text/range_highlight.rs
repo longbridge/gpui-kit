@@ -33,7 +33,7 @@ use gpui::{Bounds, EntityId, Hsla, Pixels, SharedString};
 use super::{
     document::ParsedDocument,
     inline::state_key,
-    node::{BlockNode, Paragraph, SourceSegment},
+    node::{BlockNode, InlineNode, Paragraph, SourceSegment},
     stream_fade::{TextLeaf, TextLeafKey, text_leaves},
 };
 
@@ -256,6 +256,9 @@ pub(super) struct RenderedIndex {
     /// offsets of `text`, in the order of `text`. Text the parser recorded no
     /// source position for is in none.
     source_map: Vec<SourceSegment>,
+    /// How many leading segments can be searched by both source boundaries, or
+    /// 0 when they are too few for that to beat a scan.
+    ordered_source_len: usize,
     /// The text each inline state holds, which is what an `Inline` paints, in
     /// the order of `text`. Hit testing reads painted text by its state.
     runs: Vec<RunSpan>,
@@ -324,6 +327,7 @@ impl RenderedIndex {
             blocks.push(start..builder.text.len());
         }
         let index = Self {
+            ordered_source_len: builder.ordered_source_len(),
             text: builder.text.into(),
             leaves: builder.leaves,
             blocks,
@@ -446,23 +450,58 @@ impl RenderedIndex {
 
     /// The smallest range of the text holding every character whose source
     /// overlaps `source`, a valid, non-empty range of the source.
+    #[inline(always)]
     fn range_for_source(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        if self.ordered_source_len > 0 {
+            return self.search_source(source);
+        }
         self.source_map
             .iter()
             .filter(|segment| {
                 segment.source.start < source.end && segment.source.end > source.start
             })
-            .map(|segment| {
-                if !segment.linear {
-                    return segment.rendered.clone();
-                }
-                let start = segment.source.start.max(source.start) - segment.source.start;
-                let end = segment.source.end.min(source.end) - segment.source.start;
-                self.text
-                    .floor_char_boundary(segment.rendered.start + start)
-                    ..self.text.ceil_char_boundary(segment.rendered.start + end)
-            })
+            .map(|segment| self.rendered_part(segment, source))
             .reduce(|found, range| found.start.min(range.start)..found.end.max(range.end))
+    }
+
+    /// [`Self::range_for_source`] in a long map.
+    ///
+    /// Kept out of line, and without sharing the closures of the scan, which
+    /// the compiler would then no longer inline: a short map pays nothing.
+    #[inline(never)]
+    fn search_source(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        // The footnotes gathered at the end can be out of source order. Search
+        // the ordered prefix and check the rest individually.
+        let (ordered, tail) = self.source_map.split_at(self.ordered_source_len);
+        let first = ordered.partition_point(|s| s.source.end <= source.start);
+        let ordered = ordered[first..]
+            .iter()
+            .take_while(|s| s.source.start < source.end);
+        let tail = tail
+            .iter()
+            .filter(|s| s.source.start < source.end && s.source.end > source.start);
+        let mut found: Option<Range<usize>> = None;
+        for segment in ordered.chain(tail) {
+            let range = self.rendered_part(segment, source);
+            found = Some(match found {
+                Some(found) => found.start.min(range.start)..found.end.max(range.end),
+                None => range,
+            });
+        }
+        found
+    }
+
+    /// What `segment`, which overlaps `source`, rendered from it.
+    #[inline(always)]
+    fn rendered_part(&self, segment: &SourceSegment, source: &Range<usize>) -> Range<usize> {
+        if !segment.linear {
+            return segment.rendered.clone();
+        }
+        let text = self.text.as_str();
+        let start = segment.source.start.max(source.start) - segment.source.start;
+        let end = segment.source.end.min(source.end) - segment.source.start;
+        text.floor_char_boundary(segment.rendered.start + start)
+            ..text.ceil_char_boundary(segment.rendered.start + end)
     }
 }
 
@@ -473,6 +512,10 @@ struct IndexBuilder {
     text: String,
     leaves: Vec<LeafSpan>,
     source_map: Vec<SourceSegment>,
+    /// Where the source of the last segment in `source_map` ends.
+    source_end: usize,
+    /// The index of the first segment out of source order.
+    first_unordered: Option<usize>,
     in_surface: bool,
     surface_customs: Vec<(Range<usize>, TextLeafKey)>,
     runs: Vec<RunSpan>,
@@ -532,12 +575,12 @@ impl IndexBuilder {
             BlockNode::CodeBlock(code_block) => {
                 let code = code_block.code();
                 let key = code_block.span.map(|span| TextLeafKey::block(span.start));
-                self.push_source_segments(self.text.len(), &code, &code_block.source_segments);
+                self.push_source_segments(start, &code, &code_block.source_segments);
+                self.text.push_str(&code);
                 if key.is_some() {
-                    let start = self.text.len();
-                    self.push_run(code_block.state_key(), start..start + code.len());
+                    self.push_run(code_block.state_key(), start..self.text.len());
                 }
-                self.push_leaf(&code, key, Vec::new());
+                self.finish_leaf(start, key, Vec::new());
             }
             BlockNode::Custom { node, state } => {
                 self.push_object_source(self.text.len(), node.as_text(), node.source_range());
@@ -562,21 +605,33 @@ impl IndexBuilder {
         }
     }
 
+    /// Makes room in the text for `parts`, the rest of a paragraph, as pushing
+    /// them whole would: one by one they can end in a larger buffer.
+    #[cold]
+    #[inline(never)]
+    fn grow_text(&mut self, parts: &[InlineNode]) {
+        // Adding up many lengths costs more than the larger buffer.
+        if parts.len() <= 64 {
+            let len = parts.iter().map(|part| part.text.len()).sum();
+            self.text.reserve(len);
+        }
+    }
+
     fn push_paragraph(&mut self, paragraph: &Paragraph, key: Option<TextLeafKey>) {
         let start = self.text.len();
-        let mut text = String::new();
         let mut objects = Vec::new();
         // Where the text the next state holds starts: an inline object or an
         // image holds the text before it, and the paragraph the rest.
         let mut run_start = start;
-        for child in &paragraph.children {
-            let offset = start + text.len();
+        for (index, child) in paragraph.children.iter().enumerate() {
+            let offset = self.text.len();
             if key.is_some() && (child.custom.is_some() || child.image.is_some()) {
                 self.push_run(state_key(&child.state), run_start..offset);
                 run_start = offset + child.text.len();
             }
             if let Some(custom) = &child.custom {
-                objects.push(text.len()..text.len() + child.text.len());
+                let local = offset - start;
+                objects.push(local..local + child.text.len());
                 self.push_object_source(offset, &child.text, custom.source_range());
                 self.atoms
                     .extend(custom.source_range().map(|source| AtomSpan {
@@ -585,14 +640,22 @@ impl IndexBuilder {
                         source,
                     }));
             } else {
-                self.push_source_segments(offset, &child.text, &child.source_segments);
+                match child.source_segments.as_slice() {
+                    [] => {}
+                    [segment] => self.push_only_source_segment(offset, &child.text, segment),
+                    segments => self.push_source_segments(offset, &child.text, segments),
+                }
             }
-            text.push_str(&child.text);
+            let part = child.text.as_str();
+            if self.text.capacity() - self.text.len() < part.len() {
+                self.grow_text(&paragraph.children[index..]);
+            }
+            self.text.push_str(part);
         }
         if key.is_some() {
-            self.push_run(state_key(&paragraph.state), run_start..start + text.len());
+            self.push_run(state_key(&paragraph.state), run_start..self.text.len());
         }
-        self.push_leaf(&text, key, objects);
+        self.finish_leaf(start, key, objects);
     }
 
     /// Records the text the state at `state` holds, unless it holds none,
@@ -616,47 +679,99 @@ impl IndexBuilder {
 
     /// Records `segments` of `text`, which is about to be pushed at `offset`.
     ///
+    /// Out of line, so that a child with one segment is recorded in place.
+    #[inline(never)]
+    fn push_source_segments(&mut self, offset: usize, text: &str, segments: &[SourceSegment]) {
+        self.source_map.reserve(segments.len());
+        // A local stays in a register over the loop.
+        let mut source_end = self.source_end;
+        for segment in segments {
+            self.push_source_segment(offset, text, segment, &mut source_end);
+        }
+        self.source_end = source_end;
+    }
+
+    /// Records the only segment of `text`, which is about to be pushed at
+    /// `offset`.
+    #[inline(always)]
+    fn push_only_source_segment(&mut self, offset: usize, text: &str, segment: &SourceSegment) {
+        let mut source_end = self.source_end;
+        self.push_source_segment(offset, text, segment, &mut source_end);
+        self.source_end = source_end;
+    }
+
+    /// Records one segment of `text`, which is about to be pushed at `offset`,
+    /// and moves `source_end`, where the segment before it ended.
+    ///
     /// A segment that is empty or does not address `text` maps nothing and is
     /// left out, so a bad one cannot map a range to text it did not render.
-    fn push_source_segments(&mut self, offset: usize, text: &str, segments: &[SourceSegment]) {
-        self.source_map.extend(
-            segments
-                .iter()
-                .filter(|segment| {
-                    !segment.rendered.is_empty()
-                        && !segment.source.is_empty()
-                        && segment.rendered.end <= text.len()
-                        && text.is_char_boundary(segment.rendered.start)
-                        && text.is_char_boundary(segment.rendered.end)
-                })
-                .map(|segment| SourceSegment {
-                    rendered: offset + segment.rendered.start..offset + segment.rendered.end,
-                    ..segment.clone()
-                }),
-        );
+    #[inline(always)]
+    fn push_source_segment(
+        &mut self,
+        offset: usize,
+        text: &str,
+        segment: &SourceSegment,
+        source_end: &mut usize,
+    ) {
+        if segment.rendered.is_empty()
+            || segment.source.is_empty()
+            || segment.rendered.end > text.len()
+            || !text.is_char_boundary(segment.rendered.start)
+            || !text.is_char_boundary(segment.rendered.end)
+        {
+            return;
+        }
+        // One that does not start before the last ended is in order by both.
+        if segment.source.start < *source_end {
+            self.check_source_order(&segment.source);
+        }
+        *source_end = segment.source.end;
+        self.source_map.push(SourceSegment {
+            rendered: offset + segment.rendered.start..offset + segment.rendered.end,
+            ..segment.clone()
+        });
+    }
+
+    /// Notes when `source`, about to be recorded, starts or ends before the
+    /// last segment does.
+    #[cold]
+    #[inline(never)]
+    fn check_source_order(&mut self, source: &Range<usize>) {
+        if self.first_unordered.is_none()
+            && let Some(last) = self.source_map.last()
+            && (last.source.start > source.start || last.source.end > source.end)
+        {
+            self.first_unordered = Some(self.source_map.len());
+        }
+    }
+
+    /// How many leading segments to search, those in source order by both their
+    /// starts and their ends, or 0 when a scan of the map is as fast.
+    fn ordered_source_len(&self) -> usize {
+        const SEARCHED: usize = 48;
+        let ordered = self.first_unordered.unwrap_or(self.source_map.len());
+        if ordered < SEARCHED { 0 } else { ordered }
     }
 
     /// Records that all of `text`, an object about to be pushed at `offset`,
     /// was rendered from `source`, which maps only as a whole.
     fn push_object_source(&mut self, offset: usize, text: &str, source: Option<Range<usize>>) {
         if let Some(source) = source {
-            self.push_source_segments(
+            self.push_only_source_segment(
                 offset,
                 text,
-                &[SourceSegment {
+                &SourceSegment {
                     rendered: 0..text.len(),
                     source,
                     linear: false,
-                }],
+                },
             );
         }
     }
 
-    fn push_leaf(&mut self, text: &str, key: Option<TextLeafKey>, objects: Vec<Range<usize>>) {
-        let start = self.text.len();
-        self.text.push_str(text);
+    fn finish_leaf(&mut self, start: usize, key: Option<TextLeafKey>, objects: Vec<Range<usize>>) {
         if let Some(key) = key
-            && !text.is_empty()
+            && start < self.text.len()
         {
             self.leaves.push(LeafSpan {
                 range: start..self.text.len(),
@@ -1217,6 +1332,74 @@ mod tests {
         assert_eq!(text.range_for_source(nth(markdown, "foo", 0)), Some(0..3));
         assert_eq!(text.range_for_source(nth(markdown, "foo", 1)), Some(4..7));
         assert_eq!(text.range_for_source(nth(markdown, "foo", 2)), Some(8..11));
+    }
+
+    #[test]
+    fn source_ranges_in_a_long_document_keep_their_boundaries() {
+        let source = "a **猫** &amp; [go](https://example.org)\n\n".repeat(64);
+        let text = rendered(parse(&source));
+        let cat = nth(&source, "猫", 63);
+        let entity = nth(&source, "&amp;", 63);
+        // Ending inside the entity still includes the whole rendered '&'.
+        let range = cat.start..entity.end - 1;
+        assert_eq!(
+            text.range_for_source(range.clone()),
+            Some(nth(text.as_str(), "猫 &", 63))
+        );
+        assert_eq!(text.range_for_source(nth(&source, "example.org", 63)), None);
+        assert_eq!(
+            text.range_for_source(nth(&source, "猫", 0)),
+            Some(nth(text.as_str(), "猫", 0))
+        );
+        assert_eq!(
+            text.index().ordered_source_len,
+            text.index().source_map.len()
+        );
+    }
+
+    #[test]
+    fn ordered_starts_alone_cannot_rule_out_an_earlier_source() {
+        let mut builder = super::IndexBuilder::default();
+        // The first character represents the whole source.
+        builder.push_source_segments(
+            0,
+            "x",
+            &[super::SourceSegment {
+                rendered: 0..1,
+                source: 0..128,
+                linear: false,
+            }],
+        );
+        let rest = (1..128)
+            .map(|i| super::SourceSegment {
+                rendered: i - 1..i,
+                source: i..i + 1,
+                linear: true,
+            })
+            .collect::<Vec<_>>();
+        builder.push_source_segments(1, &"x".repeat(127), &rest);
+        let index = super::RenderedIndex {
+            text: "x".repeat(128).into(),
+            ordered_source_len: builder.ordered_source_len(),
+            source_map: builder.source_map,
+            ..Default::default()
+        };
+        assert_eq!(index.search_source(&(127..128)), Some(0..128));
+    }
+
+    #[test]
+    fn footnotes_in_reference_order_still_map_to_their_definitions() {
+        let source =
+            "a **word**\n\n".repeat(64) + "See b[^b] then a[^a].\n\n[^a]: apple\n\n[^b]: berry\n";
+        let text = rendered(parse(&source));
+        let ordered = text.index().ordered_source_len;
+        assert!(ordered > 0 && ordered < text.index().source_map.len());
+        for word in ["word", "apple", "berry"] {
+            assert_eq!(
+                text.range_for_source(nth(&source, word, 0)),
+                Some(nth(text.as_str(), word, 0))
+            );
+        }
     }
 
     #[test]

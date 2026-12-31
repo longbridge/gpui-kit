@@ -523,6 +523,8 @@ where
         self.change_selection(ix, window, cx, |selection, rows, row| {
             selection.extend_to(row, false, rows)
         });
+        // As in `select_item`: show the scrollbar if the key scrolls.
+        gpui_base::reveal_scrollbar(&self.scroll_handle, window, cx);
         self.scroll_to_selected_item(window, cx);
     }
 
@@ -965,6 +967,8 @@ where
         if !self.selectable {
             return;
         }
+        // The keys move the selection, so show the scrollbar if it scrolls.
+        gpui_base::reveal_scrollbar(&self.scroll_handle, window, cx);
 
         if self.is_multiple() {
             self.change_selection(ix, window, cx, |selection, rows, row| {
@@ -1929,6 +1933,102 @@ mod measurement_tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(offset(cx) < px(0.));
         assert!(press_track(cx));
+    }
+
+    #[gpui::test]
+    fn moving_the_selection_past_the_viewport_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            crate::Theme::set_scrollbar_mode(crate::scroll::ScrollbarMode::Scrolling, cx)
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            BounceList(cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx)))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(cx, |view, _| view.0.clone());
+        let offset = |cx: &mut gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| state.scroll_handle.offset().y)
+        };
+        // Above the thumb, which is scrolled away from the top.
+        let press_track = |cx: &mut gpui::VisualTestContext| {
+            let before = offset(cx);
+            cx.simulate_click(gpui::point(px(235.), px(10.)), gpui::Modifiers::default());
+            offset(cx) != before
+        };
+
+        // The application scrolls: the scrollbar stays hidden.
+        state.update_in(cx, |state, window, cx| {
+            state.scroll_to_item(IndexPath::new(20), ScrollStrategy::Top, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(offset(cx) < px(0.));
+        assert!(!press_track(cx));
+
+        // The keyboard moves the selection to the last row.
+        let before = offset(cx);
+        state.update_in(cx, |state, window, cx| {
+            state.on_action_select_last(&SelectLast, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(offset(cx) < before);
+        assert!(press_track(cx));
+    }
+
+    #[gpui::test]
+    fn extending_the_selection_past_the_viewport_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            crate::Theme::set_scrollbar_mode(crate::scroll::ScrollbarMode::Scrolling, cx)
+        });
+        for forward in [true, false] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                BounceList(cx.new(|cx| {
+                    ListState::new(Delegate { counts: vec![40] }, window, cx).multiple(true)
+                }))
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let state = view.read_with(cx, |view, _| view.0.clone());
+            let offset = |cx: &mut gpui::VisualTestContext| {
+                state.read_with(cx, |state, _| state.scroll_handle.offset().y)
+            };
+            // Above the thumb, which is scrolled away from the top.
+            let press_track = |cx: &mut gpui::VisualTestContext| {
+                let before = offset(cx);
+                cx.simulate_click(gpui::point(px(235.), px(10.)), gpui::Modifiers::default());
+                offset(cx) != before
+            };
+
+            // The application scrolls: the scrollbar stays hidden.
+            state.update_in(cx, |state, window, cx| {
+                state.scroll_to_item(IndexPath::new(20), ScrollStrategy::Top, window, cx)
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(offset(cx) < px(0.));
+            assert!(!press_track(cx));
+
+            // Shift+Down or Shift+Up moves the lead out of the viewport.
+            state.update_in(cx, |state, window, cx| {
+                state.set_selected_index(Some(IndexPath::new(20)), window, cx)
+            });
+            let before = offset(cx);
+            for _ in 0..8 {
+                state.update_in(cx, |state, window, cx| {
+                    if forward {
+                        state.on_action_extend_down(&ExtendSelectionDown, window, cx)
+                    } else {
+                        state.on_action_extend_up(&ExtendSelectionUp, window, cx)
+                    }
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let after = offset(cx);
+            assert!(if forward {
+                after < before
+            } else {
+                after > before
+            });
+            assert!(press_track(cx), "forward: {forward}");
+        }
     }
 
     #[gpui::test]

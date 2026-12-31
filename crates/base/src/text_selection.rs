@@ -18,9 +18,11 @@ use gpui::{
     TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window, WrapBoundary, WrappedLineLayout,
     point, px,
 };
+use smallvec::SmallVec;
 use unicode_segmentation::UnicodeSegmentation as _;
 use web_time::Instant;
 
+use crate::event::observe_window_frame;
 use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
     EdgeDrag, SelectionEdge, TouchHandle, TouchSelectionSnapshot, caret_in_view, caret_line_box,
@@ -1807,6 +1809,124 @@ impl TextSelectionHandle {
     }
 }
 
+/// The participant on the row of `lowest`, among `candidates`, that a
+/// pointer at `position` off every participant ends at. Only what shows of
+/// each counts: one its clip hides entirely is left out, and `lowest` is
+/// kept when nothing on its row shows. In the gap between two, the one on
+/// the left when it comes first in document order: it takes the rest of its
+/// lines, where the one on the right would take all of them. When the row
+/// runs the other way, the nearer one, as a browser picks the closest box.
+/// Past either end of the row, the one at that end.
+fn beside_row<'a>(
+    lowest: &'a ParticipantRegistration,
+    candidates: &[&'a ParticipantRegistration],
+    position: Point<Pixels>,
+) -> &'a ParticipantRegistration {
+    let row = visible_bounds(&lowest.registration).unwrap_or(lowest.registration.bounds);
+    let is_lowest = |registration: &ParticipantRegistration| {
+        Rc::ptr_eq(&registration.registration, &lowest.registration)
+    };
+    // Among equals, `lowest`, then the lower, then the first in document
+    // order.
+    let preferred =
+        |(bounds, candidate): (Bounds<Pixels>, &ParticipantRegistration),
+         (best_bounds, best): (Bounds<Pixels>, &ParticipantRegistration)| {
+            !is_lowest(best)
+                && (is_lowest(candidate)
+                    || bounds.top() > best_bounds.top()
+                    || (bounds.top() == best_bounds.top()
+                        && candidate.document_order < best.document_order))
+        };
+    // The participant under the pointer's x, and the nearest on either side,
+    // each with how near it is: the larger, the nearer.
+    let mut under = None;
+    let mut left = None;
+    let mut right = None;
+    for &registration in candidates {
+        let Some(bounds) = visible_bounds(&registration.registration) else {
+            continue;
+        };
+        if !on_one_row(bounds, row) {
+            continue;
+        }
+        let (slot, nearness) = if position.x < bounds.left() {
+            (&mut right, -bounds.left())
+        } else if position.x > bounds.right() {
+            (&mut left, bounds.right())
+        } else {
+            (&mut under, Pixels::ZERO)
+        };
+        if slot.is_none_or(|(best, best_nearness)| {
+            nearness > best_nearness
+                || (nearness == best_nearness && preferred((bounds, registration), best))
+        }) {
+            *slot = Some(((bounds, registration), nearness));
+        }
+    }
+    let (under, left, right) = (
+        under.map(|(candidate, _)| candidate),
+        left.map(|(candidate, _)| candidate),
+        right.map(|(candidate, _)| candidate),
+    );
+    match (under, left, right) {
+        (Some((_, under)), _, _) => under,
+        (None, Some((_, left)), Some((_, right))) if left.document_order < right.document_order => {
+            left
+        }
+        (None, Some(left), Some(right)) => {
+            let to_left = position.x - left.0.right();
+            let to_right = right.0.left() - position.x;
+            if to_left < to_right || (to_left == to_right && preferred(left, right)) {
+                left.1
+            } else {
+                right.1
+            }
+        }
+        (None, Some((_, only)), None) | (None, None, Some((_, only))) => only,
+        (None, None, None) => lowest,
+    }
+}
+
+/// What shows of a participant inside the elements that clip it, `None`
+/// when they hide all of it. On an axis where it has no size, it shows
+/// while it lies inside the clip, the clip's far edge excluded.
+fn visible_bounds(registration: &TextSelectionRegistration) -> Option<Bounds<Pixels>> {
+    let (bounds, clip) = (registration.bounds, registration.hitbox.content_mask.bounds);
+    // In `f32`, whose `min` and `max` do not branch: this runs for every
+    // participant on the pointer's row.
+    let [left, top, right, bottom] =
+        [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(f32::from);
+    let [clip_left, clip_top, clip_right, clip_bottom] =
+        [clip.left(), clip.top(), clip.right(), clip.bottom()].map(f32::from);
+    let (shown_left, shown_right) = (left.max(clip_left), right.min(clip_right));
+    let (shown_top, shown_bottom) = (top.max(clip_top), bottom.min(clip_bottom));
+    let shows = |start: f32, end: f32, shown_start: f32, shown_end: f32, clip_end: f32| {
+        if end > start {
+            shown_end > shown_start
+        } else {
+            start == shown_start && start < clip_end
+        }
+    };
+    (shows(left, right, shown_left, shown_right, clip_right)
+        && shows(top, bottom, shown_top, shown_bottom, clip_bottom))
+    .then(|| {
+        Bounds::from_corners(
+            point(px(shown_left), px(shown_top)),
+            point(px(shown_right), px(shown_bottom)),
+        )
+    })
+}
+
+/// Whether two participants share a row: they overlap by at least half the
+/// shorter one's height. One of no height shares the row of any it touches.
+fn on_one_row(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let [a_top, a_bottom, b_top, b_bottom] =
+        [a.top(), a.bottom(), b.top(), b.bottom()].map(f32::from);
+    let overlap = a_bottom.min(b_bottom) - a_top.max(b_top);
+    let shorter = f32::from(a.size.height).min(f32::from(b.size.height));
+    overlap >= shorter / 2.
+}
+
 #[derive(Clone)]
 struct ParticipantRegistration {
     participant: WeakEntity<SelectableTextState>,
@@ -3213,6 +3333,9 @@ impl WindowSelectionState {
 
     /// The participant under `position`, or the nearest one before it. With
     /// `within`, only participants in that containment count.
+    ///
+    /// Off every participant, the nearest one before is on the lowest row
+    /// whose top is above `position`: see [`beside_row`].
     fn endpoint(
         &mut self,
         position: Point<Pixels>,
@@ -3225,11 +3348,14 @@ impl WindowSelectionState {
         let mut predecessor: Option<ParticipantRegistration> = None;
         let mut first: Option<ParticipantRegistration> = None;
 
-        for registration in self.participants.borrow().values() {
+        let participants = self.participants.borrow();
+        // Those that may share a row with `predecessor`, for a pointer off
+        // every participant.
+        let mut row: SmallVec<[&ParticipantRegistration; 8]> = SmallVec::new();
+        for registration in participants.values() {
             if registration.registration.scope != self.active_scope
                 || registration.is_scrolled_out()
                 || within.is_some_and(|within| registration.registration.containment != *within)
-                || registration.participant.upgrade().is_none()
             {
                 continue;
             }
@@ -3248,14 +3374,22 @@ impl WindowSelectionState {
                     hit = Some((registration.clone(), area));
                 }
             }
-            if participant_geometry.bounds.top() <= position.y
-                && predecessor.as_ref().is_none_or(|best| {
+            if participant_geometry.bounds.top() <= position.y {
+                if predecessor.as_ref().is_none_or(|best| {
                     participant_geometry.bounds.top() > best.registration.bounds.top()
                         || (participant_geometry.bounds.top() == best.registration.bounds.top()
                             && registration.document_order < best.document_order)
-                })
-            {
-                predecessor = Some(registration.clone());
+                }) {
+                    predecessor = Some(registration.clone());
+                }
+                // One that ends above the lowest top so far is above its row.
+                if hit.is_none()
+                    && predecessor.as_ref().is_some_and(|lowest| {
+                        participant_geometry.bounds.bottom() >= lowest.registration.bounds.top()
+                    })
+                {
+                    row.push(registration);
+                }
             }
             if first.as_ref().is_none_or(|best| {
                 participant_geometry.bounds.top() < best.registration.bounds.top()
@@ -3265,6 +3399,10 @@ impl WindowSelectionState {
                 first = Some(registration.clone());
             }
         }
+        let predecessor = match (&hit, predecessor) {
+            (None, Some(lowest)) => Some(beside_row(&lowest, &row, position).clone()),
+            (_, predecessor) => predecessor,
+        };
 
         let selection = hit.map(|(participant, _)| (participant, true)).or_else(|| {
             predecessor
@@ -4270,7 +4408,7 @@ fn retain_text_selection_state(
     state.update(cx, |state, cx| {
         if state.mouse_lifecycle.is_empty() {
             state.mouse_lifecycle = vec![
-                cx.observe_window_bounds(window, |state, _, cx| state.end(cx)),
+                observe_window_frame(window, cx, |state, cx| state.end(cx)),
                 cx.observe_window_activation(window, |state, window, cx| {
                     if !window.is_window_active() {
                         state.end(cx);
@@ -7071,6 +7209,46 @@ mod tests {
         });
     }
 
+    /// On Windows, the press that activates a window reaches it before the
+    /// activation does, and GPUI reports an activation as a bounds change (#5353).
+    #[gpui::test]
+    fn selection_layer_keeps_a_drag_that_activates_the_window(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
+            .pop()
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| DoubleSelectionElementView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+        });
+        cx.deactivate_window();
+        let start = layout.position_for_index(1).unwrap();
+        let selected_to = layout.position_for_index(7).unwrap();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, _| {
+            assert!(!window.is_window_active());
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(selected_to, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(window.is_window_active());
+            let snapshot = view.read(cx).selection.snapshot(cx).unwrap();
+            assert!(snapshot.is_selecting());
+            assert_ne!(snapshot.anchor(), snapshot.cursor());
+        });
+
+        // A new size still ends the drag: its release may be lost.
+        let size = cx.update(|window, _| window.bounds().size);
+        cx.simulate_resize(gpui::size(size.width + px(10.), size.height));
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).selection.snapshot(cx).unwrap().is_selecting());
+        });
+    }
+
     #[gpui::test]
     fn selection_layer_ends_when_a_control_consumes_the_release(cx: &mut TestAppContext) {
         let (text, layout) = laid_out_runs(&["alpha bravo charlie delta"], cx)
@@ -7659,5 +7837,645 @@ mod tests {
             });
         }
         assert_eq!(renders.get(), rendered, "the text view was built again");
+    }
+
+    /// A participant's bounds and document order, for the tests of where a
+    /// drag beside a row ends.
+    #[derive(Clone, Copy, Debug)]
+    struct Placed {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        order: u64,
+        /// What an element clipping it leaves of the window: `(x, y,
+        /// width, height)`.
+        clip: Option<(f32, f32, f32, f32)>,
+    }
+
+    const fn placed(x: f32, y: f32, width: f32, height: f32, order: u64) -> Placed {
+        Placed {
+            x,
+            y,
+            width,
+            height,
+            order,
+            clip: None,
+        }
+    }
+
+    impl Placed {
+        const fn clipped(self, x: f32, y: f32, width: f32, height: f32) -> Self {
+            Self {
+                clip: Some((x, y, width, height)),
+                ..self
+            }
+        }
+
+        fn bounds(&self) -> Bounds<Pixels> {
+            Bounds::new(
+                point(px(self.x), px(self.y)),
+                size(px(self.width), px(self.height)),
+            )
+        }
+
+        fn clip(&self) -> Bounds<Pixels> {
+            // Unclipped, the window's.
+            let (x, y, width, height) = self.clip.unwrap_or((-1e4, -1e4, 2e4, 2e4));
+            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+        }
+
+        /// What shows of it, `(left, top, right, bottom)`, worked out
+        /// apart from [`visible_bounds`].
+        fn shown(&self) -> Option<(f32, f32, f32, f32)> {
+            let Some((x, y, width, height)) = self.clip else {
+                return Some((self.x, self.y, self.x + self.width, self.y + self.height));
+            };
+            let axis = |start: f32, size: f32, clip: f32, clip_size: f32| {
+                let (from, to) = (start.max(clip), (start + size).min(clip + clip_size));
+                let shows = if size > 0. {
+                    to > from
+                } else {
+                    start >= clip && start < clip + clip_size
+                };
+                shows.then_some((from, to))
+            };
+            let (left, right) = axis(self.x, self.width, x, width)?;
+            let (top, bottom) = axis(self.y, self.height, y, height)?;
+            Some((left, top, right, bottom))
+        }
+    }
+
+    /// A selection state with a participant at each of `layout`.
+    fn placed_participants(
+        layout: &[Placed],
+        cx: &mut gpui::App,
+    ) -> (WindowSelectionState, Vec<TextSelectionHandle>) {
+        let state = WindowSelectionState::default();
+        let handles = layout
+            .iter()
+            .enumerate()
+            .map(|(index, placed)| {
+                let handle = TextSelectionHandle::new(&format!("p{index}"), cx);
+                let bounds = placed.bounds();
+                state.register_quietly(
+                    &handle,
+                    TextSelectionRegistration::new(
+                        Hitbox {
+                            id: HitboxId::placeholder(),
+                            bounds,
+                            content_mask: ContentMask {
+                                bounds: placed.clip(),
+                            },
+                            behavior: HitboxBehavior::Normal,
+                        },
+                        bounds,
+                    )
+                    .with_document_order(placed.order)
+                    .with_text_bounds(vec![bounds]),
+                );
+                handle
+            })
+            .collect();
+        (state, handles)
+    }
+
+    /// The index in `handles` of the participant a pointer at `(x, y)` ends at.
+    fn ends_at(
+        state: &mut WindowSelectionState,
+        handles: &[TextSelectionHandle],
+        x: f32,
+        y: f32,
+        cx: &gpui::App,
+    ) -> Option<usize> {
+        let endpoint = state.endpoint(point(px(x), px(y)), None, None, cx);
+        let id = endpoint.entity_id()?;
+        handles.iter().position(|handle| handle.0.entity_id() == id)
+    }
+
+    /// Where a pointer at `(x, y)` ends, worked out apart from
+    /// [`WindowSelectionState::endpoint`]: by sorting instead of a single
+    /// pass, and with the ties spelled out.
+    fn modeled_end(layout: &[Placed], x: f32, y: f32) -> Option<usize> {
+        let bottom = |placed: &Placed| placed.y + placed.height;
+        let indexes = 0..layout.len();
+        // On a participant: the smallest, then the first.
+        if let Some(hit) = indexes
+            .clone()
+            .filter(|&i| {
+                let placed = &layout[i];
+                x >= placed.x && x < placed.x + placed.width && y >= placed.y && y < bottom(placed)
+            })
+            .min_by(|&a, &b| {
+                let area = |i: usize| layout[i].width * layout[i].height;
+                area(a)
+                    .total_cmp(&area(b))
+                    .then(layout[a].order.cmp(&layout[b].order))
+            })
+        {
+            return Some(hit);
+        }
+        let above: Vec<usize> = indexes.clone().filter(|&i| layout[i].y <= y).collect();
+        if above.is_empty() {
+            return indexes.min_by(|&a, &b| {
+                layout[a]
+                    .y
+                    .total_cmp(&layout[b].y)
+                    .then(layout[a].order.cmp(&layout[b].order))
+            });
+        }
+        let mut by_top = above.clone();
+        by_top.sort_by(|&a, &b| {
+            layout[b]
+                .y
+                .total_cmp(&layout[a].y)
+                .then(layout[a].order.cmp(&layout[b].order))
+        });
+        let lowest = by_top[0];
+        // What shows of each counts; of `lowest`, all of it when nothing does.
+        let lowest_placed = layout[lowest];
+        let (_, row_top, _, row_bottom) = lowest_placed.shown().unwrap_or((
+            lowest_placed.x,
+            lowest_placed.y,
+            lowest_placed.x + lowest_placed.width,
+            bottom(&lowest_placed),
+        ));
+        let shown: Vec<Option<(f32, f32, f32, f32)>> = layout.iter().map(Placed::shown).collect();
+        let row: Vec<usize> = above
+            .into_iter()
+            .filter(|&i| {
+                let Some((_, top, _, bottom)) = shown[i] else {
+                    return false;
+                };
+                let overlap = bottom.min(row_bottom) - top.max(row_top);
+                overlap >= (bottom - top).min(row_bottom - row_top) / 2.
+            })
+            .collect();
+        let left_of = |i: usize| shown[i].unwrap().0;
+        let right_of = |i: usize| shown[i].unwrap().2;
+        let top_of = |i: usize| shown[i].unwrap().1;
+        // Equals: the lowest participant first, then the lower, then the
+        // first in document order.
+        // Equals: the lowest participant first, then the lower, then the
+        // first in document order.
+        let rank = |i: usize| {
+            (
+                i != lowest,
+                std::cmp::Reverse(px(top_of(i))),
+                layout[i].order,
+            )
+        };
+        let best = |mut candidates: Vec<usize>, nearness: &dyn Fn(usize) -> f32| {
+            candidates.sort_by(|&a, &b| {
+                nearness(b)
+                    .total_cmp(&nearness(a))
+                    .then_with(|| rank(a).cmp(&rank(b)))
+            });
+            candidates.first().copied()
+        };
+        let under = best(
+            row.iter()
+                .copied()
+                .filter(|&i| left_of(i) <= x && x <= right_of(i))
+                .collect(),
+            &|_| 0.,
+        );
+        let left = best(
+            row.iter().copied().filter(|&i| right_of(i) < x).collect(),
+            &right_of,
+        );
+        let right = best(
+            row.iter().copied().filter(|&i| left_of(i) > x).collect(),
+            &|i| -left_of(i),
+        );
+        Some(match (under, left, right) {
+            (Some(under), _, _) => under,
+            (None, Some(left), Some(right)) => {
+                if layout[left].order < layout[right].order {
+                    left
+                } else {
+                    let to_left = x - right_of(left);
+                    let to_right = left_of(right) - x;
+                    if to_left < to_right || (to_left == to_right && rank(left) < rank(right)) {
+                        left
+                    } else {
+                        right
+                    }
+                }
+            }
+            (None, Some(only), None) | (None, None, Some(only)) => only,
+            (None, None, None) => lowest,
+        })
+    }
+
+    #[gpui::test]
+    fn a_drag_beside_a_row_ends_at_the_participant_it_reaches(cx: &mut TestAppContext) {
+        // (layout, pointer, the participant it ends at, what the case is)
+        let row = [
+            placed(50., 0., 100., 20., 0),
+            placed(150., 0., 100., 20., 1),
+            placed(250., 0., 100., 20., 2),
+            placed(50., 20., 100., 20., 3),
+            placed(150., 20., 100., 20., 4),
+            placed(250., 20., 100., 20., 5),
+        ];
+        let gaps = [
+            placed(0., 0., 80., 20., 0),
+            placed(100., 0., 80., 20., 1),
+            placed(200., 0., 80., 20., 2),
+        ];
+        let reversed = [
+            placed(200., 0., 80., 20., 0),
+            placed(100., 0., 80., 20., 1),
+            placed(0., 0., 80., 20., 2),
+        ];
+        // Two blocks of five lines side by side.
+        let columns = [placed(0., 0., 80., 50., 0), placed(100., 0., 80., 50., 1)];
+        // A card beside three rows that begin below its top.
+        let card = [
+            placed(0., 0., 80., 60., 0),
+            placed(100., 5., 80., 20., 1),
+            placed(100., 25., 80., 20., 2),
+            placed(100., 45., 80., 20., 3),
+        ];
+        // Large and small text on one baseline.
+        let baseline = [placed(0., 0., 100., 30., 0), placed(100., 12., 60., 14., 1)];
+        // One line overlapping the next by a pixel.
+        let overlapping = [placed(0., 0., 100., 21., 0), placed(0., 20., 100., 20., 1)];
+        let indented = [placed(20., 0., 100., 21., 0), placed(0., 20., 100., 20., 1)];
+        // A reply on the left, then a bubble on the right.
+        let chat = [
+            placed(0., 0., 200., 40., 0),
+            placed(300., 50., 100., 20., 1),
+        ];
+        let zero_height = [placed(0., 0., 100., 20., 0), placed(100., 10., 100., 0., 1)];
+        // Reversed, the left one a little lower.
+        let uneven = [placed(200., 0., 80., 20., 0), placed(100., 2., 80., 20., 1)];
+        // A narrow participant over the right part of a wide one.
+        let nested = [placed(0., 0., 150., 20., 0), placed(100., 0., 20., 20., 1)];
+        // Lines in a scroll area 60 high, a row under it level with the
+        // hidden third line, and the same with the area 40 high.
+        let scroll_area = |height: f32| {
+            let mut layout: Vec<Placed> = (0..6)
+                .map(|line| {
+                    placed(0., line as f32 * 30., 300., 30., line).clipped(0., 0., 300., height)
+                })
+                .collect();
+            layout.extend([
+                placed(0., height, 100., 30., 6),
+                placed(100., height, 100., 30., 7),
+            ]);
+            layout
+        };
+        let (scroll_area, short_scroll_area) = (scroll_area(60.), scroll_area(40.));
+        let scroll_area_alone = &scroll_area[..6];
+        // A row in a box 150 wide, and a clipped line beside a pane.
+        let clipped_row: Vec<Placed> = (0..4)
+            .map(|i| placed(i as f32 * 100., 0., 100., 30., i).clipped(0., 0., 150., 30.))
+            .collect();
+        let panes = [
+            placed(0., 0., 300., 30., 0).clipped(0., 0., 150., 30.),
+            placed(150., 2., 60., 30., 1),
+        ];
+        let flat_in = |clip_height: f32| {
+            [
+                placed(0., 0., 100., 20., 0),
+                placed(100., 10., 100., 0., 1).clipped(0., 0., 300., clip_height),
+            ]
+        };
+        let (flat_inside, flat_on_edge) = (flat_in(30.), flat_in(10.));
+        // Under the pointer's x, one shown from lower down than the lowest.
+        let shown_lower = [
+            placed(0., 5., 100., 30., 0).clipped(0., 12., 100., 100.),
+            placed(0., 10., 100., 20., 1),
+        ];
+        let cases: &[(&[Placed], (f32, f32), Option<usize>, &str)] = &[
+            (
+                &scroll_area,
+                (320., 75.),
+                Some(7),
+                "beside a row level with a hidden line",
+            ),
+            (
+                &short_scroll_area,
+                (500., 55.),
+                Some(7),
+                "beside a row under a cut line",
+            ),
+            (
+                scroll_area_alone,
+                (150., 120.),
+                Some(4),
+                "below a scroll area, its hidden line",
+            ),
+            (&clipped_row, (400., 15.), Some(1), "right of a clipped row"),
+            (
+                &panes,
+                (400., 15.),
+                Some(1),
+                "right of a pane beside a clipped line",
+            ),
+            (
+                &flat_inside,
+                (300., 10.),
+                Some(1),
+                "no height, inside its clip",
+            ),
+            (
+                &shown_lower,
+                (50., 40.),
+                Some(1),
+                "the lowest before one shown lower",
+            ),
+            (
+                &flat_on_edge,
+                (300., 10.),
+                Some(0),
+                "no height, on its clip's far edge",
+            ),
+            (&row, (360., 10.), Some(2), "right of the row"),
+            (&row, (500., 10.), Some(2), "far right of the row"),
+            (&row, (10., 10.), Some(0), "left of the row"),
+            (&row, (360., 30.), Some(5), "right of the second row"),
+            (&row, (10., 30.), Some(3), "left of the second row"),
+            (
+                &row,
+                (200., 100.),
+                Some(4),
+                "below the rows, under a participant",
+            ),
+            (&row, (500., 100.), Some(5), "below the rows, to the right"),
+            (&gaps, (90., 10.), Some(0), "gap after the first"),
+            (&gaps, (190., 10.), Some(1), "gap after the second"),
+            (&gaps, (190., 30.), Some(1), "below the gap"),
+            (
+                &reversed,
+                (195., 10.),
+                Some(0),
+                "reversed gap, nearer the right",
+            ),
+            (
+                &reversed,
+                (185., 10.),
+                Some(1),
+                "reversed gap, nearer the left",
+            ),
+            (&reversed, (400., 10.), Some(0), "right of a reversed row"),
+            (&reversed, (-10., 10.), Some(2), "left of a reversed row"),
+            (&columns, (95., 25.), Some(0), "between blocks of lines"),
+            (
+                &columns,
+                (99., 25.),
+                Some(0),
+                "between blocks, nearer the right",
+            ),
+            (
+                &card,
+                (90., 30.),
+                Some(0),
+                "beside a card, rows to its right",
+            ),
+            (
+                &card,
+                (300., 30.),
+                Some(2),
+                "right of the rows beside a card",
+            ),
+            (
+                &baseline,
+                (300., 20.),
+                Some(1),
+                "after small text on a baseline",
+            ),
+            (&baseline, (300., 5.), Some(0), "above the small text's top"),
+            (&overlapping, (200., 30.), Some(1), "a pixel of overlap"),
+            (
+                &indented,
+                (200., 30.),
+                Some(1),
+                "a pixel of overlap, indented",
+            ),
+            (&chat, (250., 60.), Some(1), "left of a bubble"),
+            (&chat, (250., 45.), Some(0), "above a bubble's top"),
+            (
+                &zero_height,
+                (300., 15.),
+                Some(1),
+                "a participant of no height",
+            ),
+            (
+                &uneven,
+                (190., 10.),
+                Some(1),
+                "midway in a reversed gap, the lower",
+            ),
+            (
+                &nested,
+                (200., 10.),
+                Some(0),
+                "the one whose right edge is nearest",
+            ),
+        ];
+        cx.update(|cx| {
+            for (layout, (x, y), expected, case) in cases {
+                let (mut state, handles) = placed_participants(layout, cx);
+                assert_eq!(
+                    ends_at(&mut state, &handles, *x, *y, cx),
+                    *expected,
+                    "{case}"
+                );
+                assert_eq!(modeled_end(layout, *x, *y), *expected, "model: {case}");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_drag_beside_a_row_skips_participants_out_of_the_selection(cx: &mut TestAppContext) {
+        let layout = [
+            placed(0., 0., 100., 20., 0),
+            placed(100., 0., 100., 20., 1),
+            placed(200., 0., 100., 20., 2),
+        ];
+        cx.update(|cx| {
+            let (mut state, handles) = placed_participants(&layout, cx);
+            let last = handles[2].0.entity_id();
+            state
+                .participants
+                .get_mut()
+                .get_mut(&last)
+                .unwrap()
+                .scrolled_out = Some(ScrolledOut::out_of(layout[0].bounds()));
+            assert_eq!(ends_at(&mut state, &handles, 400., 10., cx), Some(1));
+
+            let (mut state, handles) = placed_participants(&layout, cx);
+            state.active_scope = TextSelectionScopeId::from_raw(3);
+            let first = handles[0].0.entity_id();
+            let registration = &mut state.participants.get_mut().get_mut(&first).unwrap();
+            let bounds = registration.registration.bounds;
+            registration.registration = Rc::new(
+                TextSelectionRegistration::new(
+                    Hitbox {
+                        id: HitboxId::placeholder(),
+                        bounds,
+                        content_mask: ContentMask { bounds },
+                        behavior: HitboxBehavior::Normal,
+                    },
+                    bounds,
+                )
+                .with_scope(state.active_scope),
+            );
+            assert_eq!(
+                ends_at(&mut state, &handles, 400., 10., cx),
+                Some(0),
+                "only the participant in the active scope"
+            );
+        });
+    }
+
+    /// A random layout of participants, from `seed`.
+    fn random_layout(seed: &mut u64) -> Vec<Placed> {
+        let mut next = move || {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            *seed
+        };
+        let mut unit = || (next() % 10_000) as f32 / 10_000.;
+        let shape = (unit() * 6.) as u32;
+        let mut layout = Vec::new();
+        let mut y = unit() * 3.;
+        match shape {
+            // Rows of side by side participants, of uneven heights, tops a
+            // few pixels apart, fractional and overlapping, some reversed.
+            0..=2 => {
+                for _ in 0..1 + (unit() * 5.) as usize {
+                    let reversed = shape == 2 && unit() < 0.5;
+                    let count = 1 + (unit() * 4.) as usize;
+                    let mut x = unit() * 30.;
+                    let row_height = 10. + (unit() * 40.).round();
+                    let mut row = Vec::new();
+                    for _ in 0..count {
+                        let width = 20. + unit() * 120.;
+                        let height = (row_height * (0.5 + unit() * 0.5)).max(1.);
+                        let top = y + (row_height - height) * unit();
+                        row.push(placed(x, top, width, height, 0));
+                        x += width + (unit() * 30.).round() * (unit() < 0.7) as u8 as f32;
+                    }
+                    if reversed {
+                        row.reverse();
+                    }
+                    layout.extend(row);
+                    y += row_height - (unit() < 0.3) as u8 as f32 + (unit() * 20.).round();
+                }
+            }
+            // A card, with rows to its right.
+            3 => {
+                let height = 40. + unit() * 80.;
+                layout.push(placed(0., y, 80. + unit() * 40., height, 0));
+                let mut row_y = y + unit() * 10.;
+                while row_y < y + height + 20. {
+                    let row_height = 10. + unit() * 20.;
+                    layout.push(placed(140., row_y, 40. + unit() * 120., row_height, 0));
+                    row_y += row_height + (unit() * 8.).round();
+                }
+            }
+            // A conversation: each turn on the left or the right.
+            4 => {
+                for _ in 0..2 + (unit() * 5.) as usize {
+                    let width = 60. + unit() * 140.;
+                    let height = 15. + unit() * 60.;
+                    let x = if unit() < 0.5 { 0. } else { 400. - width };
+                    layout.push(placed(x, y, width, height, 0));
+                    y += height + (unit() * 16.).round();
+                }
+            }
+            // One column of blocks, indented or not.
+            _ => {
+                for _ in 0..1 + (unit() * 6.) as usize {
+                    let height = (unit() * 50.).round();
+                    layout.push(placed(
+                        (unit() * 3.).floor() * 20.,
+                        y,
+                        100. + unit() * 200.,
+                        height,
+                        0,
+                    ));
+                    y += height - (unit() < 0.2) as u8 as f32 + (unit() * 12.).round();
+                }
+            }
+        }
+        // Clips: a cut through, at the side, the half, or all of a few.
+        if unit() < 0.5 {
+            for _ in 0..1 + (unit() * 2.) as usize {
+                let start = (unit() * layout.len() as f32) as usize;
+                let end = (start + 1 + (unit() * 4.) as usize).min(layout.len());
+                let clipped = &layout[start..end];
+                let left = clipped
+                    .iter()
+                    .map(|placed| placed.x)
+                    .fold(f32::MAX, f32::min);
+                let top = clipped
+                    .iter()
+                    .map(|placed| placed.y)
+                    .fold(f32::MAX, f32::min);
+                let right = clipped
+                    .iter()
+                    .map(|placed| placed.x + placed.width)
+                    .fold(f32::MIN, f32::max);
+                let bottom = clipped
+                    .iter()
+                    .map(|placed| placed.y + placed.height)
+                    .fold(f32::MIN, f32::max);
+                let (width, height) = (right - left, bottom - top);
+                let clip = match (unit() * 4.) as u32 {
+                    0 => (left - 5., top, width + 10., (height * unit()).round()),
+                    1 => (left, top - 5., width * unit(), height + 10.),
+                    2 => (left, top + height * unit() / 2., width, height / 2.),
+                    _ => (left, bottom + 5., width, 10.),
+                };
+                for placed in &mut layout[start..end] {
+                    placed.clip = Some(clip);
+                }
+            }
+        }
+        // In document order, with a pair now and then sharing one.
+        let mut order = 0;
+        for placed in &mut layout {
+            placed.order = order;
+            if unit() < 0.9 {
+                order += 1;
+            }
+        }
+        layout
+    }
+
+    #[gpui::test]
+    fn a_drag_beside_random_rows_ends_where_the_model_does(cx: &mut TestAppContext) {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        cx.update(|cx| {
+            for _ in 0..600 {
+                let layout = random_layout(&mut seed);
+                let (mut state, handles) = placed_participants(&layout, cx);
+                let right = layout
+                    .iter()
+                    .map(|placed| placed.x + placed.width)
+                    .fold(0., f32::max);
+                let bottom = layout
+                    .iter()
+                    .map(|placed| placed.y + placed.height)
+                    .fold(0., f32::max);
+                for step in 0..40u32 {
+                    let x = -10. + (step % 8) as f32 * (right + 30.) / 7. + (step / 8) as f32 * 0.7;
+                    let y = -5. + (step * 37 % 41) as f32 * (bottom + 10.) / 40.;
+                    let ended = ends_at(&mut state, &handles, x, y, cx);
+                    let modeled = modeled_end(&layout, x, y);
+                    assert_eq!(
+                        ended.map(|i| layout[i].bounds()),
+                        modeled.map(|i| layout[i].bounds()),
+                        "at ({x}, {y}) in {layout:?}"
+                    );
+                }
+            }
+        });
     }
 }

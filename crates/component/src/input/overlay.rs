@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Entity, EntityId, Global, IntoElement, Subscription, Window};
+use gpui::{
+    AnyElement, App, Entity, EntityId, Global, IntoElement, SharedString, Subscription, Window,
+};
 use ropey::Rope;
 
 use super::{
@@ -16,12 +18,43 @@ use gpui_base::input::CompletionHighlighter;
 
 struct InputOverlayRegistry<M: OverlayMode> {
     hosts: HashMap<EntityId, InputOverlayHost<M>>,
+    /// The replacement of each input whose host is gone, for its next search
+    /// panel, with the subscription that drops it with the input.
+    replacements: HashMap<EntityId, (SharedString, Subscription)>,
 }
 
 impl<M: OverlayMode> InputOverlayRegistry<M> {
-    fn remove(id: EntityId, cx: &mut App) {
+    /// Drops the host of an input that shows no overlay.
+    fn dismiss(id: EntityId, cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        let Some(host) = cx.global_mut::<Self>().hosts.remove(&id) else {
+            return;
+        };
+        let replacement = host.search.read(cx).replacement(cx);
+        if !replacement.is_empty() {
+            cx.global_mut::<Self>()
+                .replacements
+                .insert(id, (replacement, host.released));
+        }
+    }
+
+    /// The replacement kept by [`Self::dismiss`], empty when there is none.
+    fn take_replacement(id: EntityId, cx: &mut App) -> SharedString {
+        if !cx.has_global::<Self>() {
+            return SharedString::default();
+        }
+        let kept = cx.global_mut::<Self>().replacements.remove(&id);
+        kept.map(|(replacement, _)| replacement).unwrap_or_default()
+    }
+
+    /// Drops everything kept for an input that was released.
+    fn release(id: EntityId, cx: &mut App) {
         if cx.has_global::<Self>() {
-            cx.global_mut::<Self>().hosts.remove(&id);
+            let registry = cx.global_mut::<Self>();
+            registry.hosts.remove(&id);
+            registry.replacements.remove(&id);
         }
     }
 }
@@ -30,6 +63,7 @@ impl<M: OverlayMode> Default for InputOverlayRegistry<M> {
     fn default() -> Self {
         Self {
             hosts: HashMap::default(),
+            replacements: HashMap::default(),
         }
     }
 }
@@ -37,7 +71,8 @@ impl<M: OverlayMode> Default for InputOverlayRegistry<M> {
 impl<M: OverlayMode> Global for InputOverlayRegistry<M> {}
 
 struct InputOverlayHost<M: OverlayMode> {
-    _subscriptions: [Subscription; 2],
+    _dismissed: Subscription,
+    released: Subscription,
     search: Entity<SearchPanel<M>>,
     search_signature: SearchSignature,
     /// The language-feature popovers. Only a code editor has them.
@@ -377,17 +412,19 @@ impl<M: OverlayMode> InputOverlayHost<M> {
 
     fn new(state: Entity<InputBaseState<M>>, window: &mut Window, cx: &mut App) -> Self {
         let id = state.entity_id();
+        let replacement = InputOverlayRegistry::<M>::take_replacement(id, cx);
         let dismissed = cx.observe(&state, move |state, cx| {
             if !Self::is_needed(state.read(cx), cx) {
-                InputOverlayRegistry::<M>::remove(id, cx);
+                InputOverlayRegistry::<M>::dismiss(id, cx);
             }
         });
         let released = cx.observe_release(&state, move |_, cx| {
-            InputOverlayRegistry::<M>::remove(id, cx);
+            InputOverlayRegistry::<M>::release(id, cx);
         });
         Self {
-            _subscriptions: [dismissed, released],
-            search: SearchPanel::new(state.clone(), window, cx),
+            _dismissed: dismissed,
+            released,
+            search: SearchPanel::new(state.clone(), replacement, window, cx),
             search_signature: SearchSignature::default(),
             lsp: M::build_lsp(&state, window, cx),
         }
@@ -479,7 +516,7 @@ pub(super) fn render_overlays<M: OverlayMode>(
 ) -> InputOverlays {
     M::install_action_handler(state, cx);
     if !InputOverlayHost::<M>::is_needed(state.read(cx), cx) {
-        InputOverlayRegistry::<M>::remove(state.entity_id(), cx);
+        InputOverlayRegistry::<M>::dismiss(state.entity_id(), cx);
         return InputOverlays::default();
     }
 
@@ -517,7 +554,7 @@ pub(super) fn replace_panel<M: OverlayMode>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, ParentElement, Render, SharedString, Styled, div};
+    use gpui::{AppContext as _, ParentElement, Render, Styled, div};
     use gpui_base::input::CodeActionItem;
     use gpui_base::input::DiagnosticEntry;
     use lsp_types::{CodeAction, CompletionItem, Hover, HoverContents, MarkedString};
@@ -635,6 +672,98 @@ mod tests {
                 assert_eq!(state.next_search_match(cx), Some(16..19));
             });
         });
+    }
+
+    #[gpui::test]
+    fn reopening_replace_keeps_the_replacement(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (probe, cx) = cx.add_window_view(|window, cx| OverlayProbe {
+            state: cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true)),
+        });
+        let state = probe.read_with(cx, |probe, _| probe.state.clone());
+        let open = |window: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| state.open_search(true, cx));
+            render_overlays(&state, window, cx);
+            replace_panel(&state, cx).unwrap()
+        };
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value("apple and apple", window, cx);
+                state.set_selected_range(0..5, cx);
+            });
+            let panel = open(window, cx);
+            let field = panel.read(cx).replace_input().clone();
+            field.update(cx, |field, cx| field.insert("pear", window, cx));
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.close_search(cx));
+            render_overlays(&state, window, cx);
+        });
+        cx.update(|window, cx| {
+            let panel = open(window, cx);
+            panel.update(cx, |panel, cx| panel.replace_all(window, cx));
+            assert_eq!(state.read(cx).value().as_ref(), "pear and pear");
+        });
+    }
+
+    /// The replacement is kept per input, only while the input lives, and an
+    /// emptied field stays empty.
+    #[gpui::test]
+    fn the_kept_replacement_belongs_to_its_input(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| OverlayProbe {
+            state: cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true)),
+        });
+        let editor = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true))
+            })
+        };
+        let toggle = |state: &Entity<crate::input::EditorState>,
+                      text: Option<&'static str>,
+                      cx: &mut gpui::VisualTestContext| {
+            let shown = cx.update(|window, cx| {
+                state.update(cx, |state, cx| state.open_search(true, cx));
+                render_overlays(state, window, cx);
+                let field = replace_panel(state, cx)
+                    .unwrap()
+                    .read(cx)
+                    .replace_input()
+                    .clone();
+                let shown = field.read(cx).value();
+                if let Some(text) = text {
+                    field.update(cx, |field, cx| field.set_value(text, window, cx));
+                }
+                shown
+            });
+            cx.update(|_, cx| state.update(cx, |state, cx| state.close_search(cx)));
+            cx.run_until_parked();
+            shown
+        };
+        let kept = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let registry = cx.global::<InputOverlayRegistry<crate::input::EditorMode>>();
+                (registry.hosts.len(), registry.replacements.len())
+            })
+        };
+
+        let (a, b) = (editor(cx), editor(cx));
+        assert_eq!(toggle(&a, Some("pear"), cx), "");
+        assert_eq!(toggle(&b, None, cx), "");
+        assert_eq!(kept(cx), (0, 1));
+        cx.update(|window, cx| {
+            a.update(cx, |state, cx| state.set_value("new text", window, cx));
+        });
+        assert_eq!(toggle(&a, None, cx), "pear");
+        assert_eq!(toggle(&a, Some(""), cx), "pear");
+        assert_eq!(kept(cx), (0, 0));
+        assert_eq!(toggle(&a, Some("plum"), cx), "");
+        assert_eq!(kept(cx), (0, 1));
+        drop(a);
+        cx.update(|_, _| {});
+        cx.run_until_parked();
+        assert_eq!(kept(cx), (0, 0));
     }
 
     /// A frame that changed nothing must not rebuild the popovers.

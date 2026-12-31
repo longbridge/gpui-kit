@@ -420,6 +420,7 @@ mod tests {
         state: Entity<TextViewState>,
         width: Pixels,
         selectable: bool,
+        align: gpui::TextAlign,
         shown: bool,
     }
 
@@ -453,6 +454,7 @@ mod tests {
             div()
                 .w(self.width)
                 .text_size(px(16.))
+                .text_align(self.align)
                 .when(self.shown, |this| this.child(view))
         }
     }
@@ -471,6 +473,7 @@ mod tests {
             state: cx.new(|cx| TextViewState::markdown(markdown, cx).hit_testable(true)),
             width,
             selectable: true,
+            align: gpui::TextAlign::Left,
             shown: true,
         });
         draw(cx);
@@ -598,6 +601,63 @@ mod tests {
         let at = |caret: Bounds<Pixels>| gpui::point(caret.left(), caret.center().y);
         assert_eq!(hit(&state, at(upper), cx), Some((wrap, Upstream, None)));
         assert_eq!(hit(&state, at(lower), cx), Some((wrap, Downstream, None)));
+    }
+
+    #[gpui::test]
+    fn aligned_wraps_hit_where_the_highlight_is_painted(cx: &mut TestAppContext) {
+        let text = "one two three four five six seven eight END";
+        let start = text.find("END").unwrap();
+        let width = px(137.);
+        let (root, state, cx) = setup(text, width, cx);
+        let color = gpui::hsla(0.23, 0.9, 0.43, 1.);
+        state.update(cx, |s, cx| {
+            s.set_range_highlights(
+                [crate::text::RangeHighlight::new(start..text.len(), color)],
+                cx,
+            )
+            .unwrap();
+        });
+        for align in [
+            gpui::TextAlign::Left,
+            gpui::TextAlign::Center,
+            gpui::TextAlign::Right,
+        ] {
+            root.update(cx, |r, cx| {
+                r.align = align;
+                cx.notify();
+            });
+            draw(cx);
+            let (x, y) = cx.update(|w, _| {
+                let background: gpui::Background = color.into();
+                let rect = w
+                    .painted_quads()
+                    .into_iter()
+                    .find(|q| q.background == background)
+                    .unwrap()
+                    .bounds;
+                (
+                    px(rect.left().0 / w.scale_factor()),
+                    px(rect.center().y.0 / w.scale_factor()),
+                )
+            });
+            let lower = caret(&state, start, Downstream, cx).unwrap();
+            let upper = caret(&state, start, Upstream, cx).unwrap();
+            assert!(upper.top() < lower.top());
+            assert!((lower.left() - x).abs() < px(1.1));
+            let at = |x, y, cx: &mut VisualTestContext| hit(&state, gpui::point(x, y), cx);
+            assert_eq!(at(x + px(0.25), y, cx), Some((start, Downstream, None)));
+            if align == gpui::TextAlign::Center {
+                assert_eq!(at(px(0.25), y, cx), Some((start, Downstream, None)));
+                assert_eq!(
+                    at(width - px(0.25), y, cx),
+                    Some((text.len(), Upstream, None))
+                );
+                assert_eq!(
+                    at(width - px(0.25), upper.center().y, cx),
+                    Some((start, Upstream, None))
+                );
+            }
+        }
     }
 
     #[gpui::test]

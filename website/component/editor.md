@@ -101,6 +101,13 @@ The outlines are on by default. `.match_brackets(false)` turns them off, and
 `set_match_brackets` changes that at runtime. Neither changes `brackets` or
 automatic closing.
 
+`.bracket_pair_colors(true)` colors matching bracket pairs by their nesting
+depth, cycling through the active theme's palette and marking unmatched brackets
+with the error color, while `set_bracket_pair_colors` toggles it at runtime. It
+is off by default, uses the same language `brackets` and code-context rules as
+`match_brackets`, and updates incrementally off the typing path (skipping
+documents larger than 2 MiB and lines longer than 10,000 bytes).
+
 This is the supported subset of Monaco-style language configuration, not a
 loader for Monaco JSON or Tree-sitter `.scm` files. Selection-surrounding and
 custom `onEnterRules` are not part of this interface yet.

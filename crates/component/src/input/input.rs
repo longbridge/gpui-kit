@@ -52,6 +52,64 @@ fn is_native_touch_selection(cx: &App) -> bool {
         .is_some_and(|native| native.0)
 }
 
+/// Resolves syntax styles from [`crate::highlighter::HighlightTheme`] and
+/// bracket pair colors from its syntax palette (`function`, `string`, `number`),
+/// falling back to the theme's base hues.
+struct ThemeHighlightStyles {
+    highlight: std::sync::Arc<crate::highlighter::HighlightTheme>,
+    base_hues: [Hsla; 3],
+    bracket_pair_colors: [Hsla; 3],
+}
+
+impl gpui_base::input::HighlightStyleResolver for ThemeHighlightStyles {
+    fn style(&self, name: &str) -> Option<gpui::HighlightStyle> {
+        self.highlight.style(name)
+    }
+
+    fn bracket_pair_colors(&self) -> &[Hsla] {
+        &self.bracket_pair_colors
+    }
+}
+
+/// Cache by highlight theme and base hues so repeated `Input` renders skip
+/// syntax color lookups and reuse the same `Arc`.
+fn editor_highlight_styles(theme: &crate::Theme) -> gpui_base::input::SharedHighlightStyleResolver {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<std::sync::Arc<ThemeHighlightStyles>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let base_hues = [theme.yellow, theme.magenta, theme.blue];
+    CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        if let Some(cached) = slot.as_ref()
+            && std::sync::Arc::ptr_eq(&cached.highlight, &theme.highlight_theme)
+            && cached.base_hues == base_hues
+        {
+            return cached.clone();
+        }
+
+        let color = |name: &str, fallback| {
+            theme
+                .highlight_theme
+                .style(name)
+                .and_then(|style| style.color)
+                .unwrap_or(fallback)
+        };
+        let [yellow, magenta, blue] = base_hues;
+        let next = std::sync::Arc::new(ThemeHighlightStyles {
+            highlight: theme.highlight_theme.clone(),
+            base_hues,
+            bracket_pair_colors: [
+                color("function", yellow),
+                color("string", magenta),
+                color("number", blue),
+            ],
+        });
+        *slot = Some(next.clone());
+        next
+    })
+}
+
 fn accessibility_role(
     is_multi_line: bool,
     content_type: Option<InputContentType>,
@@ -721,7 +779,7 @@ impl RenderOnce for Input {
                     info: cx.theme().highlight_theme.style.status.info(cx),
                     hint: cx.theme().highlight_theme.style.status.hint(cx),
                 },
-                highlight_styles: cx.theme().highlight_theme.clone(),
+                highlight_styles: editor_highlight_styles(cx.theme()),
                 editor_invisible: cx.theme().highlight_theme.style.editor_invisible,
                 editor_active_line: cx.theme().highlight_theme.style.editor_active_line,
                 editor_gutter_background: cx.theme().highlight_theme.style.editor_gutter_background,
@@ -2054,5 +2112,105 @@ mod tests {
             !cx.update(|window, cx| input_state.focus_handle(cx).is_focused(window)),
             "clicking a disabled input must not focus InputState"
         );
+    }
+
+    #[test]
+    fn editor_highlight_styles_reuses_arc_until_theme_changes() {
+        let theme_style = |hex: &str| -> crate::highlighter::ThemeStyle {
+            serde_json::from_value(serde_json::json!({ "color": hex })).unwrap()
+        };
+
+        // Default theme defines syntax colors for function, string, and number,
+        // which take precedence over the base hues.
+        let mut theme = crate::Theme::default();
+        let expected_default = [
+            theme
+                .highlight_theme
+                .style("function")
+                .and_then(|s| s.color)
+                .expect("default theme has syntax.function color"),
+            theme
+                .highlight_theme
+                .style("string")
+                .and_then(|s| s.color)
+                .expect("default theme has syntax.string color"),
+            theme
+                .highlight_theme
+                .style("number")
+                .and_then(|s| s.color)
+                .expect("default theme has syntax.number color"),
+        ];
+        let first = editor_highlight_styles(&theme);
+        let second = editor_highlight_styles(&theme);
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "repeated renders with an unchanged theme must reuse the cached Arc"
+        );
+        assert_eq!(first.bracket_pair_colors(), &expected_default);
+
+        // Changing a base hue leaves the palette unchanged when syntax colors are defined.
+        theme.colors.yellow = gpui::red();
+        let after_hue_change = editor_highlight_styles(&theme);
+        assert_eq!(after_hue_change.bracket_pair_colors(), &expected_default);
+
+        // Updating highlight_theme syntax colors invalidates the cache and uses the new palette.
+        let mut custom = (*theme.highlight_theme).clone();
+        custom.style.syntax.function = Some(theme_style("#112233"));
+        custom.style.syntax.string = Some(theme_style("#445566"));
+        custom.style.syntax.number = Some(theme_style("#778899"));
+        theme.highlight_theme = std::sync::Arc::new(custom);
+        let syntax_palette = [
+            gpui::rgb(0x112233).into(),
+            gpui::rgb(0x445566).into(),
+            gpui::rgb(0x778899).into(),
+        ];
+        let custom_resolved = editor_highlight_styles(&theme);
+        assert!(!std::sync::Arc::ptr_eq(&after_hue_change, &custom_resolved));
+        assert_eq!(custom_resolved.bracket_pair_colors(), &syntax_palette);
+        assert!(std::sync::Arc::ptr_eq(
+            &custom_resolved,
+            &editor_highlight_styles(&theme)
+        ));
+
+        // Partial syntax definitions fall back per slot to the theme's base hues.
+        let mut partial = (*theme.highlight_theme).clone();
+        partial.style.syntax.function = Some(theme_style("#112233"));
+        partial.style.syntax.string = None;
+        partial.style.syntax.number = None;
+        theme.highlight_theme = std::sync::Arc::new(partial);
+        let partial_resolved = editor_highlight_styles(&theme);
+        assert_eq!(
+            partial_resolved.bracket_pair_colors(),
+            &[
+                gpui::rgb(0x112233).into(),
+                theme.colors.magenta,
+                theme.colors.blue,
+            ]
+        );
+
+        // When syntax colors are absent, base hues are used and cache tracks their changes.
+        let mut empty_syntax = (*theme.highlight_theme).clone();
+        empty_syntax.style.syntax.function = None;
+        empty_syntax.style.syntax.string = None;
+        empty_syntax.style.syntax.number = None;
+        theme.highlight_theme = std::sync::Arc::new(empty_syntax);
+        let fallback_first = editor_highlight_styles(&theme);
+        assert_eq!(
+            fallback_first.bracket_pair_colors(),
+            &[theme.colors.yellow, theme.colors.magenta, theme.colors.blue]
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &fallback_first,
+            &editor_highlight_styles(&theme)
+        ));
+
+        theme.colors.yellow = gpui::green();
+        let fallback_updated = editor_highlight_styles(&theme);
+        assert!(!std::sync::Arc::ptr_eq(&fallback_first, &fallback_updated));
+        assert_eq!(fallback_updated.bracket_pair_colors()[0], gpui::green());
+        assert!(std::sync::Arc::ptr_eq(
+            &fallback_updated,
+            &editor_highlight_styles(&theme)
+        ));
     }
 }

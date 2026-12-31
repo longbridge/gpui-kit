@@ -106,7 +106,11 @@ impl<T: Clone> Stack<T> {
             for &i in &order {
                 let y1 = y0 + matrix[i][j];
                 stacks[i][j] = (y0, y1);
-                y0 = y1;
+                // Stack the next series on the last one that has a value, as
+                // D3 does for NaN, or one NaN would take all of them away.
+                if y1.is_finite() {
+                    y0 = y1;
+                }
             }
         }
 
@@ -189,5 +193,27 @@ mod tests {
         assert_eq!(series[2].key, "cherries");
         assert_eq!(series[2].points[0].y0, 30.0);
         assert_eq!(series[2].points[0].y1, 60.0);
+    }
+
+    #[test]
+    fn a_missing_value_leaves_the_series_above_it_in_the_stack() {
+        for missing in [f32::NAN, f32::INFINITY] {
+            let series = Stack::new()
+                .data([[10., missing, 30.], [15., 25., 35.]])
+                .keys(["0", "1", "2"])
+                .value(|d, key| d.get(key.parse::<usize>().ok()?).copied())
+                .series();
+            let point = |series_ix: usize, ix: usize| {
+                let point = &series[series_ix].points[ix];
+                (point.y0, point.y1)
+            };
+
+            assert_eq!(point(0, 0), (0., 10.));
+            // The missing value still has no top of its own.
+            assert_eq!(point(1, 0).0, 10.);
+            assert!(!point(1, 0).1.is_finite());
+            assert_eq!(point(2, 0), (10., 40.));
+            assert_eq!(point(2, 1), (40., 75.));
+        }
     }
 }
