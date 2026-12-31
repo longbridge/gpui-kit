@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     ops::{Range, RangeInclusive},
     rc::Rc,
+    sync::{Mutex, Weak},
 };
 
 use crate::{
@@ -12,8 +13,11 @@ use crate::{
 use gpui::{App, Bounds, EntityId, Hitbox, Pixels, Point, WeakEntity, Window};
 
 use super::{
-    TextViewState, hit_test::PaintedMarker, inline::InlineSelectionProjection,
-    inline_object::InlineObjectSelectionProjection, node::CustomBlockSelectionProjection,
+    TextViewState,
+    hit_test::PaintedMarker,
+    inline::{InlineSelectionProjection, InlineState},
+    inline_object::InlineObjectSelectionProjection,
+    node::CustomBlockSelectionProjection,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,20 +149,43 @@ impl PaintedHitTest {
 
 pub(super) enum CopyProjection {
     Text(InlineSelectionProjection),
+    OffscreenText {
+        source: Weak<Mutex<InlineState>>,
+        bounds: Bounds<Pixels>,
+    },
     InlineObject(InlineObjectSelectionProjection),
     CustomBlock(CustomBlockSelectionProjection),
 }
 
 impl CopyProjection {
     fn reset(&self) {
-        if let Self::Text(projection) = self {
-            projection.reset();
+        match self {
+            Self::Text(projection) => projection.reset(),
+            Self::OffscreenText { source, .. } => {
+                if let Some(source) = source.upgrade()
+                    && let Ok(mut state) = source.lock()
+                {
+                    state.selection = None;
+                }
+            }
+            _ => {}
         }
     }
 
     fn project(&self, start: Point<Pixels>, end: Point<Pixels>) {
         match self {
             Self::Text(projection) => projection.project(start, end),
+            Self::OffscreenText { source, bounds } => {
+                // Only a flow completely between the two endpoints can be
+                // selected without knowing the shaped glyph positions.
+                if start.y.min(end.y) <= bounds.top()
+                    && start.y.max(end.y) >= bounds.bottom()
+                    && let Some(source) = source.upgrade()
+                    && let Ok(mut state) = source.lock()
+                {
+                    state.selection = Some(crate::input::Selection::new(0, state.text.len()));
+                }
+            }
             Self::InlineObject(projection) => projection.project(start, end),
             Self::CustomBlock(projection) => projection.project(start, end),
         }
@@ -167,7 +194,7 @@ impl CopyProjection {
     /// Selects nothing: the selection started in a table cell this is not in.
     fn deselect(&self) {
         match self {
-            Self::Text(projection) => projection.reset(),
+            Self::Text(_) | Self::OffscreenText { .. } => self.reset(),
             Self::InlineObject(projection) => projection.deselect(),
             Self::CustomBlock(projection) => projection.deselect(),
         }
@@ -529,6 +556,11 @@ impl TextViewSelectionAdapter {
 
     pub(super) fn has_selection_snapshot(&self, cx: &App) -> bool {
         self.selection.snapshot(cx).is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn text_run_count(&self) -> usize {
+        self.frame.borrow().text_runs.len()
     }
 
     #[cfg(test)]
