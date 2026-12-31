@@ -607,3 +607,463 @@ fn drag(cx: &mut VisualTestContext, from: gpui_kit::Point<Pixels>, to: gpui_kit:
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
+
+/// Rows of selectable texts side by side, each in a box of its own, from
+/// `LEFT` across.
+struct TextRows {
+    rows: Vec<Vec<Entity<TextViewState>>>,
+    /// Space between two boxes on a row, and between two rows.
+    gap: Pixels,
+    reversed: bool,
+}
+
+impl TextRows {
+    const LEFT: f32 = 40.;
+    const BOX_WIDTH: f32 = 100.;
+    const ROW_HEIGHT: f32 = 30.;
+
+    fn new(rows: &[&[&str]], cx: &mut Context<Self>) -> Self {
+        Self {
+            rows: rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|text| cx.new(|cx| TextViewState::markdown(text, cx)))
+                        .collect()
+                })
+                .collect(),
+            gap: px(0.),
+            reversed: false,
+        }
+    }
+}
+
+impl Render for TextRows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .pl(px(Self::LEFT))
+            .flex()
+            .flex_col()
+            .gap(self.gap)
+            .children(self.rows.iter().map(|row| {
+                div()
+                    .flex()
+                    .when(self.reversed, |this| this.flex_row_reverse())
+                    .w(px(Self::BOX_WIDTH) * row.len() - self.gap)
+                    .min_h(px(Self::ROW_HEIGHT))
+                    .gap(self.gap)
+                    .children(row.iter().map(|text| {
+                        div()
+                            .w(px(Self::BOX_WIDTH) - self.gap)
+                            .child(TextView::new(text).selectable(true))
+                    }))
+            }))
+    }
+}
+
+fn setup_text_rows(
+    rows: &[&[&str]],
+    configure: impl FnOnce(&mut TextRows),
+    cx: &mut TestAppContext,
+) -> VisualTestContext {
+    cx.update(gpui_kit::init);
+    let (window, _) = common::open_window(cx, None, |_, cx| {
+        cx.new(|cx| {
+            let mut view = TextRows::new(rows, cx);
+            configure(&mut view);
+            view
+        })
+    });
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx
+}
+
+/// The text selected, its words joined by single spaces.
+fn selected_words(cx: &mut VisualTestContext) -> String {
+    window_selected_text(cx)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The words selected while a drag from `from` passes each of `to`.
+fn selected_words_on_the_way(
+    cx: &mut VisualTestContext,
+    from: gpui_kit::Point<Pixels>,
+    to: &[gpui_kit::Point<Pixels>],
+) -> Vec<String> {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let selected = to
+        .iter()
+        .map(|&position| {
+            cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            selected_words(cx)
+        })
+        .collect();
+    let last = to.last().copied().unwrap_or(from);
+    cx.simulate_mouse_up(last, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    selected
+}
+
+/// A point `x` from the left of the boxes, `rows` rows down.
+fn at(x: f32, rows: f32) -> gpui_kit::Point<Pixels> {
+    point(px(TextRows::LEFT + x), px(TextRows::ROW_HEIGHT * rows))
+}
+
+#[gpui_kit::test]
+fn a_drag_ending_beside_a_row_keeps_the_row_up_to_the_pointer(cx: &mut TestAppContext) {
+    let mut cx = setup_text_rows(
+        &[&["one", "two", "three"], &["four", "five", "six"]],
+        |_| {},
+        cx,
+    );
+
+    assert_eq!(
+        selected_words_on_the_way(
+            &mut cx,
+            at(1., 0.5),
+            &[at(245., 0.5), at(299., 0.5), at(320., 0.5), at(400., 0.5)]
+        ),
+        ["one two three"; 4],
+        "dragging right past the last text of the row"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(1., 0.5), &[at(320., 1.5)]),
+        ["one two three four five six"],
+        "dragging into the blank beside the second row"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(1., 0.5), &[at(150., 4.), at(320., 4.)]),
+        ["one two three four five", "one two three four five six"],
+        "dragging below the rows ends at the text above the pointer"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(1., 0.5), &[at(320., -1.)]),
+        [""],
+        "dragging above the rows ends at the first text"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(201., 0.5), &[at(-20., 0.5)]),
+        ["one two"],
+        "dragging left from the last text past the first"
+    );
+}
+
+#[gpui_kit::test]
+fn a_drag_ending_between_texts_keeps_the_text_before_the_gap(cx: &mut TestAppContext) {
+    let mut cx = setup_text_rows(
+        &[&["one", "two", "three"], &["four", "five", "six"]],
+        |view| view.gap = px(20.),
+        cx,
+    );
+
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(1., 0.5), &[at(90., 0.5), at(98., 0.5)]),
+        ["one", "one"],
+        "dragging right into the gap after the first text"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(201., 0.5), &[at(98., 0.5)]),
+        ["two"],
+        "dragging left into the gap before the second text"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(1., 0.5), &[at(190., 1.15), at(400., 1.15)]),
+        ["one two", "one two three"],
+        "dragging into the blank between the rows"
+    );
+}
+
+#[gpui_kit::test]
+fn a_drag_ending_beside_a_reversed_row_ends_at_the_nearest_text(cx: &mut TestAppContext) {
+    // From the left: three, two, one.
+    let mut cx = setup_text_rows(
+        &[&["one", "two", "three"]],
+        |view| {
+            view.gap = px(20.);
+            view.reversed = true;
+        },
+        cx,
+    );
+    let one = at(201., 0.5);
+
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, one, &[at(400., 0.5)]),
+        ["one"],
+        "dragging right past the end of the row"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, one, &[at(183., 0.5), at(95., 0.5), at(85., 0.5)]),
+        ["", "two", "two"],
+        "dragging left through the gaps"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, one, &[at(-20., 0.5)]),
+        ["two three"],
+        "dragging left past the start of the row"
+    );
+}
+
+#[gpui_kit::test]
+fn a_drag_beside_blocks_of_lines_ends_on_the_line_beside_it(cx: &mut TestAppContext) {
+    let mut cx = setup_text_rows(
+        &[&["a1\n\na2\n\na3\n\na4\n\na5", "b1\n\nb2\n\nb3\n\nb4\n\nb5"]],
+        |view| view.gap = px(20.),
+        cx,
+    );
+    let a1 = at(1., 0.05);
+
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, a1, &[at(82., 2.3), at(98., 2.3)]),
+        ["a1 a2", "a1 a2"],
+        "in the gap, nearer either block, the left block's lines up to the pointer"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, a1, &[at(300., 2.3)]),
+        ["a1 a2 b1 b2"],
+        "right of the right block, as on the end of its line there"
+    );
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, a1, &[at(300., 9.)]),
+        ["a1 a2 a3 a4 a5 b1 b2 b3 b4 b5"],
+        "below both blocks, to the right"
+    );
+}
+
+#[gpui_kit::test]
+fn a_press_beside_a_row_anchors_at_the_text_before_it(cx: &mut TestAppContext) {
+    let mut cx = setup_text_rows(&[&["one", "two", "three"]], |_| {}, cx);
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(360., 0.5), &[at(1., 0.5)]),
+        ["one two three"],
+        "pressing in the blank right of the row and dragging back"
+    );
+
+    cx.simulate_mouse_down(at(1., 0.5), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(1., 0.5), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_down(at(360., 0.5), MouseButton::Left, Modifiers::shift());
+    cx.simulate_mouse_up(at(360., 0.5), MouseButton::Left, Modifiers::shift());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        selected_words(&mut cx),
+        "one two three",
+        "a shift-click right of the row"
+    );
+}
+
+#[gpui_kit::test]
+fn a_word_drag_beside_a_row_extends_to_the_text_before_it(cx: &mut TestAppContext) {
+    let mut cx = setup_text_rows(&[&["one", "two", "three"]], |_| {}, cx);
+    cx.simulate_mouse_down(at(5., 0.5), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(5., 0.5), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        position: at(5., 0.5),
+        button: MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(selected_words(&mut cx), "one");
+    cx.simulate_mouse_move(at(360., 0.5), Some(MouseButton::Left), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(selected_words(&mut cx), "one two three");
+    cx.simulate_mouse_up(at(360., 0.5), MouseButton::Left, Modifiers::default());
+}
+
+#[gpui_kit::test]
+fn a_drag_beside_a_single_text_selects_it(cx: &mut TestAppContext) {
+    let mut cx = setup_text_rows(&[&["only"]], |_| {}, cx);
+    assert_eq!(
+        selected_words_on_the_way(&mut cx, at(1., 0.5), &[at(300., 0.5), at(300., 3.)]),
+        ["only", "only"]
+    );
+}
+
+/// Texts some of which an element clips.
+enum Clipped {
+    /// Lines 300 wide in a scroll area `height` high, then, `gap` below it,
+    /// a row of texts.
+    ScrollArea { height: f32, gap: f32 },
+    /// The same scroll area with nothing below it.
+    ScrollAreaAlone,
+    /// A row of texts in a box 150 wide that clips them.
+    Row,
+    /// A pane 150 wide clipping a line 300 wide, beside a pane whose text
+    /// starts 2 px lower.
+    Panes,
+}
+
+struct ClippedTexts {
+    clipped: Clipped,
+    lines: Vec<Entity<TextViewState>>,
+    row: Vec<Entity<TextViewState>>,
+}
+
+impl Render for ClippedTexts {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let text = |text: &Entity<TextViewState>, width: f32| {
+            div()
+                .flex_shrink_0()
+                .w(px(width))
+                .h(px(TextRows::ROW_HEIGHT))
+                .child(TextView::new(text).selectable(true))
+        };
+        let scroll_area = |height: f32| {
+            div()
+                .id("scroll-area")
+                .w(px(300.))
+                .h(px(height))
+                .overflow_y_scroll()
+                .children(self.lines.iter().map(|line| text(line, 300.)))
+        };
+        let view = div()
+            .size_full()
+            .pl(px(TextRows::LEFT))
+            .flex()
+            .items_start();
+        match self.clipped {
+            Clipped::ScrollArea { height, gap } => {
+                view.flex_col().child(scroll_area(height)).child(
+                    div()
+                        .pt(px(gap))
+                        .flex()
+                        .children(self.row.iter().map(|word| text(word, 100.))),
+                )
+            }
+            Clipped::ScrollAreaAlone => view.flex_col().child(scroll_area(60.)),
+            Clipped::Row => view.child(
+                div()
+                    .w(px(150.))
+                    .h(px(TextRows::ROW_HEIGHT))
+                    .overflow_hidden()
+                    .flex()
+                    .children(self.lines.iter().map(|line| text(line, 100.))),
+            ),
+            Clipped::Panes => view
+                .child(
+                    div()
+                        .w(px(150.))
+                        .h(px(TextRows::ROW_HEIGHT))
+                        .overflow_hidden()
+                        .child(text(&self.lines[0], 300.)),
+                )
+                .child(div().pt(px(2.)).child(text(&self.row[0], 60.))),
+        }
+    }
+}
+
+fn setup_clipped(clipped: Clipped, cx: &mut TestAppContext) -> VisualTestContext {
+    cx.update(gpui_kit::init);
+    let (window, _) = common::open_window(cx, None, |_, cx| {
+        cx.new(|cx| {
+            let mut texts = |texts: &[&str]| {
+                texts
+                    .iter()
+                    .map(|text| cx.new(|cx| TextViewState::markdown(text, cx)))
+                    .collect()
+            };
+            ClippedTexts {
+                clipped,
+                lines: texts(&["l0", "l1", "l2", "l3", "l4", "l5"]),
+                row: texts(&["foo", "bar"]),
+            }
+        })
+    });
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx
+}
+
+/// A point `x` from the left of the texts and `y` down.
+fn at_y(x: f32, y: f32) -> gpui_kit::Point<Pixels> {
+    point(px(TextRows::LEFT + x), px(y))
+}
+
+#[gpui_kit::test]
+fn a_drag_beside_a_row_under_a_scroll_area_leaves_its_hidden_lines_out(cx: &mut TestAppContext) {
+    // The row's tops level with a hidden line, a pixel lower, and the row
+    // right under a line cut in half.
+    for (height, gap, y) in [(60., 0., 76.), (60., 1., 76.), (40., 0., 55.)] {
+        let mut cx = setup_clipped(Clipped::ScrollArea { height, gap }, cx);
+        assert_eq!(
+            selected_words_on_the_way(
+                &mut cx,
+                at_y(1., y),
+                &[at_y(220., y), at_y(320., y), at_y(500., y)]
+            ),
+            ["foo bar"; 3],
+            "a scroll area {height} high, the row {gap} below it"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_drag_beside_a_clipped_row_ends_at_the_text_that_shows(cx: &mut TestAppContext) {
+    let mut row = setup_clipped(Clipped::Row, cx);
+    assert_eq!(
+        selected_words_on_the_way(&mut row, at_y(1., 15.), &[at_y(170., 15.), at_y(400., 15.)]),
+        ["l0 l1"; 2],
+        "past the clip, the text cut by it, not the one it hides"
+    );
+
+    let mut panes = setup_clipped(Clipped::Panes, cx);
+    assert_eq!(
+        selected_words_on_the_way(
+            &mut panes,
+            at_y(1., 15.),
+            &[at_y(230., 15.), at_y(400., 15.)]
+        ),
+        ["l0 foo"; 2],
+        "right of a pane beside a clipped line"
+    );
+}
+
+#[gpui_kit::test]
+fn a_drag_out_below_a_scroll_area_keeps_scrolling_its_lines_in(cx: &mut TestAppContext) {
+    let mut cx = setup_clipped(Clipped::ScrollAreaAlone, cx);
+    let mut selected = Vec::new();
+    cx.simulate_mouse_down(at_y(1., 15.), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    for position in [at_y(400., 45.), at_y(400., 70.), at_y(150., 120.)] {
+        cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        selected.push(selected_words(&mut cx));
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            selected.push(selected_words(&mut cx));
+        }
+    }
+    cx.simulate_mouse_up(at_y(150., 120.), MouseButton::Left, Modifiers::default());
+    let all = "l0 l1 l2 l3 l4 l5";
+    assert_eq!(
+        selected,
+        [
+            "l0 l1",
+            "l0 l1 l2",
+            "l0 l1 l2 l3",
+            "l0 l1 l2 l3 l4",
+            all,
+            all,
+            all,
+            all,
+            all,
+            all,
+            all,
+            all,
+        ],
+        "the lines it scrolls in join the selection, as before"
+    );
+}

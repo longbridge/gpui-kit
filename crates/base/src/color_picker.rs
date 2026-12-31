@@ -318,11 +318,12 @@ impl ColorPickerState {
 
     /// Drops the transient preview, restoring the committed color.
     pub fn clear_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview == self.value {
-            return;
-        }
+        // The preview can equal the value while the hex field holds an
+        // unfinished color, or the sliders one that was typed earlier.
         self.preview = self.value;
         self.write_hex_input(self.value, window, cx);
+        self.sliders
+            .write(self.value.unwrap_or(NO_COLOR), window, cx);
         cx.notify();
     }
 
@@ -965,6 +966,34 @@ mod tests {
         });
         state.read_with(cx, |state, _| {
             assert_eq!(state.displayed_color(), Some(committed));
+        });
+    }
+
+    #[gpui::test]
+    fn dropping_a_typed_hex_returns_the_sliders_to_the_committed_color(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        let committed = hsla(0., 1., 0.5, 1.);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value(committed, window, cx));
+            let input = state.read(cx).hex_input().clone();
+            input.update(cx, |input, cx| {
+                input.set_value("#0000FF", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        });
+        cx.update(|window, cx| {
+            let sliders = state.read(cx).sliders().clone();
+            assert_ne!(sliders.read(cx), committed);
+            state.update(cx, |state, cx| state.clear_preview(window, cx));
+            assert_eq!(sliders.read(cx), committed);
+
+            // Moving one slider changes the committed color, not the typed one.
+            sliders.alpha().update(cx, |slider, cx| {
+                slider.step_thumb(false, -0.5, window, cx);
+            });
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.value(), Some(hsla(0., 1., 0.5, 0.5)));
         });
     }
 

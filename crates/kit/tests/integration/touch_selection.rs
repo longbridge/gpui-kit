@@ -423,6 +423,57 @@ fn end_handle_drags_the_text_view_selection_with_a_mouse(cx: &mut TestAppContext
     .unwrap();
 }
 
+/// Three texts side by side on one row.
+struct Row {
+    texts: Vec<Entity<TextViewState>>,
+}
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("row")
+            .test_support()
+            .p_4()
+            .flex()
+            .children(self.texts.iter().map(|text| {
+                div()
+                    .w(px(100.))
+                    .child(TextView::new(text).selectable(true))
+            }))
+    }
+}
+
+#[gpui_kit::test]
+fn end_handle_dragged_beside_a_row_keeps_the_row(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle = common::open_window(cx, None, |_, cx| {
+        cx.new(|cx| Row {
+            texts: ["one", "two", "three"]
+                .into_iter()
+                .map(|text| cx.new(|cx| TextViewState::markdown(text, cx)))
+                .collect(),
+        })
+    })
+    .0;
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find("row").bounds();
+        long_press(window, cx, point(row.left() + px(24.), row.top() + px(26.)));
+        assert_eq!(TextSelection::selected_text(window, cx).trim(), "one");
+        let snapshot = TextSelection::touch_selection(window, cx).expect("handles are shown");
+        let start = end_knob(&snapshot);
+        window.drag(start, point(row.left() + px(400.), start.y), cx);
+        assert_eq!(
+            TextSelection::selected_text(window, cx)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            "one two three"
+        );
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn a_handle_stops_at_the_other_end_instead_of_collapsing_the_selection(cx: &mut TestAppContext) {
     let handle = screen(cx);

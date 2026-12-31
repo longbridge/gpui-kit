@@ -1488,7 +1488,7 @@ mod tests {
         for (html, markdown) in [
             (
                 r#"<p><a href="x"><img src="a.png"></a> <img src="b.png"> text</p>"#,
-                "![](a.png) ![](b.png) text",
+                "[![](a.png)](x) ![](b.png) text",
             ),
             (
                 r#"<blockquote>One <img src="a.png"> two</blockquote>"#,
@@ -1496,7 +1496,7 @@ mod tests {
             ),
             (
                 r#"<ul><li><a href="x"><img src="a.png"></a></li></ul>"#,
-                "- ![](a.png)",
+                "- [![](a.png)](x)",
             ),
         ] {
             let document = super::parse(html, &mut NodeContext::default()).unwrap();

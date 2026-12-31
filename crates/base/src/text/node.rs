@@ -905,6 +905,74 @@ impl BlockNode {
             | BlockNode::Unknown { .. } => {}
         }
     }
+
+    /// Takes the address and title of each reference link from `other`, the
+    /// same block parsed again. A reference link is drawn with those of its
+    /// definition, never its own, so what was laid out for the block holds.
+    ///
+    /// Returns whether a link changed.
+    pub(super) fn take_reference_links(&mut self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                BlockNode::Root { children, .. },
+                BlockNode::Root {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::Blockquote { children, .. },
+                BlockNode::Blockquote {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::Surface { children, .. },
+                BlockNode::Surface {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::List { children, .. },
+                BlockNode::List {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::ListItem { children, .. },
+                BlockNode::ListItem {
+                    children: others, ..
+                },
+            ) => children
+                .iter_mut()
+                .zip(others)
+                .fold(false, |changed, (child, other)| {
+                    child.take_reference_links(other) | changed
+                }),
+            (BlockNode::Paragraph(paragraph), BlockNode::Paragraph(other))
+            | (
+                BlockNode::Heading {
+                    children: paragraph,
+                    ..
+                },
+                BlockNode::Heading {
+                    children: other, ..
+                },
+            ) => paragraph.take_reference_links(other),
+            (BlockNode::Table(table), BlockNode::Table(other)) => {
+                let cells = table.children.iter_mut().flat_map(|row| &mut row.children);
+                let others = other.children.iter().flat_map(|row| &row.children);
+                let changed = cells.zip(others).fold(false, |changed, (cell, other)| {
+                    cell.children.take_reference_links(&other.children) | changed
+                });
+                if changed {
+                    // Its Markdown has the addresses.
+                    table.table_data_cache = TableDataCache::default();
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
 }
 
 #[allow(unused)]
@@ -1261,6 +1329,48 @@ fn fenced_code(lang: &str, code: &str) -> String {
     format!("{fence}{lang}\n{code}\n{fence}")
 }
 
+/// What a link or an image has between its parentheses. A space or an unpaired
+/// parenthesis would end the address early, and a backslash can escape what
+/// follows it, so such a `url` goes in angle brackets.
+fn link_target(url: &str, title: Option<&SharedString>) -> String {
+    let mut open = 0usize;
+    let ends_early = url.chars().any(|c| match c {
+        '(' => {
+            open += 1;
+            false
+        }
+        ')' if open > 0 => {
+            open -= 1;
+            false
+        }
+        _ => matches!(c, ')' | ' ' | '\\') || c.is_ascii_control(),
+    }) || open > 0
+        || url.starts_with('<')
+        // Without an address the title would be read as one.
+        || (url.is_empty() && title.is_some());
+    let mut target = String::new();
+    if ends_early {
+        target.push('<');
+        for c in url.chars() {
+            match c {
+                // Not even angle brackets can hold a line break.
+                '\n' => target.push_str("%0A"),
+                '\r' => target.push_str("%0D"),
+                '\\' | '<' | '>' => target.extend(['\\', c]),
+                _ => target.push(c),
+            }
+        }
+        target.push('>');
+    } else {
+        target.push_str(url);
+    }
+    if let Some(title) = title {
+        let title = title.replace('\\', "\\\\").replace('"', "\\\"");
+        target.push_str(&format!(" \"{title}\""));
+    }
+    target
+}
+
 /// Wrap `text` with the Markdown syntax implied by `mark`.
 ///
 /// This mirrors the per-mark formatting in [`Paragraph::to_markdown`] but
@@ -1270,6 +1380,20 @@ fn fenced_code(lang: &str, code: &str) -> String {
 pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
     if text.is_empty() {
         return String::new();
+    }
+
+    // `**` and its like neither open before white space nor close after it, so
+    // white space at the edges, as in half a bold phrase, stays outside.
+    let content = text.trim();
+    if content.len() < text.len() && (mark.bold || mark.italic || mark.strikethrough) && !mark.code
+    {
+        let start = text.len() - text.trim_start().len();
+        return format!(
+            "{}{}{}",
+            &text[..start],
+            wrap_with_mark(content, mark),
+            &text[start + content.len()..]
+        );
     }
 
     let mut out = text.to_string();
@@ -1300,10 +1424,7 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
         out = format!("=={}==", out);
     }
     if let Some(link) = &mark.link {
-        out = match &link.title {
-            Some(title) => format!("[{}]({} \"{}\")", out, link.url, title),
-            None => format!("[{}]({})", out, link.url),
-        };
+        out = format!("[{}]({})", out, link_target(&link.url, link.title.as_ref()));
     }
     out
 }
@@ -1544,14 +1665,21 @@ fn emit_run(
     selected
 }
 
-/// The Markdown source for an inline image, e.g. `![alt](url "title")`.
+/// The Markdown source for an inline image, e.g. `![alt](url "title")`, inside
+/// its link when it has one.
 fn image_markdown(image: &ImageNode) -> String {
     let alt = image.alt.clone().unwrap_or_default();
-    let title = image
-        .title
-        .clone()
-        .map_or(String::new(), |title| format!(" \"{}\"", title));
-    format!("![{}]({}{})", alt, image.url, title)
+    let markdown = format!(
+        "![{}]({})",
+        alt,
+        link_target(&image.url, image.title.as_ref())
+    );
+    match &image.link {
+        Some(link) if !link.url.is_empty() => {
+            wrap_with_mark(&markdown, &TextMark::default().link(link.clone()))
+        }
+        _ => markdown,
+    }
 }
 
 /// Reconstruct the Markdown source for the `selection` sub-range of a text run
@@ -1683,10 +1811,11 @@ fn list_selected_source(
         };
         let child_indent = format!("{}{}", indent, " ".repeat(marker.len()));
 
-        // Split the item into its own content and any nested lists, so the
-        // nested lists can be indented under the content.
+        // Split the item into its own content and what starts with its first
+        // nested list, so the nested lists can be indented under the content.
         let mut content = String::new();
         let mut nested = String::new();
+        let mut below_text = false;
         for sub in item_children {
             if let BlockNode::List {
                 children: sub_children,
@@ -1695,14 +1824,29 @@ fn list_selected_source(
                 ..
             } = sub
             {
-                nested.push_str(&list_selected_source(
-                    sub_children,
-                    *sub_ordered,
-                    *sub_start,
-                    &child_indent,
-                ));
-            } else {
+                let list =
+                    list_selected_source(sub_children, *sub_ordered, *sub_start, &child_indent);
+                // `3.` right below a line of text would continue that line.
+                if below_text && !list.is_empty() {
+                    nested.push('\n');
+                }
+                below_text = false;
+                nested.push_str(&list);
+            } else if nested.is_empty() {
                 content.push_str(&sub.text_by_kind(BlockTextKind::SelectedSource));
+            } else {
+                // Text below a nested list stays below it, after a blank line:
+                // without one it would continue the last nested item.
+                let below = sub.text_by_kind(BlockTextKind::SelectedSource);
+                for (ix, line) in below.trim_end_matches('\n').lines().enumerate() {
+                    if ix == 0 {
+                        nested.push('\n');
+                    }
+                    nested.push_str(&child_indent);
+                    nested.push_str(line);
+                    nested.push('\n');
+                    below_text = true;
+                }
             }
         }
         let content = content.trim_end_matches('\n');
@@ -1840,8 +1984,10 @@ pub struct Paragraph {
 /// A clone carries what was cached so far: the cached value is a pure
 /// function of the children and the style it is keyed on, a clone has the
 /// same children, and every mutation of the children replaces the cache
-/// (`invalidate_render_cache`). Streaming reparses deep-clone the document on
-/// every append, and an empty clone made every paragraph rebuild.
+/// (`invalidate_render_cache`), but for the address of a reference link
+/// ([`BlockNode::take_reference_links`]), which each render resolves again.
+/// Streaming reparses deep-clone the document on every append, and an empty
+/// clone made every paragraph rebuild.
 #[derive(Default)]
 pub(super) struct ParagraphRenderCache {
     /// The plain (text-only) path's render.
@@ -2315,6 +2461,33 @@ impl Paragraph {
         text
     }
 
+    /// See [`BlockNode::take_reference_links`].
+    fn take_reference_links(&mut self, other: &Self) -> bool {
+        fn take(link: &mut Option<LinkMark>, other: &Option<LinkMark>) -> bool {
+            let (Some(link), Some(other)) = (link, other) else {
+                return false;
+            };
+            let changed = link.identifier.is_some()
+                && link.identifier == other.identifier
+                && (link.url != other.url || link.title != other.title);
+            if changed {
+                *link = other.clone();
+            }
+            changed
+        }
+
+        let mut changed = false;
+        for (child, other) in self.children.iter_mut().zip(&other.children) {
+            for ((_, mark), (_, other)) in child.marks.iter_mut().zip(&other.marks) {
+                changed |= take(&mut mark.link, &other.link);
+            }
+            if let (Some(image), Some(other)) = (&mut child.image, &other.image) {
+                changed |= take(&mut image.link, &other.link);
+            }
+        }
+        changed
+    }
+
     /// Synchronously clear the selection stored in every inline state.
     ///
     /// Mirrors the [`selected_text`](Self::selected_text) traversal.
@@ -2360,9 +2533,10 @@ pub struct Table {
 ///
 /// A clone carries what was cached so far: a parsed table does not change
 /// after parsing (cell mutations only touch selection state, which
-/// [`TableData`] does not read), so a clone has the same data. Streaming
-/// reparses deep-clone the document on every append, and an empty clone made
-/// every table rebuild.
+/// [`TableData`] does not read), so a clone has the same data.
+/// [`BlockNode::take_reference_links`] is the exception, and starts it over.
+/// Streaming reparses deep-clone the document on every append, and an empty
+/// clone made every table rebuild.
 #[derive(Default)]
 pub(crate) struct TableDataCache(Mutex<Option<Arc<TableData>>>);
 
@@ -2593,8 +2767,9 @@ impl Table {
     /// [`Self::table_data`], built on the first render and reused by later
     /// ones: serializing every cell and the whole table back to Markdown on
     /// every scroll or stream frame is wasted work, and a parsed table does
-    /// not change after parsing (a reparse builds a new one).
-    fn cached_table_data(&self) -> Arc<TableData> {
+    /// not change after parsing (a reparse builds a new one, or starts the
+    /// cache over).
+    pub(super) fn cached_table_data(&self) -> Arc<TableData> {
         if let Ok(cache) = self.table_data_cache.0.lock()
             && let Some(cached) = cache.as_ref()
         {
@@ -6579,6 +6754,32 @@ mod tests {
     }
 
     #[test]
+    fn reconstruct_markdown_leaves_white_space_outside_the_emphasis() {
+        let text = "see the whole phrase now";
+        let copy =
+            |mark: TextMark, selection| reconstruct_markdown(text, &[(4..20, mark)], selection);
+        assert_eq!(copy(TextMark::default().bold(), 0..8), "see **the** ");
+        assert_eq!(
+            copy(TextMark::default().bold(), 7..24),
+            " **whole phrase** now"
+        );
+        assert_eq!(copy(TextMark::default().bold(), 7..8), " ");
+        assert_eq!(
+            copy(TextMark::default().bold().italic(), 0..14),
+            "see ***the whole*** "
+        );
+        assert_eq!(
+            copy(TextMark::default().strikethrough(), 0..8),
+            "see ~~the~~ "
+        );
+        // White space inside a code span is part of the code.
+        assert_eq!(
+            copy(TextMark::default().bold().code(), 0..8),
+            "see **`the `**"
+        );
+    }
+
+    #[test]
     fn reconstruct_markdown_nested_bold_italic() {
         // A single run marked both bold and italic (as produced by `**_x_**`).
         let mark = TextMark::default().bold().italic();
@@ -6984,6 +7185,45 @@ mod tests {
         assert_eq!(
             list.selected_text(SelectionFormat::Source),
             "- one\n  - nested\n- two\n"
+        );
+    }
+
+    #[test]
+    fn list_selected_source_keeps_text_below_a_nested_list() {
+        let list = |start: Option<u32>, items: Vec<Vec<BlockNode>>| BlockNode::List {
+            ordered: start.is_some(),
+            start,
+            span: None,
+            children: items
+                .into_iter()
+                .map(|children| BlockNode::ListItem {
+                    children,
+                    spread: false,
+                    checked: None,
+                    task_marker: None,
+                    span: None,
+                })
+                .collect(),
+        };
+        let paragraph = |text: &str| BlockNode::Paragraph(selected_paragraph(text));
+        let steps = list(
+            Some(1),
+            vec![
+                vec![
+                    paragraph("Install"),
+                    list(
+                        None,
+                        vec![vec![paragraph("macOS")], vec![paragraph("Linux")]],
+                    ),
+                    paragraph("Then restart."),
+                    list(Some(3), vec![vec![paragraph("Log in")]]),
+                ],
+                vec![paragraph("Done")],
+            ],
+        );
+        assert_eq!(
+            steps.selected_text(SelectionFormat::Source),
+            "1. Install\n   - macOS\n   - Linux\n\n   Then restart.\n\n   3. Log in\n2. Done\n"
         );
     }
 
@@ -7491,6 +7731,25 @@ mod tests {
         assert_eq!(paragraph.to_markdown(), "mc<sup>2</sup> H<sub>2</sub>O\n\n");
     }
 
+    #[test]
+    fn paragraph_to_markdown_keeps_link_addresses_and_titles_whole() {
+        for source in [
+            "Open [the report](<my report.pdf>) now",
+            "Open [the report](<report(1.pdf>) now",
+            "Open [the report](<report)1(.pdf> \"Draft\") now",
+            "Open [the report](report_(1).pdf) now",
+            "Open [the report](report.pdf \"The \\\"final\\\" one\") now",
+            "Open [the report](<> \"Draft\") now",
+            "Look ![at this](<my shot.png> \"A \\\"shot\\\"\") now",
+            r#"Open [the report](<C:\\My Docs\\_a\\> "a\\\"b") now"#,
+        ] {
+            let document =
+                crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.blocks[0].to_markdown(), source);
+        }
+        assert_eq!(link_target("a\nb", None), "<a%0Ab>");
+    }
+
     /// Every mark round-trips, including the two Markdown has no plain syntax
     /// for.
     #[test]
@@ -7714,6 +7973,35 @@ mod tests {
                 crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
             assert_eq!(&document.to_markdown(), source);
         }
+    }
+
+    #[test]
+    fn copied_image_keeps_its_link() {
+        let source = "Build [![passing](badge.svg)](https://example.com/ci) on main";
+        let document =
+            crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.blocks[0].to_markdown(), source);
+
+        // The same for a selection from the text before the image to the text after it.
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        for (state, text) in [
+            (&paragraph.children[1].state, "Build "),
+            (&paragraph.state, " on main"),
+        ] {
+            let mut state = state.lock().unwrap();
+            state.set_text(text.into());
+            state.selection = Some((0..text.len()).into());
+        }
+        assert_eq!(paragraph.selected_source(), source);
+
+        // A reference link keeps its label where a title goes. That is none.
+        let source = "Build [![passing](badge.svg)][ci]\n\n[ci]: https://example.com/ci";
+        let document =
+            crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+        let copied = document.blocks[0].to_markdown();
+        assert!(!copied.contains("\"ci\""), "{copied}");
     }
 
     #[test]

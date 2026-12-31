@@ -241,6 +241,9 @@ impl RenderOnce for Radio {
                 div()
                     .relative()
                     .size(indicator_size)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     // Center on the first 1.25em line, including when the label wraps.
                     .when(has_content, |this| this.mt(indicator_offset))
                     .flex_shrink_0()

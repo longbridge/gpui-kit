@@ -34,7 +34,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
     TextViewDefaults, TextViewStyle,
-    caret::{PaintedLines, whole_caret_at, whole_index_at, whole_position_for_caret},
+    caret::{PaintedLines, whole_caret_at, whole_position_for_caret},
     document::{NodeRenderOptions, PrevBlock, flow_position},
     editor_seam::{self, EditorSink},
     format::markdown,
@@ -309,10 +309,11 @@ struct Collector {
 }
 
 impl EditorSink for Collector {
-    fn report(&self, key: u64, layout: &TextLayout) {
-        self.pieces
-            .borrow_mut()
-            .insert(key, vec![Piece::Whole(LayoutSnapshot::new(layout))]);
+    fn report(&self, key: u64, layout: &TextLayout, alignment: gpui::TextAlign) {
+        self.pieces.borrow_mut().insert(
+            key,
+            vec![Piece::Whole(LayoutSnapshot::new(layout, alignment))],
+        );
     }
 
     fn begin_pieces(&self, key: u64) {
@@ -326,7 +327,7 @@ impl EditorSink for Collector {
             .or_default()
             .push(Piece::Text {
                 start,
-                layout: LayoutSnapshot::new(layout),
+                layout: LayoutSnapshot::new(layout, gpui::TextAlign::Left),
             });
     }
 
@@ -354,6 +355,7 @@ impl EditorSink for Collector {
 /// Copy mutable frame state, sharing only immutable shaped lines.
 #[derive(Clone)]
 struct LayoutSnapshot {
+    alignment: gpui::TextAlign,
     bounds: Bounds<Pixels>,
     len: usize,
     line_height: Pixels,
@@ -362,8 +364,9 @@ struct LayoutSnapshot {
 }
 
 impl LayoutSnapshot {
-    fn new(layout: &TextLayout) -> Self {
+    fn new(layout: &TextLayout, alignment: gpui::TextAlign) -> Self {
         Self {
+            alignment,
             bounds: layout.bounds(),
             len: layout.len(),
             line_height: layout.line_height(),
@@ -386,6 +389,10 @@ impl LayoutSnapshot {
     }
 
     fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
+        if self.alignment != gpui::TextAlign::Left {
+            // GPUI places a shared wrap index at the end of the upper row.
+            return whole_position_for_caret(self, Caret::upstream(index));
+        }
         let mut origin = self.bounds.origin;
         let mut start = 0;
         for line in &self.lines {
@@ -402,6 +409,9 @@ impl LayoutSnapshot {
 }
 
 impl PaintedLines for LayoutSnapshot {
+    fn alignment(&self) -> gpui::TextAlign {
+        self.alignment
+    }
     fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
     }
@@ -594,13 +604,13 @@ impl LeafGeometry {
     /// round to the nearer side, unlike `TextLayout::index_for_position`.
     pub fn index_for_position(&self, at: Point<Pixels>) -> usize {
         if let Some(layout) = self.whole() {
-            return whole_index_at(layout, at);
+            return whole_caret_at(layout, at).index;
         }
         let Some(piece) = self.hit_piece(at) else {
             return 0;
         };
         let index = match piece {
-            Piece::Whole(layout) => whole_index_at(layout, at),
+            Piece::Whole(layout) => whole_caret_at(layout, at).index,
             // Fragments are one line: take the caret position nearest to the
             // point (`closest_index_for_position` rounds up at an exact
             // boundary inside scaled code text).
@@ -834,6 +844,7 @@ mod tests {
         decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>>,
         out: Geometries,
         width: Pixels,
+        alignment: gpui::TextAlign,
         sink: Option<Rc<dyn EditorSink>>,
         render_context: Option<RenderContext>,
     }
@@ -856,7 +867,13 @@ mod tests {
                 })
                 .collect();
             Probe {
-                child: Some(div().w(self.width).children(children).into_any_element()),
+                child: Some(
+                    div()
+                        .w(self.width)
+                        .text_align(self.alignment)
+                        .children(children)
+                        .into_any_element(),
+                ),
                 decorations: self.decorations.clone(),
                 out: self.out.clone(),
                 sink: self.sink.clone(),
@@ -892,6 +909,7 @@ mod tests {
                 decorations,
                 out,
                 width,
+                alignment: gpui::TextAlign::Left,
                 sink: None,
                 render_context: None,
             }
@@ -942,6 +960,7 @@ mod tests {
                     decorations: HashMap::new(),
                     out,
                     width: px(300.),
+                    alignment: gpui::TextAlign::Left,
                     sink: None,
                     render_context: Some(
                         RenderContext::from_app(cx)
@@ -1042,6 +1061,46 @@ mod tests {
         // Cells of one row share a line; the second column sits to the right.
         assert_eq!(top(4), top(5));
         assert!(geometries[&5].bounds().left() > geometries[&4].bounds().right() - px(1.));
+    }
+
+    #[gpui::test]
+    fn a_right_aligned_leaf_places_the_caret_at_its_decoration(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let out = Geometries::default();
+        let color = gpui::hsla(0.23, 0.9, 0.43, 1.);
+        let (_, cx) = cx.add_window_view({
+            let out = out.clone();
+            move |_, _| Host {
+                blocks: vec![BlockNode::Paragraph(plain("word").with_leaf_key(1))],
+                extensions: Default::default(),
+                decorations: HashMap::from([(1, vec![(0..4, color)])]),
+                out,
+                width: px(200.),
+                alignment: gpui::TextAlign::Right,
+                sink: None,
+                render_context: None,
+            }
+        });
+        settle(cx);
+        let left = cx.update(|w, _| {
+            let background: gpui::Background = color.into();
+            let rect = w
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.background == background)
+                .unwrap()
+                .bounds;
+            px(rect.left().0 / w.scale_factor())
+        });
+        let geometry = out.take();
+        let leaf = &geometry[&1];
+        let pos = leaf.position_for_caret(Caret::new(0));
+        assert!(left > leaf.bounds().left() + px(20.));
+        assert!((pos.x - left).abs() < px(1.1));
+        assert_eq!(leaf.position_for_index(0), pos);
+        let at = point(left + px(0.25), pos.y + leaf.line_height() / 2.);
+        assert_eq!(leaf.index_for_position(at), 0);
+        assert_eq!(leaf.caret_for_position(at).index, 0);
     }
 
     #[gpui::test]
@@ -1338,6 +1397,7 @@ mod tests {
                 decorations: HashMap::new(),
                 out,
                 width: px(600.),
+                alignment: gpui::TextAlign::Left,
                 sink: None,
                 render_context: None,
             }
@@ -1402,7 +1462,7 @@ mod tests {
     }
 
     impl EditorSink for Recorder {
-        fn report(&self, _: u64, _: &TextLayout) {}
+        fn report(&self, _: u64, _: &TextLayout, _: gpui::TextAlign) {}
         fn begin_pieces(&self, _: u64) {}
         fn report_text_piece(&self, _: u64, _: usize, _: &TextLayout) {}
         fn report_box_piece(&self, _: u64, _: Range<usize>, _: Bounds<Pixels>) {}
@@ -1433,6 +1493,7 @@ mod tests {
                 decorations: HashMap::new(),
                 out: Geometries::default(),
                 width: px(300.),
+                alignment: gpui::TextAlign::Left,
                 sink: Some(sink),
                 render_context: None,
             }

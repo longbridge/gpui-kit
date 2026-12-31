@@ -3227,6 +3227,17 @@ mod tests {
         assert!(track_takes_a_press(cx, &handle));
     }
 
+    #[gpui::test]
+    fn a_scroll_from_the_keyboard_reveals_the_scrollbar(cx: &mut TestAppContext) {
+        let (cx, handle, view) = scrolling_content(cx, Point::default(), false);
+
+        // The content moves for a key, as a list moving its selection does.
+        cx.update(|window, cx| reveal_scrollbar(&handle, window, cx));
+        application_scrolls(cx, &handle, &view);
+
+        assert!(track_takes_a_press(cx, &handle));
+    }
+
     /// Content that takes the wheel in the capture phase, so the scrollbar's
     /// own listener never sees it. With `strip` the scrollbar is laid out in
     /// a strip beside the content, away from the pointer.

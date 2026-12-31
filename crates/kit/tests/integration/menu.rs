@@ -1688,6 +1688,72 @@ fn a_menu_bar_item_is_the_same_after_moving_from_another_menu(cx: &mut TestAppCo
     .unwrap();
 }
 
+struct FocusMovingMenuBar {
+    menu_bar: Entity<AppMenuBar>,
+    editor: FocusHandle,
+    search: FocusHandle,
+}
+
+impl Render for FocusMovingMenuBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let search = self.search.clone();
+        div()
+            .size_full()
+            .child(self.menu_bar.clone())
+            .child(
+                div()
+                    .track_focus(&self.editor)
+                    .on_action(|_: &Save, _, _| {})
+                    .on_action(move |_: &Copy, window, cx| search.focus(window, cx)),
+            )
+            .child(div().track_focus(&self.search))
+    }
+}
+
+/// A command such as Find moves the focus to its search box, and it stays there.
+#[gpui_kit::test]
+fn a_menu_bar_keeps_the_focus_where_its_command_moved_it(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let menu = Menu::new("Edit").items([
+            MenuItem::action("Stays", Save),
+            MenuItem::action("Moves", Copy),
+        ]);
+        GlobalState::global_mut(cx).set_app_menus(vec![menu.owned()]);
+    });
+    for (item, moves) in [(0usize, false), (1usize, true)] {
+        let (handle, view) =
+            common::open_window(cx, Some(size(px(640.), px(480.))), |window, cx| {
+                cx.new(|cx| {
+                    let editor = cx.focus_handle();
+                    editor.focus(window, cx);
+                    FocusMovingMenuBar {
+                        menu_bar: AppMenuBar::new(cx),
+                        editor,
+                        search: cx.focus_handle(),
+                    }
+                })
+            });
+        let handle: AnyWindowHandle = handle.into();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("menu", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(item, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_none(), "item {item}");
+            let view = view.read(cx);
+            let expected = if moves { &view.search } else { &view.editor };
+            assert_eq!(window.focused(cx).as_ref(), Some(expected), "item {item}");
+        })
+        .unwrap();
+    }
+}
+
 struct ContextMenuInputs {
     source: Entity<TextareaState>,
     other: Entity<InputState>,

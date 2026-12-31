@@ -964,6 +964,60 @@ fn the_bracket_at_the_caret_and_its_partner_are_outlined(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn bracket_pair_colors_coexist_with_bracket_matching_and_theme_changes(cx: &mut TestAppContext) {
+    use gpui_kit::component::{Theme, ThemeMode};
+
+    let sample = "fn f() {\n    let s = \"([{\"; // )\n    let x = [((1))];\n}\n]";
+    let (handle, state) = editor(cx, "rust", sample);
+    cx.update_window(handle.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("input", state.entity_id()), cx);
+        state.update(cx, |state, cx| {
+            state.set_bracket_pair_colors(true, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Caret at `(` on line 0: bracket matching outlines still paint alongside bracket pair colors.
+    cx.update_window(handle.into(), |_, _, cx| {
+        state.update(cx, |state, cx| state.set_selected_range(4..4, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update(|cx| Theme::change(mode, None, cx));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_outlined(&state, &[4, 5], window, cx);
+        })
+        .unwrap();
+    }
+
+    // Toggling off at runtime keeps bracket matching intact.
+    cx.update_window(handle.into(), |_, window, cx| {
+        state.update(cx, |state, cx| {
+            state.set_bracket_pair_colors(false, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+        assert_outlined(&state, &[4, 5], window, cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn line_commands_run_from_the_keyboard_at_every_cursor(cx: &mut TestAppContext) {
     use gpui_kit::{
         KeyBinding,
