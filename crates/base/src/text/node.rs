@@ -1683,10 +1683,11 @@ fn list_selected_source(
         };
         let child_indent = format!("{}{}", indent, " ".repeat(marker.len()));
 
-        // Split the item into its own content and any nested lists, so the
-        // nested lists can be indented under the content.
+        // Split the item into its own content and what starts with its first
+        // nested list, so the nested lists can be indented under the content.
         let mut content = String::new();
         let mut nested = String::new();
+        let mut below_text = false;
         for sub in item_children {
             if let BlockNode::List {
                 children: sub_children,
@@ -1695,14 +1696,29 @@ fn list_selected_source(
                 ..
             } = sub
             {
-                nested.push_str(&list_selected_source(
-                    sub_children,
-                    *sub_ordered,
-                    *sub_start,
-                    &child_indent,
-                ));
-            } else {
+                let list =
+                    list_selected_source(sub_children, *sub_ordered, *sub_start, &child_indent);
+                // `3.` right below a line of text would continue that line.
+                if below_text && !list.is_empty() {
+                    nested.push('\n');
+                }
+                below_text = false;
+                nested.push_str(&list);
+            } else if nested.is_empty() {
                 content.push_str(&sub.text_by_kind(BlockTextKind::SelectedSource));
+            } else {
+                // Text below a nested list stays below it, after a blank line:
+                // without one it would continue the last nested item.
+                let below = sub.text_by_kind(BlockTextKind::SelectedSource);
+                for (ix, line) in below.trim_end_matches('\n').lines().enumerate() {
+                    if ix == 0 {
+                        nested.push('\n');
+                    }
+                    nested.push_str(&child_indent);
+                    nested.push_str(line);
+                    nested.push('\n');
+                    below_text = true;
+                }
             }
         }
         let content = content.trim_end_matches('\n');
@@ -6984,6 +7000,45 @@ mod tests {
         assert_eq!(
             list.selected_text(SelectionFormat::Source),
             "- one\n  - nested\n- two\n"
+        );
+    }
+
+    #[test]
+    fn list_selected_source_keeps_text_below_a_nested_list() {
+        let list = |start: Option<u32>, items: Vec<Vec<BlockNode>>| BlockNode::List {
+            ordered: start.is_some(),
+            start,
+            span: None,
+            children: items
+                .into_iter()
+                .map(|children| BlockNode::ListItem {
+                    children,
+                    spread: false,
+                    checked: None,
+                    task_marker: None,
+                    span: None,
+                })
+                .collect(),
+        };
+        let paragraph = |text: &str| BlockNode::Paragraph(selected_paragraph(text));
+        let steps = list(
+            Some(1),
+            vec![
+                vec![
+                    paragraph("Install"),
+                    list(
+                        None,
+                        vec![vec![paragraph("macOS")], vec![paragraph("Linux")]],
+                    ),
+                    paragraph("Then restart."),
+                    list(Some(3), vec![vec![paragraph("Log in")]]),
+                ],
+                vec![paragraph("Done")],
+            ],
+        );
+        assert_eq!(
+            steps.selected_text(SelectionFormat::Source),
+            "1. Install\n   - macOS\n   - Linux\n\n   Then restart.\n\n   3. Log in\n2. Done\n"
         );
     }
 
