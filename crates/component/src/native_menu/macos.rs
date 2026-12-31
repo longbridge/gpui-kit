@@ -2,12 +2,13 @@
 
 use std::{cell::Cell, sync::Arc};
 
+use block2::RcBlock;
 use gpui::{Action, App, AssetSource, Pixels, Point, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
 use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSView};
-use objc2_foundation::{NSData, NSPoint, NSSize, NSString};
+use objc2_foundation::{NSData, NSPoint, NSRunLoop, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{NativeMenuItem, resolve_icon_image};
@@ -48,8 +49,10 @@ impl MenuTarget {
 
 /// Show a native popup menu and dispatch the selected item's action.
 ///
-/// The AppKit tracking loop is run from a foreground task so that GPUI is not
-/// borrowed while the menu is open.
+/// The AppKit tracking loop is run from a run loop block, so that GPUI is not
+/// borrowed while the menu is open. It must not be run from a foreground task:
+/// those are blocks of the main dispatch queue, which runs no other block until
+/// the current one returns, so every task and timer would wait for the menu.
 pub(super) fn show(
     items: Vec<NativeMenuItem>,
     asset_source: Arc<dyn AssetSource>,
@@ -60,42 +63,56 @@ pub(super) fn show(
     let Some(view_ptr) = ns_view_ptr(window) else {
         return;
     };
+    // Tasks run while the menu is about to open or open, and may close the
+    // window, so keep the view alive until the menu is done with it.
+    // SAFETY: `view_ptr` is the live view of `window`.
+    let Some(view) = (unsafe { Retained::retain(view_ptr as *mut NSView) }) else {
+        return;
+    };
     // Inherent `Window::window_handle` (GPUI's `AnyWindowHandle`), not the
     // `raw_window_handle::HasWindowHandle` trait method in scope below.
     let handle = Window::window_handle(window);
 
-    cx.spawn(async move |cx| {
-        let action = run_menu(view_ptr, &items, asset_source.as_ref(), position);
-        let _ = cx.update(move |app| {
-            let _ = handle.update(app, move |_, window, app| {
-                if let Some(action) = action {
-                    window.dispatch_action(action, app);
-                }
-                // Wake GPUI after the AppKit tracking loop returns so the window
-                // resumes painting and re-registers its mouse handlers. Without
-                // this, a dismissed menu (especially when nothing is selected)
-                // leaves the window idle and unresponsive to a second
-                // right-click.
-                window.refresh();
-            });
-        });
-    })
-    .detach();
+    let cx = cx.to_async();
+    // A block is callable more than once in the eyes of the type system.
+    let request = Cell::new(Some((view, items, asset_source, cx)));
+    let block = RcBlock::new(move || {
+        let Some((view, items, asset_source, cx)) = request.take() else {
+            return;
+        };
+        let action = run_menu(&view, &items, asset_source.as_ref(), position);
+        cx.foreground_executor()
+            .clone()
+            .spawn(async move {
+                let mut cx = cx;
+                let _ = handle.update(&mut cx, move |_, window, app| {
+                    if let Some(action) = action {
+                        window.dispatch_action(action, app);
+                    }
+                    // Wake GPUI after the AppKit tracking loop returns so the
+                    // window resumes painting and re-registers its mouse
+                    // handlers. Without this, a dismissed menu (especially when
+                    // nothing is selected) leaves the window idle and
+                    // unresponsive to a second right-click.
+                    window.refresh();
+                });
+            })
+            .detach();
+    });
+    // SAFETY: we are on the main thread, so the block runs here and nothing it
+    // holds moves to another thread.
+    unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
 /// Build the menu (recursively, including submenus), show it, and return the
 /// selected item's action.
 fn run_menu(
-    view_ptr: usize,
+    view: &NSView,
     items: &[NativeMenuItem],
     asset_source: &dyn AssetSource,
     position: Point<Pixels>,
 ) -> Option<Box<dyn Action>> {
     let mtm = MainThreadMarker::new()?;
-    // SAFETY: `view_ptr` came from the window's AppKit handle, and the window
-    // outlives this synchronous call.
-    let view: &NSView = unsafe { &*(view_ptr as *const NSView) };
-
     let target = MenuTarget::new();
     let mut actions: Vec<&Box<dyn Action>> = Vec::new();
     let ns_menu = build_menu(items, asset_source, &target, mtm, &mut actions);
