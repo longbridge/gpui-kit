@@ -97,13 +97,53 @@ pub(crate) struct InlineFlowLayoutState {
 /// state's layouts but paint their own.
 #[derive(Default, Clone)]
 struct FlowNodeLayouts {
-    /// What the last measurement returned, which is the one to paint unless
-    /// a sizing probe came after it.
-    measured: Option<Rc<InlineFlowLayout>>,
-    /// What was painted last. While nothing changes GPUI keeps the node's
-    /// size without measuring it, and the shared layouts may since have been
-    /// replaced by those of another node.
+    /// What the measurements since the last paint returned, one per wrap
+    /// width, the latest last. A sizing probe can follow the final one.
+    measured: smallvec::SmallVec<[Rc<InlineFlowLayout>; 4]>,
+    /// What was painted last, which is still the one to paint when GPUI kept
+    /// the node's size without measuring it.
     painted: Option<Rc<InlineFlowLayout>>,
+}
+
+impl FlowNodeLayouts {
+    fn push(&mut self, layout: Rc<InlineFlowLayout>) {
+        self.measured
+            .retain(|measured| measured.wrap_width != layout.wrap_width);
+        if self.measured.len() >= LAYOUTS_PER_FLOW {
+            self.measured.remove(0);
+        }
+        self.measured.push(layout);
+    }
+
+    /// Takes the layout to paint within `bounds_size`: of those measured since
+    /// the last paint the one wrapped at its width, or else one of that size,
+    /// and what was painted last only when none of them fits. A probe can have
+    /// the final size and still differ, as an image sized in percent takes its
+    /// width from the wrap width.
+    ///
+    /// The layouts the state shares are not looked at: another node's can fit
+    /// too, and break its lines elsewhere.
+    fn take_for_bounds(
+        &mut self,
+        bounds_size: Size<Pixels>,
+        white_space: WhiteSpace,
+    ) -> Option<Rc<InlineFlowLayout>> {
+        let measured = || self.measured.iter().rev();
+        let wraps = white_space == WhiteSpace::Normal;
+        let layout = measured()
+            .find(|layout| !wraps || layout.is_wrapped_at(bounds_size.width))
+            .or_else(|| measured().find(|layout| layout.has_size(bounds_size)))
+            .or_else(|| {
+                (self.painted.iter()).find(|layout| {
+                    layout.is_wrapped_at(bounds_size.width) || layout.has_size(bounds_size)
+                })
+            })
+            .or_else(|| measured().chain(&self.painted).next())
+            .cloned();
+        self.measured.clear();
+        self.painted = layout.clone();
+        layout
+    }
 }
 
 /// What GPUI compares to tell whether a flow still measures as it did in the
@@ -144,7 +184,10 @@ struct InlineFlowFrameState {
     /// differ starts over.
     key: Option<FlowLayoutKey>,
     /// Counts the changes of `key`, so that a flow can tell whether it was
-    /// last measured with the current one.
+    /// last measured with the current one. Every request counts for a flow
+    /// with an image sized in percent: it can have one size at two wrap widths
+    /// and still place the image elsewhere, so its size is no proof that the
+    /// layout holds.
     generation: usize,
     /// The layouts of `key`, one per wrap width the flow was measured at,
     /// least recently used first. A frame that changes nothing finds every
@@ -179,6 +222,8 @@ impl InlineFlowFrameState {
         {
             self.layouts.clear();
             self.generation += 1;
+        } else if key.has_image_in_percent() {
+            self.generation += 1;
         }
         self.key = Some(key);
     }
@@ -202,35 +247,6 @@ impl InlineFlowFrameState {
             self.layouts.remove(0);
         }
         self.layouts.push(layout);
-    }
-
-    /// Returns the layout that was wrapped at the width of `bounds_size`, or
-    /// else one of that size: the one measured last, the most recently cached
-    /// one, or the one painted last. Guards `prepaint` if a Taffy
-    /// `ComputeSize` probe follows `PerformLayout`, or if the final size
-    /// needed no measurement. Such a probe can have the final size and still
-    /// differ, as an image sized in percent takes its width from the wrap
-    /// width.
-    fn layout_for_bounds(
-        &self,
-        node: &FlowNodeLayouts,
-        bounds_size: Size<Pixels>,
-        white_space: WhiteSpace,
-    ) -> Option<Rc<InlineFlowLayout>> {
-        let measured = node.measured.as_ref()?;
-        if white_space != WhiteSpace::Normal {
-            return Some(measured.clone());
-        }
-        let layouts = || {
-            std::iter::once(measured)
-                .chain(self.layouts.iter().rev())
-                .chain(&node.painted)
-        };
-        layouts()
-            .find(|layout| layout.is_wrapped_at(bounds_size.width))
-            .or_else(|| layouts().find(|layout| layout.has_size(bounds_size)))
-            .or(Some(measured))
-            .cloned()
     }
 }
 
@@ -258,6 +274,18 @@ struct FlowLayoutKey {
 }
 
 impl FlowLayoutKey {
+    fn has_image_in_percent(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item,
+                MeasureItem::Image {
+                    width: Some(DefiniteLength::Fraction(_)),
+                    ..
+                }
+            )
+        })
+    }
+
     fn matches(&self, other: &Self) -> bool {
         self.items.len() == other.items.len()
             && self
@@ -627,7 +655,7 @@ impl Element for InlineFlow {
                 let mut state = frame_state.borrow_mut();
                 if let Some(layout) = state.layout_at(wrap_width) {
                     let size = layout.size;
-                    node_layouts.borrow_mut().measured = Some(layout);
+                    node_layouts.borrow_mut().push(layout);
                     return size;
                 }
                 let state = &mut *state;
@@ -650,7 +678,7 @@ impl Element for InlineFlow {
                 });
                 let size = layout.size;
                 let layout = Rc::new(layout);
-                node_layouts.borrow_mut().measured = Some(layout.clone());
+                node_layouts.borrow_mut().push(layout.clone());
                 state.push_layout(layout);
                 size
             }
@@ -772,16 +800,13 @@ impl InlineFlow {
         let frame_state = &request_layout.frame_state;
         let typography = &request_layout.typography;
         let text_style = &typography.text_style;
-        let mut node_layouts = request_layout.node_layouts.borrow_mut();
-        let Some(layout) = frame_state.borrow().layout_for_bounds(
-            &node_layouts,
-            bounds.size,
-            text_style.white_space,
-        ) else {
+        let Some(layout) = request_layout
+            .node_layouts
+            .borrow_mut()
+            .take_for_bounds(bounds.size, text_style.white_space)
+        else {
             return (Vec::new(), false);
         };
-        node_layouts.painted = Some(layout.clone());
-        drop(node_layouts);
         let mut skipped = false;
         let mut elements = if OFFSCREEN {
             Vec::new()
@@ -3015,6 +3040,62 @@ mod tests {
             assert_eq!(measured[0], measured[1]);
         }
 
+        /// Such an image takes its width from the wrap width, which can change
+        /// while the size of the flow does not. GPUI Fast can keep a whole view.
+        #[cfg(not(feature = "gpui-fast"))]
+        #[gpui::test]
+        fn a_flow_with_an_image_in_percent_is_measured_every_frame(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let measured = ["40", "40%"].map(|width| {
+                let source = format!("Call `foo` <img src=\"a.png\" width=\"{width}\"> now.");
+                let (_, cx) = cx.add_window_view(|_, cx| Answer {
+                    state: cx.new(|cx| TextViewState::markdown(&source, cx)),
+                    width: px(300.),
+                });
+                cx.run_until_parked();
+                draw(cx);
+                let before = measures();
+                draw(cx);
+                measures() - before
+            });
+            assert_eq!(measured[0], 0);
+            assert!(measured[1] > 0);
+        }
+
+        /// The layouts of a twin a pixel or two wider fit as well, but place an
+        /// image sized in percent by the width of the twin.
+        #[gpui::test]
+        fn a_flow_places_its_image_by_its_own_width_beside_a_twin(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let source = "Some `code` and <img src=\"a.png\" width=\"40%\" height=\"20\"> then \
+                more words that wrap around, and `more code` at the end of it.";
+            let state = cx.new(|cx| TextViewState::markdown(source, cx));
+            let (bubbles, cx) = cx.add_window_view(|_, _| Bubbles {
+                state: state.clone(),
+                widths: vec![px(300.)],
+            });
+            let mut rows_at = |widths: Vec<Pixels>| {
+                bubbles.update(cx, |bubbles, cx| {
+                    bubbles.widths = widths;
+                    cx.notify();
+                });
+                draw(cx);
+                let rows = painted_rows(&state, cx);
+                let left = rows[0].left();
+                rows.iter()
+                    .map(|row| (row.top(), (row.left() - left).round()))
+                    .collect::<Vec<_>>()
+            };
+            for width in 200..340 {
+                let width = px(width as f32);
+                let alone = rows_at(vec![width]);
+                for wider in [px(0.5), px(1.5)] {
+                    let beside = rows_at(vec![width + wider, width]);
+                    assert_eq!(beside, alone, "at {width:?}, beside one {wider:?} wider");
+                }
+            }
+        }
+
         /// The layouts the two bubbles share hold only the widths used last,
         /// so those of a bubble that is not measured again drop out.
         #[gpui::test]
@@ -3236,10 +3317,9 @@ mod tests {
     }
 
     /// If a trailing sizing probe leaves a mismatched layout in `measured`,
-    /// `layout_for_bounds` recovers the cached layout matching `bounds`.
+    /// `take_for_bounds` recovers the measured layout matching `bounds`.
     #[test]
     fn prepaint_recovers_cached_layout_after_stale_probe() {
-        let mut state = InlineFlowFrameState::default();
         let wrapped = Rc::new(InlineFlowLayout {
             wrap_width: Some(px(240.)),
             size: size(px(230.), px(64.)),
@@ -3250,44 +3330,33 @@ mod tests {
             size: size(px(600.), px(16.)),
             ..Default::default()
         });
-        state.push_layout(wrapped.clone());
-        state.push_layout(probe.clone());
+        let bounds = size(px(240.), px(64.));
+        let mut node = FlowNodeLayouts::default();
+        node.push(wrapped.clone());
+        node.push(probe);
+        let chosen = node.take_for_bounds(bounds, WhiteSpace::Normal).unwrap();
+        assert!(Rc::ptr_eq(&chosen, &wrapped));
 
-        let node = FlowNodeLayouts {
-            measured: Some(probe),
-            painted: None,
-        };
-        let chosen = state
-            .layout_for_bounds(&node, size(px(240.), px(64.)), WhiteSpace::Normal)
-            .unwrap();
+        // While GPUI measures nothing, what was painted last is painted again.
+        let chosen = node.take_for_bounds(bounds, WhiteSpace::Normal).unwrap();
         assert!(Rc::ptr_eq(&chosen, &wrapped));
 
         // A probe of the final size may still place an image sized in percent
         // elsewhere.
-        let wider = Rc::new(InlineFlowLayout {
+        let probe = Rc::new(InlineFlowLayout {
             wrap_width: Some(px(300.)),
-            size: size(px(240.), px(64.)),
+            size: bounds,
             ..Default::default()
         });
-        let node = FlowNodeLayouts {
-            measured: Some(wider),
-            painted: None,
-        };
-        let chosen = state
-            .layout_for_bounds(&node, size(px(240.), px(64.)), WhiteSpace::Normal)
-            .unwrap();
+        node.push(wrapped.clone());
+        node.push(probe.clone());
+        let chosen = node.take_for_bounds(bounds, WhiteSpace::Normal).unwrap();
         assert!(Rc::ptr_eq(&chosen, &wrapped));
 
-        // Another node under the same id can replace every shared layout.
-        state.layouts.clear();
-        let node = FlowNodeLayouts {
-            painted: Some(wrapped.clone()),
-            ..node
-        };
-        let chosen = state
-            .layout_for_bounds(&node, size(px(240.), px(64.)), WhiteSpace::Normal)
-            .unwrap();
-        assert!(Rc::ptr_eq(&chosen, &wrapped));
+        // A new measurement that fits goes before what was painted last.
+        node.push(probe.clone());
+        let chosen = node.take_for_bounds(bounds, WhiteSpace::Normal).unwrap();
+        assert!(Rc::ptr_eq(&chosen, &probe));
     }
 
     #[test]
