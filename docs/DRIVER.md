@@ -88,7 +88,10 @@ with `focus: false` and leaves `show` alone. Both `Platform::activate` and
 `PlatformWindow::activate` check the current policy on the UI thread, so
 `foreground on` and `foreground off` apply to existing windows too. Blocking
 the request before it reaches GPUI also avoids the synthetic Alt press in
-the Windows backend of GPUI 0.3.0.
+the Windows backend of GPUI 0.3.0. `PlatformWindow::resize` activates the
+window there as well, so in the background Kit resizes it itself with
+`SWP_NOACTIVATE`. An application that calls `zoom_window()` still activates
+its window: Win32 has no way to maximize without activating.
 
 GPUI's focus and key dispatch do not depend on the key window, so clicking an
 Input focuses it and typed text and key bindings reach it. Styles that read

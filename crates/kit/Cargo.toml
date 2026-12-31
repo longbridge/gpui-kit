@@ -122,7 +122,8 @@ objc2-app-kit = { version = "0.3", optional = true, features = ["NSApplication",
 futures-channel = { version = "0.3", optional = true }
 raw-window-handle = { workspace = true, optional = true }
 smallvec = { workspace = true, optional = true }
-# The named pipe the driver serves on Windows, restricted to the current user.
+# The named pipe the driver serves on Windows, restricted to the current user,
+# and resizing a window without activating it.
 windows = { workspace = true, optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -131,6 +132,7 @@ windows = { workspace = true, optional = true, features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]

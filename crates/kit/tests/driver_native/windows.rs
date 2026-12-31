@@ -111,4 +111,10 @@ pub fn main() {
     check(true, "key a\nwait 100\nwindows\n", &[true]);
     // A second window with default options should be visible without taking focus.
     check(false, "key n\nwait 100\nkey c\nwindows\n", &[false, true]);
+    // Resizing keeps a hidden window hidden and inactive.
+    check(
+        false,
+        "resize 400 300\nwait 100\nkey c\nwindows\n",
+        &[false],
+    );
 }

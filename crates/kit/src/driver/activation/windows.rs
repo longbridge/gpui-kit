@@ -13,7 +13,12 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{
+    Foundation::{HWND, RECT},
+    UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+    },
+};
 
 thread_local! {
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
@@ -33,8 +38,28 @@ pub fn application() -> Application {
     }
 }
 
+/// Gives the client area `size`, keeping the frame around it.
+fn resize_without_activation(hwnd: HWND, size: Size<DevicePixels>) -> windows::core::Result<()> {
+    let (mut frame, mut client) = (RECT::default(), RECT::default());
+    // SAFETY: Both rectangles outlive the calls, and each call returns an
+    // error if the window was closed in the meantime.
+    unsafe {
+        GetWindowRect(hwnd, &mut frame)?;
+        GetClientRect(hwnd, &mut client)?;
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            size.width.0 + (frame.right - frame.left) - client.right,
+            size.height.0 + (frame.bottom - frame.top) - client.bottom,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+}
+
 struct DriverPlatform(Rc<dyn Platform>);
-struct DriverWindow(Box<dyn PlatformWindow>);
+struct DriverWindow(Box<dyn PlatformWindow>, ForegroundExecutor);
 
 // Forward the methods implemented by the two Windows backends, including
 // optional capabilities whose trait defaults would silently turn them off.
@@ -57,7 +82,10 @@ impl Platform for DriverPlatform {
         }
         // Windows created before the driver starts or with `foreground on`
         // must also follow later changes to the policy.
-        Ok(Box::new(DriverWindow(self.0.open_window(handle, options)?)))
+        Ok(Box::new(DriverWindow(
+            self.0.open_window(handle, options)?,
+            self.0.foreground_executor(),
+        )))
     }
 
     fn activate(&self, ignoring_other_apps: bool) {
@@ -161,7 +189,22 @@ impl PlatformWindow for DriverWindow {
     }
 
     fn resize(&mut self, size: Size<Pixels>) {
-        self.0.resize(size);
+        if !BACKGROUND.get() {
+            self.0.resize(size);
+            return;
+        }
+        // GPUI resizes with `SetWindowPos` without `SWP_NOACTIVATE`, which
+        // takes the foreground. Like GPUI, resize outside the current update,
+        // because the window procedure calls back into the application.
+        let hwnd = self.0.get_raw_handle();
+        let size = size.to_device_pixels(self.0.scale_factor());
+        self.1
+            .spawn(async move {
+                if let Err(error) = resize_without_activation(hwnd, size) {
+                    eprintln!("gpui-kit driver: cannot resize the window: {error}");
+                }
+            })
+            .detach();
     }
 
     fn set_input_handler(&mut self, handler: PlatformInputHandler) {
