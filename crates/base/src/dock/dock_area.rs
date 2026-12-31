@@ -1955,24 +1955,35 @@ impl Render for DockArea {
                     };
                     match span {
                         BottomDockSpan::Center => frame
-                            .children(left)
-                            .child(center.children(bottom))
-                            .children(right),
+                            .when_some(left, ParentElement::child)
+                            .child(center.when_some(bottom, ParentElement::child))
+                            .when_some(right, ParentElement::child),
                         BottomDockSpan::LeftAndCenter => frame
                             .child(
                                 column()
-                                    .child(row().children(left).child(center))
-                                    .children(bottom),
+                                    .child(
+                                        row().when_some(left, ParentElement::child).child(center),
+                                    )
+                                    .when_some(bottom, ParentElement::child),
                             )
-                            .children(right),
-                        BottomDockSpan::CenterAndRight => frame.children(left).child(
-                            column()
-                                .child(row().child(center).children(right))
-                                .children(bottom),
-                        ),
+                            .when_some(right, ParentElement::child),
+                        BottomDockSpan::CenterAndRight => {
+                            frame.when_some(left, ParentElement::child).child(
+                                column()
+                                    .child(
+                                        row().child(center).when_some(right, ParentElement::child),
+                                    )
+                                    .when_some(bottom, ParentElement::child),
+                            )
+                        }
                         BottomDockSpan::Full => frame
-                            .child(row().children(left).child(center).children(right))
-                            .children(bottom),
+                            .child(
+                                row()
+                                    .when_some(left, ParentElement::child)
+                                    .child(center)
+                                    .when_some(right, ParentElement::child),
+                            )
+                            .when_some(bottom, ParentElement::child),
                     }
                 }
             })
