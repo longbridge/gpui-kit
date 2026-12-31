@@ -256,7 +256,8 @@ pub(super) struct RenderedIndex {
     /// offsets of `text`, in the order of `text`. Text the parser recorded no
     /// source position for is in none.
     source_map: Vec<SourceSegment>,
-    /// How many leading segments can be searched by both source boundaries.
+    /// How many leading segments can be searched by both source boundaries, or
+    /// 0 when they are too few for that to beat a scan.
     ordered_source_len: usize,
     /// The text each inline state holds, which is what an `Inline` paints, in
     /// the order of `text`. Hit testing reads painted text by its state.
@@ -449,29 +450,58 @@ impl RenderedIndex {
 
     /// The smallest range of the text holding every character whose source
     /// overlaps `source`, a valid, non-empty range of the source.
+    #[inline(always)]
     fn range_for_source(&self, source: &Range<usize>) -> Option<Range<usize>> {
-        // Footnotes can put a few segments at the end out of source order.
-        // Search the ordered prefix and check the rest individually.
+        if self.ordered_source_len > 0 {
+            return self.search_source(source);
+        }
+        self.source_map
+            .iter()
+            .filter(|segment| {
+                segment.source.start < source.end && segment.source.end > source.start
+            })
+            .map(|segment| self.rendered_part(segment, source))
+            .reduce(|found, range| found.start.min(range.start)..found.end.max(range.end))
+    }
+
+    /// [`Self::range_for_source`] in a long map.
+    ///
+    /// Kept out of line, and without sharing the closures of the scan, which
+    /// the compiler would then no longer inline: a short map pays nothing.
+    #[inline(never)]
+    fn search_source(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        // The footnotes gathered at the end can be out of source order. Search
+        // the ordered prefix and check the rest individually.
         let (ordered, tail) = self.source_map.split_at(self.ordered_source_len);
         let first = ordered.partition_point(|s| s.source.end <= source.start);
-        let last = ordered.partition_point(|s| s.source.start < source.end);
-        ordered[first..last]
+        let ordered = ordered[first..]
             .iter()
-            .chain(
-                tail.iter()
-                    .filter(|s| s.source.start < source.end && s.source.end > source.start),
-            )
-            .map(|segment| {
-                if !segment.linear {
-                    return segment.rendered.clone();
-                }
-                let start = segment.source.start.max(source.start) - segment.source.start;
-                let end = segment.source.end.min(source.end) - segment.source.start;
-                self.text
-                    .floor_char_boundary(segment.rendered.start + start)
-                    ..self.text.ceil_char_boundary(segment.rendered.start + end)
-            })
-            .reduce(|found, range| found.start.min(range.start)..found.end.max(range.end))
+            .take_while(|s| s.source.start < source.end);
+        let tail = tail
+            .iter()
+            .filter(|s| s.source.start < source.end && s.source.end > source.start);
+        let mut found: Option<Range<usize>> = None;
+        for segment in ordered.chain(tail) {
+            let range = self.rendered_part(segment, source);
+            found = Some(match found {
+                Some(found) => found.start.min(range.start)..found.end.max(range.end),
+                None => range,
+            });
+        }
+        found
+    }
+
+    /// What `segment`, which overlaps `source`, rendered from it.
+    #[inline(always)]
+    fn rendered_part(&self, segment: &SourceSegment, source: &Range<usize>) -> Range<usize> {
+        if !segment.linear {
+            return segment.rendered.clone();
+        }
+        let text = self.text.as_str();
+        let start = segment.source.start.max(source.start) - segment.source.start;
+        let end = segment.source.end.min(source.end) - segment.source.start;
+        text.floor_char_boundary(segment.rendered.start + start)
+            ..text.ceil_char_boundary(segment.rendered.start + end)
     }
 }
 
@@ -482,6 +512,9 @@ struct IndexBuilder {
     text: String,
     leaves: Vec<LeafSpan>,
     source_map: Vec<SourceSegment>,
+    /// Where the source of the last segment in `source_map` ends.
+    source_end: usize,
+    /// The index of the first segment out of source order.
     first_unordered: Option<usize>,
     in_surface: bool,
     surface_customs: Vec<(Range<usize>, TextLeafKey)>,
@@ -490,12 +523,6 @@ struct IndexBuilder {
 }
 
 impl IndexBuilder {
-    fn ordered_source_len(&self) -> usize {
-        let len = self.first_unordered.unwrap_or(self.source_map.len());
-        // A short map is cheaper to scan.
-        if len < 64 { 0 } else { len }
-    }
-
     fn push_block(&mut self, block: &BlockNode) {
         let start = self.text.len();
         match block {
@@ -584,6 +611,9 @@ impl IndexBuilder {
         // Where the text the next state holds starts: an inline object or an
         // image holds the text before it, and the paragraph the rest.
         let mut run_start = start;
+        // Most children are one segment, so a long paragraph grows the map once
+        // instead of copying it at every doubling.
+        self.source_map.reserve(paragraph.children.len());
         for child in &paragraph.children {
             let offset = self.text.len();
             if key.is_some() && (child.custom.is_some() || child.image.is_some()) {
@@ -601,7 +631,11 @@ impl IndexBuilder {
                         source,
                     }));
             } else {
-                self.push_source_segments(offset, &child.text, &child.source_segments);
+                match child.source_segments.as_slice() {
+                    [] => {}
+                    [segment] => self.push_only_source_segment(offset, &child.text, segment),
+                    segments => self.push_source_segments(offset, &child.text, segments),
+                }
             }
             self.text.push_str(&child.text);
         }
@@ -632,46 +666,92 @@ impl IndexBuilder {
 
     /// Records `segments` of `text`, which is about to be pushed at `offset`.
     ///
+    /// Out of line, so that a child with one segment is recorded in place.
+    #[inline(never)]
+    fn push_source_segments(&mut self, offset: usize, text: &str, segments: &[SourceSegment]) {
+        self.source_map.reserve(segments.len());
+        // A local stays in a register over the loop.
+        let mut source_end = self.source_end;
+        for segment in segments {
+            self.push_source_segment(offset, text, segment, &mut source_end);
+        }
+        self.source_end = source_end;
+    }
+
+    /// Records the only segment of `text`, which is about to be pushed at
+    /// `offset`.
+    #[inline(always)]
+    fn push_only_source_segment(&mut self, offset: usize, text: &str, segment: &SourceSegment) {
+        let mut source_end = self.source_end;
+        self.push_source_segment(offset, text, segment, &mut source_end);
+        self.source_end = source_end;
+    }
+
+    /// Records one segment of `text`, which is about to be pushed at `offset`,
+    /// and moves `source_end`, where the segment before it ended.
+    ///
     /// A segment that is empty or does not address `text` maps nothing and is
     /// left out, so a bad one cannot map a range to text it did not render.
-    fn push_source_segments(&mut self, offset: usize, text: &str, segments: &[SourceSegment]) {
-        for segment in segments {
-            if segment.rendered.is_empty()
-                || segment.source.is_empty()
-                || segment.rendered.end > text.len()
-                || !text.is_char_boundary(segment.rendered.start)
-                || !text.is_char_boundary(segment.rendered.end)
-            {
-                continue;
-            }
-            // Compare adjacent accepted segments, including across leaves.
-            // The first lookup then need not walk the map to check its order.
-            if self.first_unordered.is_none()
-                && let Some(last) = self.source_map.last()
-                && (last.source.start > segment.source.start
-                    || last.source.end > segment.source.end)
-            {
-                self.first_unordered = Some(self.source_map.len());
-            }
-            self.source_map.push(SourceSegment {
-                rendered: offset + segment.rendered.start..offset + segment.rendered.end,
-                ..segment.clone()
-            });
+    #[inline(always)]
+    fn push_source_segment(
+        &mut self,
+        offset: usize,
+        text: &str,
+        segment: &SourceSegment,
+        source_end: &mut usize,
+    ) {
+        if segment.rendered.is_empty()
+            || segment.source.is_empty()
+            || segment.rendered.end > text.len()
+            || !text.is_char_boundary(segment.rendered.start)
+            || !text.is_char_boundary(segment.rendered.end)
+        {
+            return;
         }
+        // One that does not start before the last ended is in order by both.
+        if segment.source.start < *source_end {
+            self.check_source_order(&segment.source);
+        }
+        *source_end = segment.source.end;
+        self.source_map.push(SourceSegment {
+            rendered: offset + segment.rendered.start..offset + segment.rendered.end,
+            ..segment.clone()
+        });
+    }
+
+    /// Notes when `source`, about to be recorded, starts or ends before the
+    /// last segment does.
+    #[cold]
+    #[inline(never)]
+    fn check_source_order(&mut self, source: &Range<usize>) {
+        if self.first_unordered.is_none()
+            && let Some(last) = self.source_map.last()
+            && (last.source.start > source.start || last.source.end > source.end)
+        {
+            self.first_unordered = Some(self.source_map.len());
+        }
+    }
+
+    /// How many leading segments to search, those in source order by both their
+    /// starts and their ends, or 0 when a scan of the map is as fast.
+    fn ordered_source_len(&self) -> usize {
+        const SEARCHED: usize = 32;
+        let ordered = self.first_unordered.unwrap_or(self.source_map.len());
+        if ordered < SEARCHED { 0 } else { ordered }
     }
 
     /// Records that all of `text`, an object about to be pushed at `offset`,
     /// was rendered from `source`, which maps only as a whole.
     fn push_object_source(&mut self, offset: usize, text: &str, source: Option<Range<usize>>) {
         if let Some(source) = source {
-            self.push_source_segments(
+            self.push_only_source_segment(
                 offset,
                 text,
-                &[SourceSegment {
+                &SourceSegment {
                     rendered: 0..text.len(),
                     source,
                     linear: false,
-                }],
+                },
             );
         }
     }
@@ -1291,7 +1371,7 @@ mod tests {
             source_map: builder.source_map,
             ..Default::default()
         };
-        assert_eq!(index.range_for_source(&(127..128)), Some(0..128));
+        assert_eq!(index.search_source(&(127..128)), Some(0..128));
     }
 
     #[test]
