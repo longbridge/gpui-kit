@@ -565,6 +565,11 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    /// See [`WrapMap::rows_at`].
+    pub(crate) fn rows_at(&mut self, wrap_width: Pixels, max_rows: usize, cx: &mut App) -> usize {
+        self.wrap_map.rows_at(wrap_width, max_rows, cx)
+    }
+
     /// Take `wrap_width` as the width to wrap at, leaving the buffer lines whose breaks may
     /// change to [`Self::wrap_stale_lines`]. Until then they keep their rows, as estimates.
     pub(crate) fn begin_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {

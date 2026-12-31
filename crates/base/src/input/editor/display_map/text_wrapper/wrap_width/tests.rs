@@ -177,6 +177,54 @@ fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
     });
 }
 
+#[gpui::test]
+fn counting_rows_at_a_width_agrees_with_wrapping_there_and_keeps_the_rows(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let line = "    Muốn: vẫn xem, sửa và xóa được giờ đã ghi 中文 and office 😀";
+        let text = Rope::from([line; 40].join("\n\n"));
+        for indent in [WrappingIndent::Same, WrappingIndent::None] {
+            let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(540.)));
+            wrapper.set_wrapping_indent(indent, cx);
+            wrapper.update(&text, &(0..0), &text, cx);
+            let (rows, version) = (wrapper.len(), wrapper.version());
+            for width in [-10., 0., 1., 60., 381., 540., 2000.] {
+                let mut there = TextWrapper::new(font("Arial"), px(14.), Some(px(width)));
+                there.set_wrapping_indent(indent, cx);
+                there.update(&text, &(0..0), &text, cx);
+                for max_rows in [1, 11, usize::MAX] {
+                    assert_eq!(
+                        wrapper.rows_at(px(width), max_rows, cx),
+                        there.len().min(max_rows),
+                        "width={width} max_rows={max_rows} {indent:?}"
+                    );
+                }
+            }
+            assert_eq!((wrapper.len(), wrapper.version()), (rows, version));
+
+            wrapper.width_measurements.borrow_mut().clear();
+            MEASURED_LINES.with(|count| count.set(0));
+            wrapper.rows_at(px(60.), 11, cx);
+            let measured = MEASURED_LINES.with(|count| count.get());
+            assert!(measured <= 4, "measured {measured} of 79 lines");
+        }
+
+        let token = Rope::from("@reference");
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(540.)));
+        wrapper.update(&token, &(0..0), &token, cx);
+        wrapper.set_inline_metrics(std::rc::Rc::from([(0..token.len(), px(80.))]), cx);
+        assert_eq!(
+            wrapper.rows_at(px(-10.), 11, cx),
+            1,
+            "a token is never split"
+        );
+
+        let mut unwrapped = TextWrapper::new(font("Arial"), px(14.), None);
+        unwrapped.update(&text, &(0..0), &text, cx);
+        assert!(unwrapped.rows_at(px(60.), usize::MAX, cx) > 79);
+        assert_eq!(unwrapped.len(), 79);
+    });
+}
+
 /// A width change that moves the breaks of a few lines in a long document rewraps only those
 /// lines, while every row still matches a cold wrap.
 #[gpui::test]

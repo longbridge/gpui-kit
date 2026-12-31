@@ -346,9 +346,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut gpui::Context<Self>,
     ) {
         if self.mode.is_auto_grow() || self.is_single_line() {
-            if width_changed {
+            if width_changed || self.display_map.wrap_width() != wrap_width {
                 self.display_map.on_layout_changed(wrap_width, cx);
             }
+            self.mode.update_auto_grow(&self.display_map);
             return;
         }
         if !width_changed && !self.display_map.has_stale_lines() {
@@ -4439,11 +4440,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         if !measure_rows {
             return (window.request_layout(style, [], cx), ());
         }
-        // Auto grow: the rows are only known once the text is wrapped at the
-        // width layout gives the field, which a plain node would first learn
-        // in prepaint, a frame late. Measured, the field wraps at the offered
-        // width and takes its rows in the same layout pass, so it is drawn at
-        // its full height in the first frame it is drawn.
+        // Auto grow: a plain node learns its wrap width only in prepaint, a frame
+        // late, so rows are measured here. Layout offers several widths a frame, so
+        // this only counts rows; prepaint wraps the text at the last width.
         let field = self.state.clone();
         let scale_factor = window.scale_factor();
         let layout_id = window.request_measured_layout(
@@ -4454,16 +4453,20 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     _ => None,
                 });
                 let rows = field.update(cx, |state, cx| {
-                    if let Some(width) = width {
-                        state.display_map.ensure_text_prepared(&state.text, cx);
-                        // No gutter in auto grow; only a left scrollbar's
-                        // clearance comes off the width, as in prepaint.
-                        let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
-                        let wrap_width = Self::wrap_width(state, width - reserved);
-                        state.display_map.on_layout_changed(wrap_width, cx);
-                        state.mode.update_auto_grow(&state.display_map);
-                    }
-                    state.mode.max_rows().min(state.mode.rows())
+                    let Some(width) = width else {
+                        return state.mode.rows();
+                    };
+                    state.display_map.ensure_text_prepared(&state.text, cx);
+                    // No gutter in auto grow; only a left scrollbar's
+                    // clearance comes off the width, as in prepaint.
+                    let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
+                    let max_rows = state.mode.max_rows();
+                    Self::wrap_width(state, width - reserved)
+                        .map_or(state.mode.rows(), |wrap_width| {
+                            state.display_map.rows_at(wrap_width, max_rows, cx)
+                        })
+                        .max(state.mode.min_rows())
+                        .min(max_rows)
                 });
                 size(
                     width.unwrap_or_default(),
@@ -6220,6 +6223,74 @@ mod tests {
             heights[0], heights[1],
             "the height moved after the first frame"
         );
+    }
+
+    struct PageHarness(Entity<crate::input::TextareaState>);
+
+    impl Render for PageHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = div()
+                .flex()
+                .w_full()
+                .child(crate::input::Textarea::new(&self.0));
+            let column = div()
+                .w_full()
+                .max_w(px(600.))
+                .child(row)
+                .child(div().w(px(391.)).h(px(20.)));
+            let page = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(column);
+            div().size_full().flex().child(page)
+        }
+    }
+
+    /// A page beside a sidebar is first sized by its content, so layout asks for the field's
+    /// height at a width it is never drawn at. That must not wrap the text there and back.
+    #[gpui::test]
+    fn drawing_a_key_in_an_auto_grow_textarea_does_not_wrap_the_text_again(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let text = ["a line long enough to wrap at the width it is drawn at"; 40].join("\n");
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            PageHarness(cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(1, 11)
+                    .default_value(text)
+            }))
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..0), "x", window, cx)
+            })
+        });
+        let look = |cx: &mut VisualTestContext| {
+            field.read_with(cx, |f, _| {
+                (f.display_map().version(), f.display_map().wrap_width())
+            })
+        };
+        let edited = look(cx);
+        draw(cx);
+        assert_eq!(look(cx), edited, "drawing the key wrapped the text again");
+        let (height, line) = field.read_with(cx, |f, _| {
+            (
+                f.text_bounds().unwrap().size.height,
+                f.line_height().unwrap(),
+            )
+        });
+        assert_eq!(height, line * 11., "the field is as tall as its cap");
     }
 
     #[test]

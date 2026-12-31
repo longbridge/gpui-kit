@@ -983,6 +983,52 @@ impl TextWrapper {
         self.wrap_stale_rows(0..self.lines_count(), None, cx);
     }
 
+    /// How many rows the text takes at `wrap_width`, counted up to `max_rows`, leaving the
+    /// current rows as they are: layout asks about widths the text is never drawn at.
+    pub(crate) fn rows_at(&mut self, wrap_width: Pixels, max_rows: usize, cx: &mut App) -> usize {
+        if self.wrap_width == Some(wrap_width) {
+            return self.len().min(max_rows);
+        }
+        let text = self.text.clone();
+        let mut rows = 0;
+        if wrap_width < px(0.) && self.inline_metrics.is_empty() {
+            // Nothing fits, so each grapheme takes a row: no need to shape any.
+            for (_, line) in LinesFrom::new(&text, 0) {
+                rows += line.graphemes(true).take(max_rows).count().max(1);
+                if rows >= max_rows {
+                    break;
+                }
+            }
+            return rows.min(max_rows);
+        }
+        self.with_wrap_line(Reuse::Measurements, cx, |this, wrap_line| {
+            // Empty while the text is not wrapped, so each line is then measured.
+            let mut lines = this.lines.iter();
+            for (line_start, line_str) in LinesFrom::new(&text, 0) {
+                let keeps_breaks = lines.next().filter(|line| {
+                    line.generation >= this.font_generation
+                        && line.valid_widths.contains(wrap_width)
+                });
+                rows += match keeps_breaks {
+                    Some(line) => line.lines_len(),
+                    None => Self::wrap_line_item(
+                        Some(wrap_width),
+                        this.wrapping_indent,
+                        &line_str,
+                        line_start,
+                        this.generation,
+                        wrap_line,
+                    )
+                    .lines_len(),
+                };
+                if rows >= max_rows {
+                    break;
+                }
+            }
+        });
+        rows.min(max_rows)
+    }
+
     /// Take `wrap_width` as the width to wrap at, and leave the lines whose breaks may change
     /// to [`Self::wrap_stale_rows`]. Until then they keep their rows, which stand as estimates.
     ///
