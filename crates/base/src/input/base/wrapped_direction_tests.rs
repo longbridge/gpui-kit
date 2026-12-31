@@ -170,7 +170,7 @@ fn rows(state: &InputBaseState<TextareaMode>, line: usize) -> Vec<(String, Strin
         .map(|row| {
             let mut glyphs = row.glyphs();
             glyphs.sort_by_key(|(_, x)| *x);
-            // The marks leave neither a glyph nor room behind.
+            // The marks take no room, and no offset leads to them.
             assert_eq!(glyphs.len(), row.text.chars().count(), "{}", row.text);
             assert_eq!(row.len, row.text.len());
             assert_eq!(row.width, CHAR * glyphs.len() as f32);
@@ -409,38 +409,15 @@ fn a_draw_takes_the_direction_from_the_wrapped_line() {
 }
 
 #[test]
-fn a_turned_row_is_kept_until_it_changes() {
-    let kept = std::cell::RefCell::new(Vec::new());
-    let remember = |state: &TextareaState| *kept.borrow_mut() = state.turned_rows.borrow().kept();
-
-    with_changed_textarea(
-        EXAMPLE,
-        24,
-        true,
-        |state, _, _| remember(state),
-        |state| {
-            assert_eq!(kept.borrow().len(), 1);
-            assert_eq!(kept.borrow()[0].0, "Eight غدا.");
-            assert_eq!(state.turned_rows.borrow().kept(), *kept.borrow());
-        },
-    );
-    with_changed_textarea(
-        EXAMPLE,
-        24,
-        true,
-        |state, window, cx| state.set_value("مرحبا", window, cx),
-        |state| assert!(state.turned_rows.borrow().kept().is_empty()),
-    );
-    with_changed_textarea(
-        EXAMPLE,
-        24,
-        true,
-        |state, window, cx| state.set_value(EXAMPLE.replace("Eight", "Seven"), window, cx),
-        |state| {
-            let kept = state.turned_rows.borrow().kept();
-            assert_eq!(kept.len(), 1);
-            assert_eq!(kept[0].0, "Seven غدا.");
-            assert_eq!(rows(state, 0)[1].1, ".ادغ Seven");
-        },
-    );
+fn a_direction_mark_has_no_line_of_its_own() {
+    let underlined = TextRun {
+        len: "Eight".len(),
+        underline: Some(gpui::UnderlineStyle::default()),
+        ..Default::default()
+    };
+    let (text, runs) = after_direction_mark("Eight", &[underlined.clone()], Level::rtl());
+    assert_eq!(text, "\u{200F}Eight");
+    assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+    assert_eq!(runs[0].underline, None);
+    assert_eq!(runs[1], underlined);
 }

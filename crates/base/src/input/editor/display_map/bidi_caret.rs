@@ -69,10 +69,13 @@ impl BidiCaretMap {
     /// Builds the map for `layout`, shaped from `text` in a paragraph of the
     /// direction of `paragraph`, or in that of `text` itself for `None`.
     ///
+    /// The layout may start with a direction mark that is not in `text`. The map leaves it out.
+    ///
     /// Returns `None` for a line without right-to-left text whose glyphs are
     /// already in byte order: there GPUI's own lookups are exact and cheaper.
     pub(crate) fn new(layout: &LineLayout, text: &str, paragraph: Option<Level>) -> Option<Self> {
-        let len = layout.len;
+        let len = text.len();
+        let mark = layout.len.saturating_sub(len);
         if len == 0 {
             return None;
         }
@@ -101,7 +104,8 @@ impl BidiCaretMap {
             .runs
             .iter()
             .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| (glyph.position.x, glyph.index.min(len)))
+            .filter(|glyph| glyph.index >= mark)
+            .map(|glyph| (glyph.position.x, (glyph.index - mark).min(len)))
             .collect();
         if raw.is_empty() {
             return None;

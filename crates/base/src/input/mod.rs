@@ -96,8 +96,6 @@ mod state;
 mod tab_stops;
 mod textarea;
 pub use scrollbar_presentation::{EditorScrollbarContext, EditorScrollbarRenderer};
-#[path = "base/turned_rows.rs"]
-mod turned_rows;
 #[path = "base/touch.rs"]
 mod touch;
 #[path = "base/undo_manager.rs"]

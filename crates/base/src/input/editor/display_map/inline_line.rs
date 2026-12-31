@@ -56,17 +56,35 @@ enum Content {
 }
 impl From<ShapedLine> for InputLine {
     fn from(line: ShapedLine) -> Self {
-        Self::in_paragraph(line, None)
+        let text = line.text.clone();
+        let bidi = BidiCaretMap::new(&line, &text, None);
+        Self::shaped(line.len, line, text, bidi)
     }
 }
 impl InputLine {
-    /// A row shaped in the direction of `paragraph`, or in its own for `None`.
-    pub(crate) fn in_paragraph(line: ShapedLine, paragraph: Option<Level>) -> Self {
-        let bidi = BidiCaretMap::new(&line, &line.text, paragraph);
+    /// The row `text` of a paragraph in `direction`, from `line`, which is `text` shaped after
+    /// an invisible direction mark.
+    ///
+    /// The mark stays in `line` and is painted with it, as a mark typed into the text is. Only
+    /// the caret map leaves it out, so there is no such row without a map.
+    pub(crate) fn after_mark(
+        line: ShapedLine,
+        text: SharedString,
+        direction: Level,
+    ) -> Option<Self> {
+        let bidi = BidiCaretMap::new(&line, &text, Some(direction))?;
+        Some(Self::shaped(text.len(), line, text, Some(bidi)))
+    }
+    fn shaped(
+        len: usize,
+        line: ShapedLine,
+        text: SharedString,
+        bidi: Option<BidiCaretMap>,
+    ) -> Self {
         Self {
-            len: line.len,
+            len,
             width: line.width,
-            text: line.text.clone(),
+            text,
             content: Content::Text(Box::new(line)),
             bidi,
         }
@@ -182,15 +200,18 @@ impl InputLine {
             bidi: None,
         }
     }
-    /// The source offset and left edge of each glyph of a row shaped in one piece.
+    /// The source offset and left edge of each glyph of a row shaped in one piece, without the
+    /// direction mark it may have been shaped after.
     #[cfg(all(test, any(not(windows), feature = "gpui-fast")))]
     pub(crate) fn glyphs(&self) -> Vec<(usize, Pixels)> {
         let Content::Text(line) = &self.content else {
             return Vec::new();
         };
+        let mark = line.len - self.len;
         let glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter());
         glyphs
-            .map(|glyph| (glyph.index, glyph.position.x))
+            .filter(|glyph| glyph.index >= mark)
+            .map(|glyph| (glyph.index - mark, glyph.position.x))
             .collect()
     }
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {

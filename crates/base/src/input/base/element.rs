@@ -3723,7 +3723,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         use crate::input::display_map::InlineFragment;
 
         let mut lines = Vec::with_capacity(last_layout.visible_buffer_lines.len());
-        let mut turned_rows = state.turned_rows.borrow_mut();
         // run_offset tracks position in the runs vec coordinate space (only visible line bytes).
         // This is separate from the visible_text offset because runs from highlight_lines
         // only cover visible (non-folded) lines.
@@ -3786,29 +3785,30 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .display_map
                 .buffer_line_to_display_row_range(buffer_line)
                 .map(|rows| rows.start);
-            let mut shape =
-                |range: &Range<usize>, direction: Option<Level>, window: &mut Window| {
-                    let line_runs = run_index.runs_for_range(run_offset, range);
-                    let line_runs = if bg_segments.is_empty() {
-                        line_runs
-                    } else {
-                        split_runs_by_bg_segments(
-                            last_layout.visible_line_byte_offsets[vi] + (range.start),
-                            &line_runs,
-                            bg_segments,
-                        )
-                    };
-
-                    let sub_line: SharedString = line_text[range.clone()].to_string().into();
-                    let line_runs =
-                        align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
-                    let mut shaped_line =
-                        turned_rows.shape(sub_line, direction, font_size, &line_runs, window);
-                    expand_tabs(&mut shaped_line, tab_stop);
-
-                    line_has_background |= has_background(&line_runs);
-                    shaped_line
+            let mut text_and_runs = |range: &Range<usize>| {
+                let line_runs = run_index.runs_for_range(run_offset, range);
+                let line_runs = if bg_segments.is_empty() {
+                    line_runs
+                } else {
+                    split_runs_by_bg_segments(
+                        last_layout.visible_line_byte_offsets[vi] + (range.start),
+                        &line_runs,
+                        bg_segments,
+                    )
                 };
+
+                let sub_line: SharedString = line_text[range.clone()].to_string().into();
+                let line_runs =
+                    align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
+                line_has_background |= has_background(&line_runs);
+                (sub_line, line_runs)
+            };
+            let shape = |(text, runs): (SharedString, Vec<TextRun>), window: &mut Window| {
+                let text_system = window.text_system();
+                let mut shaped_line = text_system.shape_line(text, font_size, &runs, None);
+                expand_tabs(&mut shaped_line, tab_stop);
+                shaped_line
+            };
             let line_start = display_text.line_start_offset(buffer_line);
 
             for (row, range) in line_item.wrapped_lines.iter().enumerate() {
@@ -3827,8 +3827,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let to = inlays.partition_point(|inlay| inlay.offset < row_end);
                 if from == to {
                     let direction = line_item.row_direction(&line_text[range.clone()]);
-                    let shaped_line = shape(range, direction, window);
-                    wrapped_lines.push(InputLine::in_paragraph(shaped_line, direction));
+                    let (text, runs) = text_and_runs(range);
+                    let turned = direction.and_then(|direction| {
+                        let marked = after_direction_mark(&text, &runs, direction);
+                        InputLine::after_mark(shape(marked, window), text.clone(), direction)
+                    });
+                    wrapped_lines.push(
+                        turned.unwrap_or_else(|| InputLine::from(shape((text, runs), window))),
+                    );
                     continue;
                 }
 
@@ -3842,7 +3848,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .chain([(range.end, None)]);
                 for (at, inlay) in stops {
                     if start < at {
-                        let text = shape(&(start..at), None, window);
+                        let text = shape(text_and_runs(&(start..at)), window);
                         let width = text.width;
                         fragments.push(InlineFragment {
                             range: start - range.start..at - range.start,
@@ -3921,7 +3927,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             run_offset += line_text.len() + 1;
         }
 
-        turned_rows.finish_draw();
         lines
     }
 
@@ -6024,6 +6029,30 @@ fn split_run_for_ime_underline(
     .into_iter()
     .filter(|run| run.len > 0)
     .collect()
+}
+
+/// A row and its runs with an invisible mark in front, to be shaped in `direction`: the text
+/// system takes the direction from the first strong character of what it is given.
+fn after_direction_mark(
+    row: &str,
+    runs: &[TextRun],
+    direction: Level,
+) -> (SharedString, Vec<TextRun>) {
+    let mark = if direction.is_rtl() {
+        "\u{200F}"
+    } else {
+        "\u{200E}"
+    };
+    // A line under the mark alone would be drawn beside the row, so the mark has no decoration.
+    let mark_run = runs.first().map(|run| TextRun {
+        len: mark.len(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        ..run.clone()
+    });
+    let runs = mark_run.into_iter().chain(runs.iter().cloned()).collect();
+    (format!("{mark}{row}").into(), runs)
 }
 
 /// Whether any of these runs paints a glyph background, used to skip the background
