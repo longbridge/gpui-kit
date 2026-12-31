@@ -154,6 +154,7 @@ pub mod driver;
 pub use ::gpui_base as base;
 #[cfg(all(
     not(any(target_os = "ios", target_os = "android")),
+    not(all(windows, feature = "driver")),
     feature = "gpui-fast"
 ))]
 pub use ::gpui_fast_platform as platform;
@@ -161,12 +162,24 @@ pub use ::gpui_fast_platform as platform;
 pub use ::gpui_fast_web as web;
 #[cfg(all(
     not(any(target_os = "ios", target_os = "android")),
+    not(all(windows, feature = "driver")),
     not(feature = "gpui-fast")
 ))]
 pub use ::gpui_platform as platform;
 #[cfg(all(target_family = "wasm", not(feature = "gpui-fast")))]
 pub use ::gpui_web as web;
 pub use gpui_base::is_mobile;
+
+/// Keep both `application()` and `platform::application()` on the same driver policy.
+#[cfg(all(windows, feature = "driver"))]
+pub mod platform {
+    #[cfg(feature = "gpui-fast")]
+    pub use ::gpui_fast_platform::*;
+    #[cfg(not(feature = "gpui-fast"))]
+    pub use ::gpui_platform::*;
+
+    pub use crate::driver::activation::application;
+}
 
 /// The styled component library.
 ///

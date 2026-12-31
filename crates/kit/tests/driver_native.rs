@@ -1,17 +1,20 @@
-//! Drives a real application in a child process through `GPUI_KIT_DRIVER=stdin`
-//! and checks that the user's session is left alone: the system pointer does
-//! not move, the frontmost application does not change, and the driven
-//! application never becomes active, even when it asks to.
+//! Drives a real application through `GPUI_KIT_DRIVER=stdin`. On macOS, check
+//! the system pointer and frontmost app. On Windows, check window visibility
+//! and activation on a private desktop.
 //!
-//! Needs a macOS desktop session. Run it explicitly:
+//! Needs a macOS or Windows desktop session. Run it explicitly:
 //! `cargo test -p gpui-kit --features driver --test driver_native`.
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     native::main();
-    #[cfg(not(target_os = "macos"))]
-    println!("driver_native: skipped; activation and pointer checks are macOS-specific");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    println!("driver_native: skipped on this platform");
 }
+
+#[cfg(windows)]
+#[path = "driver_native/windows.rs"]
+mod native;
 
 #[cfg(target_os = "macos")]
 mod native {

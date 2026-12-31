@@ -9,7 +9,7 @@ example: false
 
 `gpui_kit::driver` 在应用自己的进程内控制运行中的应用：向真实窗口发送指针和键盘输入，按 label、role 或 [`ElementId`](./element_id) 查找元素，并保存截图和录像。开发者或编程 Agent 可以用它在真实应用里检查界面改动，看到的尺寸和主题与用户一致。
 
-driver 不会移动系统指针。在 macOS 上，它还会让应用留在后台，脚本运行时你可以继续在其他应用里工作。
+driver 不会移动系统指针。在 macOS 和 Windows 上，它还会拦截激活请求，脚本运行时你可以继续在其他应用里工作。
 
 元素查找沿用 [UI 集成测试](./test)的观测机制，driver 的 `click` 与 `TestWindowExt::click` 发送相同的事件。需要长期保证的行为请写 UI 集成测试；driver 用来查看运行中的应用。
 
@@ -141,11 +141,13 @@ $out.WriteLine("windows")
 
 ## 窗口与前台
 
-在 macOS 上，driver 会阻止应用成为活动应用。`cx.activate(true)`、`window.activate_window()` 等请求既不会把应用切到前台，也不会抢走你正在使用的应用的键盘焦点，输入仍会送达被驱动的窗口。设置 `GPUI_KIT_DRIVER_FOREGROUND=1` 或发送 `foreground on` 可恢复正常激活。
+在 macOS 和 Windows 上，driver 默认忽略 `cx.activate(true)` 和 `window.activate_window()`，驱动命令发出的输入仍会送达窗口。设置 `GPUI_KIT_DRIVER_FOREGROUND=1` 或发送 `foreground on` 可恢复正常激活，发送 `foreground off` 可再次拦截后续的激活请求。
 
-`GPUI_KIT_DRIVER_SIZE=1200x800` 固定新窗口尺寸，方便对比不同运行的截图。
+在 Windows 上，请用 `gpui_kit::application()` 启动应用。新窗口打开时不会抢占焦点，是否显示仍由应用的 `show` 设置决定。应用请求激活隐藏窗口时，窗口仍保持隐藏。你仍可点击可见窗口使其获得焦点。
 
-窗口隐藏或被遮挡时，系统不会再给它发帧，driver 会自行完成帧，因此输入、`wait`、截图和录像都照常工作。默认的后台模式下，窗口可能根本不显示在屏幕上，或被视为遮挡。想亲眼看到窗口，请设置 `GPUI_KIT_DRIVER_FOREGROUND=1`，代价是应用会被激活。
+`GPUI_KIT_DRIVER_SIZE=1200x800` 指定新窗口的初始尺寸。在 Windows 上使用 GPUI 0.3.0 时，如果通过 `show: false` 打开窗口，截图可能只有 1×1 像素。先发送 `resize 1200 800` 即可调整窗口尺寸，窗口仍保持隐藏。
+
+窗口隐藏或被遮挡时，系统不会再给它发帧，driver 会自行完成帧，因此输入、`wait`、截图和录像都照常工作。在 macOS 上，后台窗口可能不显示在屏幕上，或被视为遮挡。想亲眼看到窗口，请设置 `GPUI_KIT_DRIVER_FOREGROUND=1`，允许应用激活窗口。
 
 ## 拒绝 driver 输入
 
@@ -176,13 +178,13 @@ gpui_kit::open_window(options, cx, |window, cx| {
 | 输入、`find`、窗口 | 支持 | 支持 | 支持 |
 | 截图和录像 | 支持（Metal） | 支持（WGPU） | 支持（Direct3D 11） |
 | `socket:` 传输 | 支持 | 支持 | 支持（named pipe） |
-| 让应用保持在后台 | 支持 | 不支持 | 不支持 |
+| 拦截激活请求 | 支持 | 不支持 | 支持 |
 
 ## 已知局限
 
 - 事件在系统自身的事件处理之后直接送入 GPUI。driver 不覆盖平台对键盘和鼠标事件的转换、输入法组字、原生菜单和 WebView 内容。
 - 真实指针划过被驱动的窗口时仍会产生悬停事件。
-- 窗口始终不会成为活动窗口，因此呈现非活动外观，例如依赖 `window.is_window_active()` 的焦点环。
-- 只有 macOS 能让应用留在后台。在 Linux 和 Windows 上，`cx.activate(true)` 仍会把窗口切到前台。
+- 未激活的窗口会呈现非活动外观，例如依赖 `window.is_window_active()` 的焦点环。
+- 在 Linux 上，driver 不拦截激活请求。在 Windows 上，通过 `Application::with_platform` 传入自定义平台或直接调用 Win32 都会绕过 driver 的激活策略。
 - 只有经 `gpui_kit::open_window` 打开的窗口受 driver 控制。直接用 `cx.open_window` 打开的窗口不会出现在 `windows` 的结果里。
 - `appearance` 需要 Kit 的 `component` feature，主题由它提供。

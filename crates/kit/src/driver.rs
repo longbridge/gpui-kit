@@ -1,6 +1,5 @@
 //! Drive the application's real windows in-process: pointer and keyboard
-//! input, screenshots and recordings, without moving the system pointer and,
-//! on macOS, without taking the foreground.
+//! input, screenshots and recordings without moving the system pointer.
 //!
 //! The driver is for verifying UI, by a person or a coding agent, in the
 //! running application. It starts only when all three hold:
@@ -28,8 +27,9 @@
 //!
 //! Elements are found through the observation behind [`crate::test`], so a
 //! driver `click` sends the same events as `TestWindowExt::click` in a
-//! headless test. On macOS the application is kept from becoming active;
-//! set `GPUI_KIT_DRIVER_FOREGROUND=1` to keep normal activation.
+//! headless test. On macOS and on Windows with `gpui_kit::application()`, the
+//! driver blocks activation requests by default. Set
+//! `GPUI_KIT_DRIVER_FOREGROUND=1` to keep normal activation.
 //! `GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows.
 //!
 //! Screenshots and recordings use GPUI's `render_to_image`: Metal on macOS,
@@ -37,7 +37,7 @@
 //! the full protocol.
 use crate::{App, Bounds, Window, WindowBounds, WindowOptions};
 
-mod activation;
+pub(crate) mod activation;
 mod command;
 mod launch;
 #[cfg(windows)]

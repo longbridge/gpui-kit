@@ -4494,6 +4494,7 @@ name = "gpui-kit"
 version = "1.2.0"
 dependencies = [
  "anyhow",
+ "futures-channel",
  "gpui",
  "gpui-base",
  "gpui-component",
@@ -4509,7 +4510,9 @@ dependencies = [
  "lsp-types 0.97.0",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
+ "raw-window-handle",
  "serde_json",
+ "smallvec",
  "smol",
  "windows 0.62.2",
 ]
