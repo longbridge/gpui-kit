@@ -314,7 +314,10 @@ pub(crate) fn init(cx: &mut App) {
             (!mac).then(|| KeyBinding::new("ctrl-c", Copy, Some(CONTEXT))),
             mac.then(|| KeyBinding::new("cmd-x", Cut, Some(CONTEXT))),
             (!mac).then(|| KeyBinding::new("ctrl-x", Cut, Some(CONTEXT))),
-            mac.then(|| KeyBinding::new("cmd-v", Paste, Some(CONTEXT))),
+            // Unbound in a browser, Cmd+V reaches the page as a `paste` event, which
+            // needs no clipboard permission and works without `https`.
+            (mac && !cfg!(target_family = "wasm"))
+                .then(|| KeyBinding::new("cmd-v", Paste, Some(CONTEXT))),
             (!mac).then(|| KeyBinding::new("ctrl-v", Paste, Some(CONTEXT))),
             // Windows/Linux convention: Ctrl+Insert copies, Shift+Insert pastes.
             (!mac).then(|| KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT))),
