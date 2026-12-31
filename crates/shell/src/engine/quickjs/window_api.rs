@@ -194,7 +194,7 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
         ));
     }
 
-    let os = scope::with_current_app(|cx| cx.platform_info().os)
+    let os = scope::read_current_app(|cx| cx.platform_info().os)
         .ok_or_else(|| js_error::type_error(&ctx, "cx.bind_keys() needs a live host call"))?;
     let mut parsed = Vec::with_capacity(bindings.len());
     for (index, binding) in bindings.iter().enumerate() {
@@ -333,7 +333,7 @@ fn appearance_name(appearance: WindowAppearance) -> &'static str {
 
 /// A measurement, legal from any host call including `render`.
 fn read<R>(ctx: &Ctx<'_>, api: &str, body: impl FnOnce(&Window) -> R) -> JsResult<R> {
-    scope::with_current(|window, _| body(window)).ok_or_else(|| {
+    scope::read_current(|window, _| body(window)).ok_or_else(|| {
         js_error::type_error(
             ctx,
             &format!(

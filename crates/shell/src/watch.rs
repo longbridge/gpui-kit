@@ -517,6 +517,14 @@ pub(crate) fn reload(
     // reachable from anything that captured them. Discarding and rebuilding the
     // whole context is the clean form, and belongs behind the engine seam
     // rather than here.
+    let application = view.read(cx).application_generation();
+    runtime.settle_jobs_before(
+        application.as_ref(),
+        &policy,
+        scope::ScopePhase::Task,
+        window,
+        cx,
+    );
     let loaded = {
         let (_scope, _) = scope::enter_with_runtime(
             runtime,

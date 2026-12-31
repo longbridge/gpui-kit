@@ -1522,6 +1522,12 @@ pub struct ShellRuntime {
     /// that frame returns, so nothing can read it after the borrow it names has
     /// ended.
     active_context: Cell<Option<std::ptr::NonNull<rquickjs::qjs::JSContext>>>,
+    /// Set while a promise job executes, which holds the same lock without a
+    /// context anyone here can name.
+    running_job: Cell<bool>,
+    /// The call that last left promise jobs queued. See
+    /// [`Self::settle_jobs_before`].
+    job_owner: RefCell<Option<scope::JobOwner>>,
     context: JsContext,
     /// Incremented per `load_app`, so a reload re-reads every module rather
     /// than serving the first version from QuickJS's module cache.
@@ -1808,6 +1814,8 @@ impl ShellRuntime {
             next_nested_view_token: Cell::new(0),
             panel_scripts: RefCell::new(HashMap::new()),
             active_context: Cell::new(None),
+            running_job: Cell::new(false),
+            job_owner: RefCell::new(None),
             terminal_job_error: RefCell::new(None),
             metrics: Metrics::default(),
             #[cfg(test)]
@@ -2502,6 +2510,11 @@ impl ShellRuntime {
         // Establish an empty queue boundary while the caller's scope is still
         // installed. Otherwise an older parent reaction would be executed by
         // the child-init drain and acquire the child's ownership/authority.
+        // The host can restore a layout with no call open, and then whatever is
+        // queued belongs to an earlier one.
+        if scope::current_policy().is_none() {
+            self.settle_jobs_before(None, &policy, ScopePhase::Event, window, cx);
+        }
         scheduler::drain_jobs_transactionally(self, window, cx)?;
         let entity_checkpoint = { self.entities().checkpoint() };
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
@@ -2589,7 +2602,7 @@ impl ShellRuntime {
                  view's init(), event handler or task",
             )
         })?;
-        let (parent_object, policy) = scope::with_current_app(|cx| {
+        let (parent_object, policy) = scope::read_current_app(|cx| {
             let parent = parent.read(cx);
             (parent.object().clone(), parent.policy())
         })
@@ -2815,6 +2828,7 @@ impl ShellRuntime {
             let Some(operation) = operation else {
                 break;
             };
+            scope::note_host_change();
             let result = (|| -> Result<()> {
                 match operation {
                     PendingNestedOperation::Create {
@@ -3221,6 +3235,14 @@ impl ShellRuntime {
         // The native snapshot crosses the boundary only when this revision
         // changes, rather than once per component asking for the theme.
         crate::theme_tokens::sync(cx);
+        // Before the staging below opens, which a continuation must not see.
+        self.settle_jobs_before(
+            object.application_generation().as_ref(),
+            &policy,
+            ScopePhase::Render,
+            window,
+            cx,
+        );
         self.arena.borrow_mut().reset();
         let callbacks = self.callbacks.borrow_mut().begin();
 
@@ -3760,6 +3782,10 @@ impl ShellRuntime {
             )
         };
 
+        // The caller drains the queue as itself. Its own panel may leave jobs for
+        // that, and must: the dock being loaded cannot be read until it is done.
+        let crosses_applications =
+            scope::current_policy().is_some() && !scope::is_running(application.as_ref(), &policy);
         let (_guard, _) = scope::enter_with_application(
             self,
             window,
@@ -3779,6 +3805,9 @@ impl ShellRuntime {
         });
         if let Err(error) = result {
             tracing::error!("error in a dock panel's deserialize(data): {error}");
+        }
+        if crosses_applications && self.active_context.get().is_none() {
+            scheduler::drain_runtime_jobs(self, window, cx);
         }
         // The view described itself before the payload arrived, so what it
         // described is now out of date.
@@ -5378,6 +5407,7 @@ impl ShellRuntime {
             return Err(error);
         }
         let pending_checkpoint = self.pending_nested.borrow().len();
+        let had_jobs = self.js_runtime.is_job_pending();
         sandbox::begin_host_execution();
         let result = self.context.with(|ctx| {
             // Restored rather than cleared, because a `with_js` reached from
@@ -5390,6 +5420,9 @@ impl ShellRuntime {
             self.active_context.set(outer);
             produced
         });
+        if !had_jobs {
+            self.note_job_owner();
+        }
         match result {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -5399,6 +5432,28 @@ impl ShellRuntime {
                 Err(error)
             }
         }
+    }
+
+    /// Evaluates `source` outside any call, for a test that reads script state.
+    #[cfg(test)]
+    pub(crate) fn evaluate<T>(&self, source: &str) -> Result<T>
+    where
+        T: for<'js> FromJs<'js>,
+    {
+        self.with_js(|ctx| ctx.eval::<T, _>(source))
+    }
+
+    /// Remembers whose jobs the queue holds, if a call left some behind.
+    ///
+    /// Asked by the call that found the queue empty. One that did not has either
+    /// settled it first or, saving a layout, could not.
+    fn note_job_owner(&self) {
+        let owner = self
+            .js_runtime
+            .is_job_pending()
+            .then(scope::job_owner)
+            .flatten();
+        *self.job_owner.borrow_mut() = owner;
     }
 
     /// Runs `body` against the context already executing, when one is.
@@ -8696,6 +8751,12 @@ impl ShellRuntime {
             | "spin"
             | "spring" => {
                 let bridged = args.values(method)?;
+                if matches!(
+                    method,
+                    "track_focus" | "track_scroll" | "content_focus_handle"
+                ) {
+                    self.refuse_foreign_handle(ctx, method, &bridged)?;
+                }
                 let name = match method {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
@@ -8944,6 +9005,7 @@ impl ShellRuntime {
             "select_tab" | "close_panel" | "toggle_zoom" | "drag_tab" | "drop_tab"
             | "toggle_dock" | "resize_dock" => {
                 let bridged = args.values(method)?;
+                self.refuse_foreign_handle(ctx, method, &bridged)?;
                 let name = match method {
                     "select_tab" => "select_tab",
                     "close_panel" => "close_panel",
@@ -9306,6 +9368,30 @@ impl ShellRuntime {
                 &format!("{api}({name}) expects {}", schema_name(schema)),
             )
         })
+    }
+
+    /// Refuses a handle to another application's state as the first argument.
+    ///
+    /// These methods only record the handle. The host resolves it while drawing,
+    /// when nothing says whose description it came from.
+    fn refuse_foreign_handle(
+        &self,
+        ctx: &Ctx<'_>,
+        method: &str,
+        arguments: &[Bridged],
+    ) -> JsResult<()> {
+        let foreign = matches!(
+            arguments.first(),
+            Some(Bridged::Number(handle))
+                if *handle >= 0.0 && self.entities().is_foreign(*handle as EntityHandle)
+        );
+        if foreign {
+            return Err(js_error::type_error(
+                ctx,
+                &format!("the handle given to {method}(...) has been released"),
+            ));
+        }
+        Ok(())
     }
 
     fn push_op_checked<E: std::fmt::Display>(
@@ -9932,22 +10018,31 @@ pub(crate) enum ContextBinding {
 impl ContextBinding {
     /// Refuses a `cx` that cannot speak for a live call, before any member acts.
     fn check(self, ctx: &Ctx<'_>) -> JsResult<()> {
-        self.with_app(ctx, |_| ())
+        match self {
+            Self::Call(generation) => scope::read_context(generation, |_, _| ()).ok(),
+            Self::Ambient => scope::read_current(|_, _| ()),
+        }
+        .ok_or_else(|| self.refusal(ctx))
     }
 
     /// The `App` of the call this `cx` speaks for.
     fn with_app<R>(self, ctx: &Ctx<'_>, body: impl FnOnce(&mut App) -> R) -> JsResult<R> {
         match self {
-            Self::Call(generation) => scope::with_context(generation, |_, app| body(app))
-                .map_err(|error| js_error::type_error(ctx, &error.to_string())),
-            Self::Ambient => scope::with_current_app(body).ok_or_else(|| {
-                js_error::type_error(
-                    ctx,
-                    "this cx has no host call to speak for. An async cx works inside the task \
-                     that owns it — from a handler the scheduler resumed — not from a bare \
-                     promise callback or after the task was cancelled.",
-                )
-            }),
+            Self::Call(generation) => scope::with_context(generation, |_, app| body(app)).ok(),
+            Self::Ambient => scope::with_current_app(body),
+        }
+        .ok_or_else(|| self.refusal(ctx))
+    }
+
+    fn refusal(self, ctx: &Ctx<'_>) -> rquickjs::Error {
+        match self {
+            Self::Call(_) => js_error::type_error(ctx, &scope::StaleContext.to_string()),
+            Self::Ambient => js_error::type_error(
+                ctx,
+                "this cx has no host call to speak for. An async cx works inside the task \
+                 that owns it — from a handler the scheduler resumed — not from a bare \
+                 promise callback or after the task was cancelled.",
+            ),
         }
     }
 }
