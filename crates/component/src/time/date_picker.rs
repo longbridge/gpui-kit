@@ -26,7 +26,7 @@ use super::calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher};
 use super::time_field::{
     HourCycle, TimeField, TimeFieldEvent, TimeFieldState, TimePrecision, tabular_figures,
 };
-use gpui_base::{DatePicker as BaseDatePicker, ElementExt as _};
+use gpui_base::{DatePicker as BaseDatePicker, DeferredPopover, ElementExt as _, GlobalState};
 
 const CONTEXT: &'static str = "DatePicker";
 pub(crate) fn init(cx: &mut App) {
@@ -163,6 +163,9 @@ pub struct DatePickerState {
     focus_handle: FocusHandle,
     date: Date,
     open: bool,
+    /// Held while open, so that a popover around the picker takes a press in
+    /// the calendar as its own.
+    deferred_context: Option<DeferredPopover>,
     calendar: Entity<CalendarState>,
     date_format: DateFormat,
     number_of_months: usize,
@@ -244,6 +247,7 @@ impl DatePickerState {
             date,
             calendar,
             open: false,
+            deferred_context: None,
             date_format: DateFormat::Default,
             number_of_months: 1,
             disabled_matcher: None,
@@ -464,6 +468,7 @@ impl DatePickerState {
             view.set_date(date, window, cx);
         });
         self.open = false;
+        self.deferred_context = None;
         if emit {
             cx.emit(DatePickerEvent::Change(self.date_time()));
         }
@@ -489,6 +494,7 @@ impl DatePickerState {
             self.focus_back_if_need(window, cx);
         }
         self.open = open;
+        self.deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
         cx.notify();
     }
 
@@ -942,9 +948,12 @@ impl RenderOnce for DatePicker {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use gpui::{MouseButton, VisualTestContext, point, size};
 
     use super::*;
+    use crate::popover::Popover;
 
     struct Harness {
         state: Entity<DatePickerState>,
@@ -1000,6 +1009,75 @@ mod tests {
             Default::default(),
         );
         assert!(!is_open(cx), "a press outside");
+    }
+
+    struct InPopover {
+        state: Entity<DatePickerState>,
+        open: Rc<Cell<bool>>,
+    }
+
+    impl Render for InPopover {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (state, open) = (self.state.clone(), self.open.clone());
+            div().size_full().child(
+                Popover::new("form")
+                    .trigger(Button::new("trigger").label("Open"))
+                    .on_open_change(move |now, _, _| open.set(*now))
+                    .content(move |_, _, _| {
+                        div()
+                            .w(px(200.))
+                            .h(px(60.))
+                            .child(DatePicker::new(&state))
+                    }),
+            )
+        }
+    }
+
+    /// The calendar is drawn outside the popover the picker is in. A press on
+    /// a day picks it and leaves the popover open; a press outside both closes
+    /// both, also after a day was picked.
+    #[gpui::test]
+    fn a_day_is_picked_in_a_popover_that_stays_open(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let open = Rc::new(Cell::new(false));
+        let (view, cx) = cx.add_window_view(|window, cx| InPopover {
+            state: cx.new(|cx| DatePickerState::new(window, cx)),
+            open: open.clone(),
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let click = |position, cx: &mut VisualTestContext| {
+            cx.simulate_click(position, Default::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            })
+        };
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let calendar_open = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).open);
+        let trigger = point(px(20.), px(12.));
+        let outside = point(px(700.), px(550.));
+
+        click(trigger, cx);
+        assert!(open.get());
+        let field = cx.update(|_, cx| state.read(cx).bounds);
+
+        click(field.center(), cx);
+        assert!(calendar_open(cx) && open.get());
+        // A day in the third week.
+        click(field.origin + point(px(110.), px(190.)), cx);
+        assert!(cx.update(|_, cx| state.read(cx).date().is_some()));
+        assert!(!calendar_open(cx));
+        assert!(open.get(), "the popover stays open");
+        click(outside, cx);
+        assert!(!open.get(), "a press outside, with the calendar closed");
+
+        click(trigger, cx);
+        click(field.center(), cx);
+        assert!(calendar_open(cx) && open.get());
+        click(outside, cx);
+        assert!(!calendar_open(cx));
+        assert!(!open.get(), "a press outside, with the calendar open");
     }
 
     /// Shown beyond the window, the calendar closes on a press the window
