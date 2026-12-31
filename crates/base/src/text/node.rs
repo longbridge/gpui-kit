@@ -905,6 +905,74 @@ impl BlockNode {
             | BlockNode::Unknown { .. } => {}
         }
     }
+
+    /// Takes the address and title of each reference link from `other`, the
+    /// same block parsed again. A reference link is drawn with those of its
+    /// definition, never its own, so what was laid out for the block holds.
+    ///
+    /// Returns whether a link changed.
+    pub(super) fn take_reference_links(&mut self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                BlockNode::Root { children, .. },
+                BlockNode::Root {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::Blockquote { children, .. },
+                BlockNode::Blockquote {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::Surface { children, .. },
+                BlockNode::Surface {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::List { children, .. },
+                BlockNode::List {
+                    children: others, ..
+                },
+            )
+            | (
+                BlockNode::ListItem { children, .. },
+                BlockNode::ListItem {
+                    children: others, ..
+                },
+            ) => children
+                .iter_mut()
+                .zip(others)
+                .fold(false, |changed, (child, other)| {
+                    child.take_reference_links(other) | changed
+                }),
+            (BlockNode::Paragraph(paragraph), BlockNode::Paragraph(other))
+            | (
+                BlockNode::Heading {
+                    children: paragraph,
+                    ..
+                },
+                BlockNode::Heading {
+                    children: other, ..
+                },
+            ) => paragraph.take_reference_links(other),
+            (BlockNode::Table(table), BlockNode::Table(other)) => {
+                let cells = table.children.iter_mut().flat_map(|row| &mut row.children);
+                let others = other.children.iter().flat_map(|row| &row.children);
+                let changed = cells.zip(others).fold(false, |changed, (cell, other)| {
+                    cell.children.take_reference_links(&other.children) | changed
+                });
+                if changed {
+                    // Its Markdown has the addresses.
+                    table.table_data_cache = TableDataCache::default();
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
 }
 
 #[allow(unused)]
@@ -1840,8 +1908,10 @@ pub struct Paragraph {
 /// A clone carries what was cached so far: the cached value is a pure
 /// function of the children and the style it is keyed on, a clone has the
 /// same children, and every mutation of the children replaces the cache
-/// (`invalidate_render_cache`). Streaming reparses deep-clone the document on
-/// every append, and an empty clone made every paragraph rebuild.
+/// (`invalidate_render_cache`), but for the address of a reference link
+/// ([`BlockNode::take_reference_links`]), which each render resolves again.
+/// Streaming reparses deep-clone the document on every append, and an empty
+/// clone made every paragraph rebuild.
 #[derive(Default)]
 pub(super) struct ParagraphRenderCache {
     /// The plain (text-only) path's render.
@@ -2315,6 +2385,33 @@ impl Paragraph {
         text
     }
 
+    /// See [`BlockNode::take_reference_links`].
+    fn take_reference_links(&mut self, other: &Self) -> bool {
+        fn take(link: &mut Option<LinkMark>, other: &Option<LinkMark>) -> bool {
+            let (Some(link), Some(other)) = (link, other) else {
+                return false;
+            };
+            let changed = link.identifier.is_some()
+                && link.identifier == other.identifier
+                && (link.url != other.url || link.title != other.title);
+            if changed {
+                *link = other.clone();
+            }
+            changed
+        }
+
+        let mut changed = false;
+        for (child, other) in self.children.iter_mut().zip(&other.children) {
+            for ((_, mark), (_, other)) in child.marks.iter_mut().zip(&other.marks) {
+                changed |= take(&mut mark.link, &other.link);
+            }
+            if let (Some(image), Some(other)) = (&mut child.image, &other.image) {
+                changed |= take(&mut image.link, &other.link);
+            }
+        }
+        changed
+    }
+
     /// Synchronously clear the selection stored in every inline state.
     ///
     /// Mirrors the [`selected_text`](Self::selected_text) traversal.
@@ -2360,9 +2457,10 @@ pub struct Table {
 ///
 /// A clone carries what was cached so far: a parsed table does not change
 /// after parsing (cell mutations only touch selection state, which
-/// [`TableData`] does not read), so a clone has the same data. Streaming
-/// reparses deep-clone the document on every append, and an empty clone made
-/// every table rebuild.
+/// [`TableData`] does not read), so a clone has the same data.
+/// [`BlockNode::take_reference_links`] is the exception, and starts it over.
+/// Streaming reparses deep-clone the document on every append, and an empty
+/// clone made every table rebuild.
 #[derive(Default)]
 pub(crate) struct TableDataCache(Mutex<Option<Arc<TableData>>>);
 
@@ -2593,8 +2691,9 @@ impl Table {
     /// [`Self::table_data`], built on the first render and reused by later
     /// ones: serializing every cell and the whole table back to Markdown on
     /// every scroll or stream frame is wasted work, and a parsed table does
-    /// not change after parsing (a reparse builds a new one).
-    fn cached_table_data(&self) -> Arc<TableData> {
+    /// not change after parsing (a reparse builds a new one, or starts the
+    /// cache over).
+    pub(super) fn cached_table_data(&self) -> Arc<TableData> {
         if let Ok(cache) = self.table_data_cache.0.lock()
             && let Some(cached) = cache.as_ref()
         {
