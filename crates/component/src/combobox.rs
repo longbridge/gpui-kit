@@ -223,7 +223,7 @@ where
 
                             if should_close {
                                 cx.emit(ComboboxEvent::Confirm(this.selected_values()));
-                                this.set_open(false, cx);
+                                this.close(window, cx);
                                 this.focus(window, cx);
                             }
 
@@ -259,7 +259,7 @@ where
                                 return;
                             }
                             cx.emit(ComboboxEvent::Confirm(this.selected_values()));
-                            this.set_open(false, cx);
+                            this.close(window, cx);
                             this.focus(window, cx);
                         });
                     }
@@ -513,7 +513,7 @@ where
             });
 
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
-            self.set_open(false, cx);
+            self.close(window, cx);
             self.focus(window, cx);
         }
     }
@@ -528,7 +528,7 @@ where
         if self.state.open {
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
         }
-        self.set_open(false, cx);
+        self.close(window, cx);
         // GPUI reports a blur while it draws, when a notify schedules no frame.
         cx.defer_in(window, |_, _, cx| cx.notify());
     }
@@ -536,11 +536,11 @@ where
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
 
-        self.set_open(!self.state.open, cx);
-
-        if self.state.open {
+        if !self.state.open {
+            self.open(window, cx);
             self.state.list.focus_handle(cx).focus(window, cx);
         } else {
+            self.close(window, cx);
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
             self.focus(window, cx);
         }
@@ -557,7 +557,7 @@ where
     ) {
         if self.state.open {
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
-            self.set_open(false, cx);
+            self.close(window, cx);
             focus_to_leave(
                 &self.state.focus_handle,
                 &self.state.popup_focus_handle,
@@ -583,9 +583,44 @@ where
         cx.stop_propagation();
         cx.emit(ComboboxEvent::Confirm(self.selected_values()));
 
-        self.set_open(false, cx);
+        self.close(window, cx);
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Close the menu and drop the search query, so that the next open shows
+    /// every item.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.open {
+            // Deferred: this may run inside a list update.
+            cx.defer_in(window, |this, window, cx| {
+                if this.state.open || this.query(cx).is_empty() {
+                    return;
+                }
+                this.state.clear_query(window, cx);
+                this.state.resolve_selected_indices(cx);
+                this.restore_cursor(window, cx);
+            });
+        }
+        self.set_open(false, cx);
+    }
+
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The rows of a delegate that fetches them can be newer than the close.
+        if self.state.resolve_selected_indices(cx) {
+            self.restore_cursor(window, cx);
+        }
+        self.set_open(true, cx);
+    }
+
+    /// Put the cursor on the first selected item.
+    fn restore_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((cursor, _)) = self.state.selection.first() {
+            let cursor = Some(*cursor);
+            self.state.list.update(cx, |list, cx| {
+                list.set_selected_index(cursor, window, cx);
+            });
+        }
     }
 
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -1046,8 +1081,14 @@ where
             .disabled(disabled)
             .focus_handle(&focus_handle)
             .content_focus_handle(&content_focus_handle)
-            .on_open_change(move |open, _, cx| {
-                open_state.update(cx, |state, cx| state.set_open(open, cx));
+            .on_open_change(move |open, window, cx| {
+                open_state.update(cx, |state, cx| {
+                    if open {
+                        state.open(window, cx);
+                    } else {
+                        state.close(window, cx);
+                    }
+                });
             })
             // This combobox commits its pending selection when the popup
             // closes, so it listens for dismissal rather than Confirm.
@@ -2021,6 +2062,49 @@ mod tests {
                 1,
                 "dismissing from outside the trigger emits Confirm",
             );
+        });
+    }
+
+    /// The next open shows every item again, and a selected value is at the row
+    /// it has there, not at the one it had among the matches.
+    #[gpui::test]
+    fn test_combo_box_clears_the_search_when_it_closes(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["React", "Vue", "Angular"]);
+            cx.new(|cx| {
+                ComboboxState::new(items, vec![], window, cx)
+                    .multiple(true)
+                    .searchable(true)
+            })
+        });
+
+        for query in ["Vue", "Ang"] {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_open(true, cx);
+                    state.set_query(query, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.handle_item_select(IndexPath::new(0), window, cx);
+                    state.dismiss(&left_press(point(px(20.), px(200.))), window, cx);
+                });
+            });
+            cx.run_until_parked();
+            state.read_with(cx, |state, cx| {
+                assert!(!state.state.open);
+                assert_eq!(state.query(cx), "");
+                let delegate = &state.state.list.read(cx).delegate().delegate;
+                assert_eq!(delegate.items_count(0), 3);
+            });
+        }
+        state.read_with(cx, |state, _| {
+            let selection = [(IndexPath::new(1), "Vue"), (IndexPath::new(2), "Angular")];
+            assert_eq!(state.selection(), selection);
         });
     }
 
