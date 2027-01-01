@@ -539,9 +539,6 @@ impl Render for SidebarStory {
                                     .active(is_active)
                                     .default_open(ix == 0)
                                     .click_to_open(self.click_to_open_submenu)
-                                    .when(is_active, |this| {
-                                        this.border_1().border_color(Hsla::white())
-                                    })
                                     .when(ix == 0, |this| {
                                         this.context_menu({
                                             move |this, _, _| {
