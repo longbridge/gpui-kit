@@ -15309,6 +15309,64 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_up_goes_through_every_row_of_a_wrapped_line_above_the_view(cx: &mut TestAppContext) {
+        struct Panel(Entity<crate::input::TextareaState>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(crate::input::Textarea::new(&self.0))
+            }
+        }
+        cx.update(crate::init);
+        let paragraph = "abcdef ".repeat(30);
+        let text = format!("{paragraph}\n{paragraph}");
+        let mut input = None;
+        let window = cx.open_window(size(px(120.), px(100.)), |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = crate::input::TextareaState::new(window, cx);
+                state.set_value(text, window, cx);
+                state
+            });
+            input = Some(state.clone());
+            Panel(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+        cx.run_until_parked();
+
+        // The row the caret is on, and how far into it.
+        let caret = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |state, _| {
+                let point = state
+                    .display_map
+                    .offset_to_wrap_display_point_with_affinity(
+                        state.cursor(),
+                        state.cursor_line_end_affinity,
+                    );
+                (point.row, point.column)
+            })
+        };
+        let end = paragraph.len() * 2 + 1;
+        input.update(&mut cx, |state, cx| state.set_selected_range(end..end, cx));
+        cx.simulate_keystrokes("up");
+        cx.simulate_keystrokes("up");
+        let (mut row, column) = caret(&mut cx);
+        assert!(row > 10, "both lines wrap to more rows than the view shows");
+        while row > 0 {
+            cx.simulate_keystrokes("up");
+            let (next, next_column) = caret(&mut cx);
+            assert_eq!(next, row - 1, "Up from row {row}");
+            assert!(
+                next_column.abs_diff(column) <= 1,
+                "from column {column} to {next_column} on row {next}"
+            );
+            row = next;
+        }
+    }
+
+    #[gpui::test]
     fn test_multi_cursor_platform_word_selection_dispatch(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
