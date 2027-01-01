@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use gpui::{Along, Axis, Bounds, Context, ElementId, EventEmitter, IsZero, Pixels, Window, px};
+use gpui::{
+    Along, App, Axis, Bounds, Context, ElementId, EventEmitter, FocusHandle, IsZero, Pixels,
+    Window, px,
+};
 
 mod panel;
 mod resize_handle;
@@ -428,6 +431,7 @@ impl ResizableState {
         *panel = ResizablePanelState {
             hidden: panel.hidden,
             size: if panel.hidden { panel.size } else { None },
+            handle_focus: std::mem::take(&mut panel.handle_focus),
             ..Default::default()
         };
         self.adjust_to_container_size(cx);
@@ -539,11 +543,12 @@ impl ResizableState {
         let size = panel.bounds.size.along(self.axis) + delta;
         self.resize_panel_at_handle(ix, size, window, cx);
 
-        let moved = self
-            .panels
-            .iter()
-            .zip(&self.sizes)
-            .any(|(panel, size)| !panel.hidden && *size != panel.bounds.size.along(self.axis));
+        // Layout rounds a panel to whole device pixels, so one at its limit can
+        // be off it by a part of one. That is no room to move.
+        let device_pixel = px(0.99 / window.scale_factor());
+        let moved = self.panels.iter().zip(&self.sizes).any(|(panel, size)| {
+            !panel.hidden && (*size - panel.bounds.size.along(self.axis)).abs() > device_pixel
+        });
         if moved {
             self.done_resizing(cx);
         }
@@ -553,28 +558,74 @@ impl ResizableState {
     /// Where the handle after the panel at `ix` is, measured from the start of
     /// the group, and the range the panels' limits let it move in.
     pub(crate) fn handle_position(&self, ix: usize) -> (Pixels, Range<Pixels>) {
-        let position = |sizes: &[Pixels]| {
-            sizes
-                .iter()
-                .take(ix + 1)
-                .fold(px(0.), |position, size| position + *size)
-        };
-        let sizes: Vec<_> = self
-            .panels
-            .iter()
-            .zip(&self.sizes)
-            .map(|(panel, size)| if panel.hidden { px(0.) } else { *size })
-            .collect();
-        let current = position(&sizes);
+        let size = |ix: usize| self.shown_size(ix);
+        let current = (0..=ix).fold(px(0.), |position, ix| position + size(ix));
         let Some(next) = self.next_visible_panel(ix) else {
             return (current, current..current);
         };
 
-        let mut start = sizes.clone();
-        self.transfer_size(&mut start, next, (0..=ix).rev(), Pixels::MAX);
-        let mut end = sizes;
-        self.transfer_size(&mut end, ix, next..self.panels.len(), Pixels::MAX);
-        (current, position(&start)..position(&end))
+        // What the panels on one side can give, as far as the first one on the
+        // other side can take it. The same rules as `transfer_size`.
+        let room = |receiver: usize, donors: &mut dyn Iterator<Item = usize>| {
+            donors
+                .enumerate()
+                .filter(|(index, ix)| {
+                    let panel = &self.panels[*ix];
+                    !panel.hidden && (!panel.fixed || *index == 0)
+                })
+                .fold(px(0.), |room, (_, ix)| {
+                    room + (size(ix) - self.panels[ix].size_range.start).max(px(0.))
+                })
+                .min((self.panels[receiver].size_range.end - size(receiver)).max(px(0.)))
+        };
+        let start = current - room(next, &mut (0..=ix).rev());
+        let end = current + room(ix, &mut (next..self.panels.len()));
+        (current, start..end)
+    }
+
+    /// The size the panel at `ix` had in the last layout. That is what a drag
+    /// and a key move it from; `sizes` can be past a limit that held it back.
+    fn shown_size(&self, ix: usize) -> Pixels {
+        let panel = &self.panels[ix];
+        if panel.hidden {
+            px(0.)
+        } else {
+            panel.bounds.size.along(self.axis)
+        }
+    }
+
+    /// Whether the handle after the panel at `ix` has room to move in either
+    /// direction. Asked for every handle on every frame, so unlike
+    /// [`Self::handle_position`] it copies no sizes.
+    pub(crate) fn can_move_handle(&self, ix: usize) -> bool {
+        let Some(next) = self.next_visible_panel(ix) else {
+            return false;
+        };
+        // A panel that just joined has no layout to answer from until this frame
+        // is drawn. Most can move, and the next frame knows.
+        if self.shown_size(ix).is_zero() || self.shown_size(next).is_zero() {
+            return true;
+        }
+        let can_grow = |ix: usize| self.shown_size(ix) < self.panels[ix].size_range.end;
+        let can_shrink = |(index, ix): (usize, usize)| {
+            let panel = &self.panels[ix];
+            !panel.hidden
+                && (!panel.fixed || index == 0)
+                && self.shown_size(ix) > panel.size_range.start
+        };
+        (can_grow(ix) && (next..self.panels.len()).enumerate().any(can_shrink))
+            || (can_grow(next) && (0..=ix).rev().enumerate().any(can_shrink))
+    }
+
+    /// The focus of the handle after the panel at `ix`, once it has one.
+    pub(crate) fn handle_focus(&self, ix: usize) -> Option<FocusHandle> {
+        self.panels[ix].handle_focus.0.clone()
+    }
+
+    pub(crate) fn create_handle_focus(&mut self, ix: usize, cx: &mut App) -> FocusHandle {
+        let focus = cx.focus_handle();
+        self.panels[ix].handle_focus.0 = Some(focus.clone());
+        focus
     }
 
     fn transfer_size(
@@ -690,6 +741,19 @@ pub(crate) struct ResizablePanelState {
     /// See [`ResizablePanel::fixed`].
     pub(crate) fixed: bool,
     hidden: bool,
+    /// The focus of the handle after this panel, once it could move.
+    handle_focus: HandleFocus,
+}
+
+/// A copy of a state starts without it: two dividers in a window cannot share
+/// one focus.
+#[derive(Debug, Default)]
+struct HandleFocus(Option<FocusHandle>);
+
+impl Clone for HandleFocus {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
 }
 
 impl ResizablePanelState {
@@ -1778,6 +1842,99 @@ mod tests {
         assert_eq!(sizes, vec![px(40.), px(60.), px(200.)]);
     }
 
+    struct FieldsHarness {
+        dialog: gpui::FocusHandle,
+        fields: Vec<gpui::FocusHandle>,
+    }
+
+    impl FieldsHarness {
+        fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+            Self {
+                dialog: cx.focus_handle(),
+                fields: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            }
+        }
+    }
+
+    impl Render for FieldsHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let field = |ix: usize| {
+                resizable_panel().child(div().id(ix).size_full().track_focus(&self.fields[ix]))
+            };
+            div()
+                .track_focus(&self.dialog)
+                .w(px(600.))
+                .h(px(400.))
+                .child(
+                    h_resizable("outer")
+                        .child(field(0))
+                        .child(
+                            resizable_panel()
+                                .child(v_resizable("inner").child(field(1)).child(field(2))),
+                        )
+                        .child(field(3)),
+                )
+        }
+    }
+
+    /// Tab meets a divider before the panel it stands in front of.
+    #[gpui::test]
+    fn tab_follows_the_order_on_the_screen(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(FieldsHarness::new);
+        redraw(cx);
+        redraw(cx);
+        let fields = view.read_with(cx, |view, _| view.fields.clone());
+        let order: Vec<_> = (0..7)
+            .map(|_| {
+                cx.update(|window, cx| {
+                    window.focus_next(cx);
+                    let focused = window.focused(cx).unwrap();
+                    fields.iter().position(|field| *field == focused)
+                })
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [Some(0), None, Some(1), None, Some(2), None, Some(3)],
+            "`None` is a divider"
+        );
+    }
+
+    /// A focus trap asks whether the focus is still inside it before the next
+    /// frame is drawn, and moves on if not.
+    #[gpui::test]
+    fn a_divider_is_inside_what_contains_its_group(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(FieldsHarness::new);
+        redraw(cx);
+        redraw(cx);
+        let (fields, dialog) =
+            view.read_with(cx, |view, _| (view.fields.clone(), view.dialog.clone()));
+        cx.update(|window, cx| {
+            window.focus(&fields[0], cx);
+            window.focus_next(cx);
+            assert!(!fields.contains(&window.focused(cx).unwrap()));
+            assert!(dialog.contains_focused(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_handle_beside_a_hidden_panel_reads_what_is_on_the_screen(cx: &mut TestAppContext) {
+        let (cx, view, state) = hidden_middle(cx, false, Pixels::MAX);
+        view.update(cx, |view, cx| {
+            view.middle_visible = false;
+            cx.notify();
+        });
+        redraw(cx);
+        redraw(cx);
+        let boundary = cx.debug_bounds("hm-last").unwrap().left();
+        state.read_with(cx, |state, _| {
+            let (position, range) = state.handle_position(0);
+            assert_eq!(position, boundary);
+            assert_eq!(range, px(100.)..px(800.));
+            assert!(state.can_move_handle(0));
+        });
+    }
+
     #[gpui::test]
     fn a_handle_that_cannot_move_is_no_tab_stop(cx: &mut TestAppContext) {
         let (cx, _) = ranges(
@@ -1814,6 +1971,8 @@ mod tests {
     #[gpui::test]
     fn a_handle_is_a_splitter_with_its_position_as_value(cx: &mut TestAppContext) {
         let (cx, _, _) = harness(cx);
+        cx.simulate_accessibility_activation();
+        redraw(cx);
         let value = |cx: &mut VisualTestContext| {
             cx.update(|window, _| {
                 crate::test_support::snapshots(window)
@@ -1826,8 +1985,134 @@ mod tests {
 
         cx.update(|window, cx| window.focus_next(cx));
         cx.simulate_keystrokes("right");
-        redraw(cx);
+        // Only the frames the group asks for, so the value is not left behind.
+        cx.run_until_parked();
         assert_eq!(value(cx), Some(160.));
+    }
+
+    /// A group that grows gives the room a panel at its maximum leaves to the
+    /// others. The splitter reads that layout, and moves from it.
+    #[gpui::test]
+    fn a_splitter_reads_the_layout_when_a_limit_holds_a_panel(cx: &mut TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let width = std::rc::Rc::new(Cell::new(px(300.)));
+        let (view, cx) = cx.add_window_view({
+            let (state, width) = (state.clone(), width.clone());
+            move |_, _| LimitHarness { state, width }
+        });
+        cx.simulate_accessibility_activation();
+        redraw(cx);
+        redraw(cx);
+        width.set(px(900.));
+        view.update(cx, |_, cx| cx.notify());
+        // Nothing but what the group itself asks for draws the next frames.
+        cx.run_until_parked();
+
+        let boundary = cx.debug_bounds("limit-second").unwrap().left();
+        assert_eq!(boundary, px(150.));
+        let value = cx.update(|window, _| {
+            crate::test_support::snapshots(window)
+                .into_iter()
+                .find(|node| node.role() == Some(gpui::Role::Splitter))
+                .and_then(|node| node.numeric_value())
+        });
+        assert_eq!(value, Some(150.));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.handle_position(0), (px(150.), px(50.)..px(150.)));
+        });
+    }
+
+    struct LimitHarness {
+        state: gpui::Entity<ResizableState>,
+        width: std::rc::Rc<Cell<Pixels>>,
+    }
+
+    impl Render for LimitHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(self.width.get()).h(px(100.)).child(
+                h_resizable("limit")
+                    .with_state(&self.state)
+                    .child(
+                        resizable_panel()
+                            .size(px(100.))
+                            .size_range(px(50.)..px(150.)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(200.))
+                            .size_range(px(50.)..Pixels::MAX)
+                            .child(div().size_full().debug_selector(|| "limit-second".into())),
+                    ),
+            )
+        }
+    }
+
+    /// A limit between two device pixels is laid out at one of them.
+    #[gpui::test]
+    fn a_key_at_a_limit_between_device_pixels_reports_nothing(cx: &mut TestAppContext) {
+        let (cx, state) = ranges(
+            cx,
+            vec![
+                px(40.3)..Pixels::MAX,
+                px(60.)..Pixels::MAX,
+                px(50.)..Pixels::MAX,
+            ],
+        );
+        cx.update(|window, cx| window.focus_next(cx));
+        let none = Cell::new(0);
+        press(cx, &state, &none, "home");
+        redraw(cx);
+        let resized = std::rc::Rc::new(Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let resized = resized.clone();
+            cx.subscribe(&state, move |_, _: &super::ResizablePanelEvent, _| {
+                resized.set(resized.get() + 1)
+            })
+        });
+        press(cx, &state, &none, "home");
+        assert_eq!(resized.get(), 0);
+        press(cx, &state, &none, "right");
+        assert_eq!(resized.get(), 1);
+    }
+
+    /// A group of a fixed width with this many panels.
+    struct JoinHarness(usize);
+
+    impl Render for JoinHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(100.)).child(
+                h_resizable("join")
+                    .children((0..self.0).map(|_| resizable_panel().child(div().size_full()))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_panel_that_just_joined_has_a_tab_stop(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| JoinHarness(2));
+        redraw(cx);
+        redraw(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        let first = cx.update(|window, cx| window.focused(cx)).unwrap();
+
+        view.update(cx, |view, cx| {
+            view.0 = 3;
+            cx.notify();
+        });
+        // The group keeps its width, so one frame is all that is drawn.
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        let second = cx.update(|window, cx| window.focused(cx)).unwrap();
+        assert!(first != second, "Tab skipped the divider of the new panel");
+    }
+
+    #[gpui::test]
+    fn a_copied_state_has_its_own_divider_focus(cx: &mut TestAppContext) {
+        let (cx, state) = ranges(cx, vec![px(40.)..Pixels::MAX, px(60.)..Pixels::MAX]);
+        state.read_with(cx, |state, _| {
+            assert!(state.handle_focus(0).is_some());
+            assert!(state.clone().handle_focus(0).is_none());
+        });
     }
 
     #[gpui::test]

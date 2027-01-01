@@ -40,7 +40,7 @@ Keep controlled state on the parent render type or in a GPUI entity. Update it i
 
 Base owns a handle's hit band, its cursor and the drag; what is painted inside it is the consumer's. `ResizeHandleRenderer` is handed a `ResizeHandleContext` carrying the axis and a `ResizeHandleState` — `Idle`, `Hovered`, `Pressed` or `Dragging`. The last two are tracked by base because a drag takes the pointer out of the nine-pixel band almost at once, so GPUI's hover reads false for most of a drag.
 
-`is_focus_visible()` says whether the handle has keyboard focus to show.
+Base draws the focus ring over whatever a renderer painted, so a renderer does not handle keyboard focus.
 
 Returning `None` keeps base's own one-pixel line, so a renderer can override some handles and leave the rest alone.
 

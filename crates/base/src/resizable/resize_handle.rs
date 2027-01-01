@@ -1,14 +1,16 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Axis, Div, Element, ElementId, Entity, FocusHandle, GlobalElementId, Hitbox,
+    AnyElement, App, Axis, Div, Edges, Element, ElementId, Entity, GlobalElementId, Hitbox,
     HitboxBehavior, InteractiveElement, Interactivity, IntoElement, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    StatefulInteractiveElement, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled as _, Window, div, fill, prelude::FluentBuilder as _, px,
 };
 
 use crate::{AxisExt as _, InteractiveElementExt, TestSupportExt as _, theme::ActiveTheme as _};
 
+/// How far the focus ring reaches past the hairline.
+const FOCUS_RING: Pixels = px(3.);
 pub(crate) const HANDLE_PADDING: Pixels = px(4.);
 pub(crate) const HANDLE_SIZE: Pixels = px(1.);
 
@@ -62,7 +64,6 @@ pub struct ResizeHandleContext {
     axis: Axis,
     edge: Option<HandleEdge>,
     state: ResizeHandleState,
-    focus_visible: bool,
 }
 
 impl ResizeHandleContext {
@@ -90,11 +91,6 @@ impl ResizeHandleContext {
     /// How far the pointer has gone with this handle.
     pub fn state(&self) -> ResizeHandleState {
         self.state
-    }
-
-    /// Whether the handle has keyboard focus that has to be shown.
-    pub fn is_focus_visible(&self) -> bool {
-        self.focus_visible
     }
 }
 
@@ -164,7 +160,7 @@ pub struct ResizeHandle<T: 'static, E: 'static + Render> {
     edge: Option<HandleEdge>,
     drag: Option<(T, DragConstructor<T, E>)>,
     appearance: Option<ResizeHandleRenderer>,
-    focus: Option<FocusHandle>,
+    focus_visible: bool,
     /// The band itself. Listeners a caller attaches through the interactive
     /// element traits land here, on the element the pointer actually hits;
     /// base places and sizes it when it is laid out.
@@ -179,7 +175,7 @@ impl<T: 'static, E: 'static + Render> ResizeHandle<T, E> {
             edge: None,
             drag: None,
             appearance: None,
-            focus: None,
+            focus_visible: false,
             axis,
             base: div(),
         }
@@ -208,10 +204,9 @@ impl<T: 'static, E: 'static + Render> ResizeHandle<T, E> {
         self
     }
 
-    /// Let the band take keyboard focus with `focus`. A pointer press on the
-    /// band still leaves the focus where it is.
-    pub(super) fn with_focus(mut self, focus: FocusHandle) -> Self {
-        self.focus = Some(focus);
+    /// Show that the divider has keyboard focus.
+    pub(super) fn focus_visible(mut self, focus_visible: bool) -> Self {
+        self.focus_visible = focus_visible;
         self
     }
 
@@ -241,7 +236,7 @@ impl<T: 'static, E: 'static + Render> InteractiveElementExt for ResizeHandle<T, 
 /// into a copy that died with the event: the stored state never left `Idle`
 /// and `is_active` never once read true.
 #[derive(Default, Debug, Clone)]
-struct SharedHandleState {
+pub struct SharedHandleState {
     state: Rc<Cell<ResizeHandleState>>,
 }
 
@@ -259,7 +254,7 @@ impl SharedHandleState {
 }
 
 impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
-    type RequestLayoutState = AnyElement;
+    type RequestLayoutState = (AnyElement, SharedHandleState);
     /// The band's own hitbox, so the listeners in `paint` can ask whether the
     /// pointer is really on the handle rather than merely within its bounds.
     type PrepaintState = Hitbox;
@@ -292,10 +287,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         // band goes and what it holds.
         let base = std::mem::replace(&mut self.base, div());
         let drag = self.drag.take();
-        let focus = self.focus.clone();
-        let focus_visible = focus
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window) && window.last_input_was_keyboard());
+        let focus_visible = self.focus_visible;
 
         window.with_element_state(id.unwrap(), |state, window| {
             let state: SharedHandleState = state.unwrap_or_default();
@@ -309,7 +301,6 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                 .absolute()
                 .flex_shrink_0()
                 .group("handle")
-                .when_some(focus, |this, focus| this.track_focus(&focus))
                 .when_some(drag, |this, (value, on_drag)| {
                     this.on_drag(value, move |value, position, window, cx| {
                         on_drag(value, &position, window, cx)
@@ -379,7 +370,6 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                                     axis,
                                     edge,
                                     state: state.get(),
-                                    focus_visible,
                                 },
                                 window,
                                 cx,
@@ -392,7 +382,6 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
                                 // shrinkable child collapses with it.
                                 .flex_none()
                                 .bg(bg_color)
-                                .group_hover("handle", |this| this.bg(bg_color))
                                 .when(axis.is_horizontal(), |this| this.h_full().w(HANDLE_SIZE))
                                 .when(axis.is_vertical(), |this| this.w_full().h(HANDLE_SIZE))
                                 .into_any_element()
@@ -402,7 +391,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
 
             let layout_id = el.request_layout(window, cx);
 
-            ((layout_id, el), state)
+            ((layout_id, (el, state.clone())), state)
         })
     }
 
@@ -415,7 +404,7 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        request_layout.prepaint(window, cx);
+        request_layout.0.prepaint(window, cx);
         // After the child, deliberately. The band's own div occludes, and a
         // hit test stops at the first hitbox that does, so a hitbox inserted
         // before it would sit underneath and never read as hovered. Inserted
@@ -427,15 +416,36 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
 
     fn paint(
         &mut self,
-        id: Option<&GlobalElementId>,
+        _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<Pixels>,
+        bounds: gpui::Bounds<Pixels>,
         request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        request_layout.paint(window, cx);
+        let (el, state) = request_layout;
+        el.paint(window, cx);
+
+        // Over whatever the renderer painted, so a divider shows its keyboard
+        // focus without every renderer knowing about it.
+        if self.focus_visible {
+            let side = FOCUS_RING - HANDLE_PADDING;
+            let ring = bounds.extend(match self.axis {
+                Axis::Horizontal => Edges {
+                    left: side,
+                    right: side,
+                    ..Default::default()
+                },
+                Axis::Vertical => Edges {
+                    top: side,
+                    bottom: side,
+                    ..Default::default()
+                },
+            });
+            let color = cx.theme().tokens.colors.ring.alpha(0.5);
+            window.paint_quad(fill(ring, color).corner_radii(FOCUS_RING));
+        }
 
         // Hovered and pressed are answered by the hitbox, not by the bounds.
         // Bounds containment reads true through anything painted over the
@@ -445,106 +455,85 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         // Refreshing the window would also redraw unrelated cached views.
         let view = window.current_view();
 
-        window.with_element_state(id.unwrap(), |state: Option<SharedHandleState>, window| {
-            let state = state.unwrap_or_default();
-
-            // Capture prevents a divider press from focusing a tracked ancestor; check the
-            // live top hitbox so overlays and neighbouring controls keep normal focus behavior.
-            // A band that takes keyboard focus would take it from any button.
-            let focusable = self.focus.is_some();
-            window.on_mouse_event({
-                let hitbox = hitbox.clone();
-                move |ev: &MouseDownEvent, phase, window, _| {
-                    if phase.capture()
-                        && (focusable || ev.button == MouseButton::Left)
-                        && hitbox.is_hovered_at(ev.position, window)
-                    {
-                        window.prevent_default();
-                    }
+        // Capture prevents a divider press from focusing a tracked ancestor; check the
+        // live top hitbox so overlays and neighbouring controls keep normal focus behavior.
+        window.on_mouse_event({
+            let state = state.clone();
+            let hitbox = hitbox.clone();
+            move |ev: &MouseDownEvent, phase, window, cx| {
+                let left = ev.button == MouseButton::Left;
+                if !left || !hitbox.is_hovered_at(ev.position, window) {
+                    return;
                 }
-            });
-
-            window.on_mouse_event({
-                let state = state.clone();
-                let hitbox = hitbox.clone();
-                move |ev: &MouseDownEvent, phase, window, cx| {
-                    if phase.bubble()
-                        && ev.button == MouseButton::Left
-                        && hitbox.is_hovered_at(ev.position, window)
-                        && state.set(ResizeHandleState::Pressed)
-                    {
-                        cx.notify(view);
-                    }
+                if phase.capture() {
+                    window.prevent_default();
+                } else if state.set(ResizeHandleState::Pressed) {
+                    cx.notify(view);
                 }
-            });
+            }
+        });
 
-            window.on_mouse_event({
-                let state = state.clone();
-                let hitbox = hitbox.clone();
-                move |ev: &MouseMoveEvent, phase, window, cx| {
-                    if phase.capture()
-                        && ev.pressed_button != Some(MouseButton::Left)
-                        && state.get().is_active()
-                    {
-                        state.set(ResizeHandleState::Idle);
-                        cx.stop_active_drag(window);
-                        cx.notify(view);
-                    }
-                    if !phase.bubble() {
-                        return;
-                    }
-
-                    // A press that moves is a drag, and stays one until the
-                    // button comes back up: by the second frame the pointer is
-                    // outside this nine-pixel band, so where it is says nothing
-                    // about whether the handle is still being dragged.
-                    let next = match state.get() {
-                        engaged if engaged.is_active() => ResizeHandleState::Dragging,
-                        _ if hitbox.is_hovered_at(ev.position, window) => {
-                            ResizeHandleState::Hovered
-                        }
-                        _ => ResizeHandleState::Idle,
-                    };
-                    if state.set(next) {
-                        cx.notify(view);
-                    }
+        window.on_mouse_event({
+            let state = state.clone();
+            let hitbox = hitbox.clone();
+            move |ev: &MouseMoveEvent, phase, window, cx| {
+                if phase.capture()
+                    && ev.pressed_button != Some(MouseButton::Left)
+                    && state.get().is_active()
+                {
+                    state.set(ResizeHandleState::Idle);
+                    cx.stop_active_drag(window);
+                    cx.notify(view);
                 }
-            });
-
-            window.on_mouse_event({
-                let state = state.clone();
-                move |_: &MouseExitEvent, phase, window, cx| {
-                    if phase.capture() && state.get().is_active() {
-                        state.set(ResizeHandleState::Idle);
-                        cx.stop_active_drag(window);
-                        cx.notify(view);
-                    }
+                if !phase.bubble() {
+                    return;
                 }
-            });
 
-            window.on_mouse_event({
-                let state = state.clone();
-                let hitbox = hitbox.clone();
-                move |ev: &MouseUpEvent, _, window, cx| {
-                    if !state.get().is_active() {
-                        return;
-                    }
-
-                    // Releasing over the handle leaves it hovered. Going
-                    // straight to idle there would drop the indicator for one
-                    // frame and bring it back under a pointer that never left.
-                    let next = if hitbox.is_hovered_at(ev.position, window) {
-                        ResizeHandleState::Hovered
-                    } else {
-                        ResizeHandleState::Idle
-                    };
-                    if state.set(next) {
-                        cx.notify(view);
-                    }
+                // A press that moves is a drag, and stays one until the
+                // button comes back up: by the second frame the pointer is
+                // outside this nine-pixel band, so where it is says nothing
+                // about whether the handle is still being dragged.
+                let next = match state.get() {
+                    engaged if engaged.is_active() => ResizeHandleState::Dragging,
+                    _ if hitbox.is_hovered_at(ev.position, window) => ResizeHandleState::Hovered,
+                    _ => ResizeHandleState::Idle,
+                };
+                if state.set(next) {
+                    cx.notify(view);
                 }
-            });
+            }
+        });
 
-            ((), state)
+        window.on_mouse_event({
+            let state = state.clone();
+            move |_: &MouseExitEvent, phase, window, cx| {
+                if phase.capture() && state.get().is_active() {
+                    state.set(ResizeHandleState::Idle);
+                    cx.stop_active_drag(window);
+                    cx.notify(view);
+                }
+            }
+        });
+
+        window.on_mouse_event({
+            let state = state.clone();
+            move |ev: &MouseUpEvent, _, window, cx| {
+                if !state.get().is_active() {
+                    return;
+                }
+
+                // Releasing over the handle leaves it hovered. Going
+                // straight to idle there would drop the indicator for one
+                // frame and bring it back under a pointer that never left.
+                let next = if hitbox.is_hovered_at(ev.position, window) {
+                    ResizeHandleState::Hovered
+                } else {
+                    ResizeHandleState::Idle
+                };
+                if state.set(next) {
+                    cx.notify(view);
+                }
+            }
         });
     }
 }

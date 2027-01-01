@@ -1086,7 +1086,7 @@ impl DockArea {
     /// size, then [`PANEL_MIN_SIZE`] for a slot nothing has ever measured.
     ///
     /// The measurement wins because the tree does not track every change to
-    /// it. `ResizableState` only emits `Resized` from a finished drag, so that
+    /// it. `ResizableState` only emits `Resized` from a finished drag or a key, so that
     /// is all the subscription in [`Self::split_entity`] writes back;
     /// `adjust_to_container_size` rescales every slot silently on each window
     /// resize, insert and remove. Preferring the tree would persist load-time

@@ -1950,7 +1950,7 @@ const ELEMENT_METHODS: &str = r#"    /**
     size_range<Self extends Element>(this: Self, min: number, max?: number): Self;
     /**
      * `handler(sizes, cx)` on an `h_resizable()` or `v_resizable()`, once a drag
-     * of one of its handles has ended. `sizes` is the pixel size of every panel,
+     * of one of its handles has ended or a key has moved one. `sizes` is the pixel size of every panel,
      * in the order they were added.
      *
      * Nothing has to be done with it. The sizes live in the window, keyed by the
