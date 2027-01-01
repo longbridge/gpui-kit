@@ -389,6 +389,54 @@ fn a_script_view_produces_an_element_description(cx: &mut TestAppContext) {
     assert!(tree.contains(":on_click(fn)"), "missing handler: {tree}");
 }
 
+/// A string is UTF-16 to a script, so `slice` can cut an emoji in two: an
+/// initial taken from a name, or text that types itself out. The view still
+/// renders, with a replacement character for the half.
+#[gpui::test]
+fn text_cut_inside_an_emoji_still_renders(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    for (render, text) in [
+        (
+            "v_flex().child('hi \\u{1F600}'.slice(0, 4))",
+            "text \"hi \u{FFFD}\"",
+        ),
+        ("'hi \\u{1F600}'.slice(0, 4)", "text \"hi \u{FFFD}\""),
+        (
+            "v_flex().child(Button.new('\\u{1F600}'.slice(0, 1)))",
+            "Button \"\u{FFFD}\"",
+        ),
+        (
+            "v_flex().child(Button.new('b').accessibility_label('\\u{1F600}'.slice(0, 1)))",
+            "\u{FFFD}",
+        ),
+        ("v_flex().child('\\u{1F600}')", "text \"\u{1F600}\""),
+    ] {
+        let source = format!(
+            r#"
+import {{ View }} from "gpui-kit";
+import {{ Button, v_flex }} from "gpui-base";
+export default class Half extends View {{
+  render() {{ return {render}; }}
+}}
+"#
+        );
+        let view_type = runtime.load_source("half.js", &source).expect("load");
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        let tree = context.update(|window, cx| {
+            let object = runtime
+                .instantiate(&view_type, window, cx)
+                .expect("instantiate");
+            runtime.render_to_spec(&object, None, window, cx)
+        });
+        let tree = tree.unwrap_or_else(|error| panic!("{render}: {error:#}"));
+        assert!(tree.contains(text), "{render}: {tree}");
+    }
+}
+
 #[gpui::test]
 fn a_registered_component_payload_reaches_its_materializer(cx: &mut TestAppContext) {
     use gpui::{AnyElement, IntoElement as _, ParentElement as _, div};
