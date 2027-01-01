@@ -242,6 +242,34 @@ export default class Probe extends View {
 }
 "#;
 
+const WEBSOCKET_LATE_READS_PROBE: &str = r#"
+import { div, View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { WebSocket } from "websocket";
+
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      const received = [];
+      try {
+        const socket = await WebSocket.connect("__URL__");
+        // Busy with something else while the messages arrive.
+        await cx.sleep(1000);
+        received.push(await socket.read());
+        // The peer is gone, but not what it sent.
+        try { await socket.write("thanks"); } catch (_) {}
+        while (true) received.push(await socket.read());
+      } catch (error) {
+        this.state = `${received.join(",")}|rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
 const WEBSOCKET_CLOSED_WRITE_PROBE: &str = r#"
 import { div, View } from "gpui-kit";
 import { v_flex } from "gpui-base";
@@ -1078,6 +1106,65 @@ fn websocket_large_writes_reject_when_the_command_queue_is_full(cx: &mut TestApp
             && !rendered.contains("leaked:"),
         "large writes and close beyond the bounded queue must reject asynchronously without leaking tasks: {rendered}"
     );
+}
+
+/// What the peer sent before it closed is read before the close is, however
+/// much of it the script had not asked for yet.
+#[gpui::test]
+fn websocket_reads_every_message_sent_before_the_close(cx: &mut TestAppContext) {
+    for count in [2, 30] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("WebSocket listener");
+        let address = listener.local_addr().expect("listener address");
+        let (sent, sent_receiver) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("WebSocket connection");
+            let mut socket = tungstenite::accept(stream).expect("WebSocket handshake");
+            for ix in 0..count {
+                socket
+                    .send(Message::Text(ix.to_string().into()))
+                    .expect("server message");
+            }
+            socket.close(None).expect("queue close");
+            socket.flush().expect("flush close");
+            let _ = sent.send(());
+            while socket.read().is_ok() {}
+        });
+
+        let source = WEBSOCKET_LATE_READS_PROBE.replace("__URL__", &format!("ws://{address}/late"));
+        let (_runtime, view, mut context) = probe(cx, &source);
+        context.run_until_parked();
+        sent_receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the server sent everything");
+        let tick = |context: &mut VisualTestContext, time| {
+            context.executor().advance_clock(time);
+            context.run_until_parked();
+        };
+        tick(&mut context, Duration::from_millis(10));
+        // Time for the client to take in what has arrived.
+        thread::sleep(Duration::from_millis(100));
+
+        tick(&mut context, Duration::from_secs(1));
+        let mut rendered = String::new();
+        for _ in 0..200 {
+            tick(&mut context, Duration::from_millis(10));
+            draw(&mut context, &view);
+            rendered = snapshot(&mut context, &view);
+            if rendered.contains("rejected:") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let expected = (0..count)
+            .map(|ix: usize| ix.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            rendered.contains(&format!("{expected}|rejected:WebSocket closed by peer")),
+            "{rendered}"
+        );
+        server.join().expect("WebSocket server");
+    }
 }
 
 #[gpui::test]

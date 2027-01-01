@@ -367,7 +367,8 @@ fn handle_command(
             if !alive {
                 fail_reads(reads, "WebSocket connection is closed".to_owned());
             }
-            alive
+            // What the peer sent before can still be read.
+            alive || !messages.is_empty()
         }
         Command::Close(reply) => {
             let result = socket
@@ -388,6 +389,9 @@ fn handle_command(
 fn run_actor(mut socket: WebSocket<MaybeTlsStream<TcpStream>>, receiver: Receiver<Command>) {
     let mut reads = VecDeque::new();
     let mut messages = VecDeque::new();
+    // Why the socket has nothing more to read. The messages that came before
+    // that are still handed out first.
+    let mut ended = None;
     loop {
         if reads.is_empty() {
             match receiver.recv_timeout(READ_SLICE) {
@@ -413,22 +417,34 @@ fn run_actor(mut socket: WebSocket<MaybeTlsStream<TcpStream>>, receiver: Receive
             }
         }
 
-        match read_message(&mut socket) {
-            Ok(ReadOutcome::Message(message)) => {
-                if let Some(reply) = reads.pop_front() {
-                    reply.settle(Ok(message));
-                } else if messages.len() < INCOMING_QUEUE_LIMIT {
-                    messages.push_back(message);
-                } else {
-                    let _ = socket.close(None);
-                    return;
+        // With the queue full, later messages wait in the transport, which
+        // holds the peer back, until the script has read some.
+        if ended.is_none() && messages.len() < INCOMING_QUEUE_LIMIT {
+            match read_message(&mut socket) {
+                Ok(ReadOutcome::Message(message)) => {
+                    if let Some(reply) = reads.pop_front() {
+                        reply.settle(Ok(message));
+                    } else {
+                        messages.push_back(message);
+                    }
                 }
+                Ok(ReadOutcome::TimedOut) => {}
+                Err(error) => ended = Some(error),
             }
-            Ok(ReadOutcome::TimedOut) => {}
-            Err(error) => {
+        }
+        if messages.is_empty()
+            && let Some(error) = ended.take()
+        {
+            // The next operation hears why, also when it is not there yet.
+            if reads.is_empty() {
+                drop(socket);
+                if let Ok(command) = receiver.recv() {
+                    reject_command(command, error);
+                }
+            } else {
                 fail_reads(&mut reads, error);
-                return;
             }
+            return;
         }
     }
 }
