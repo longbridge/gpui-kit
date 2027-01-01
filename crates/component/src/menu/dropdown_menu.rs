@@ -80,6 +80,10 @@ where
     }
 
     /// Set the style for the trigger container.
+    ///
+    /// The container is the element laid out in the parent and measured to
+    /// anchor the popup, so this is where `w_full` or `flex_1` must go for the
+    /// trigger to fill its slot.
     pub fn trigger_style(mut self, style: StyleRefinement) -> Self {
         self.trigger_style = style;
         self
@@ -288,7 +292,7 @@ impl Element for TriggerFocus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu::PopupMenuItem;
+    use crate::{h_flex, menu::PopupMenuItem};
     use gpui::{
         KeyBinding, MouseButton, ParentElement as _, Render, TestAppContext, WeakEntity, actions,
         div, point, px,
@@ -484,5 +488,65 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(*picked.borrow(), ["Medium", "Large"]);
+    }
+
+    /// `trigger_style` styles the container the parent lays out, so `w_full`
+    /// makes a dropdown trigger fill its slot instead of wrapping its content.
+    struct TriggerStyleHarness {
+        styled: bool,
+    }
+
+    impl Render for TriggerStyleHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let trigger = Button::new("styled-trigger")
+                .debug_selector(|| "styled-trigger".into())
+                .w(px(40.))
+                .dropdown_menu(|menu, _, _| menu);
+            let trigger = if self.styled {
+                trigger.trigger_style(StyleRefinement::default().w_full())
+            } else {
+                trigger
+            };
+            div().size_full().child(
+                h_flex()
+                    .absolute()
+                    .left(px(100.))
+                    .top(px(100.))
+                    .w(px(200.))
+                    .justify_end()
+                    .child(trigger),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn trigger_style_fills_the_trigger_slot(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (view, window) = cx.add_window_view(|_, _| TriggerStyleHarness { styled: false });
+        window.update(|window, cx| crate::test_redraw(window, cx));
+        window.update(|window, cx| crate::test_redraw(window, cx));
+
+        // Unstyled: the container wraps the 40px trigger, so `justify_end`
+        // pushes it to the right edge of the 200px slot (100 + 200 - 40).
+        assert_eq!(
+            window.debug_bounds("styled-trigger").unwrap().origin.x,
+            px(260.)
+        );
+
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.styled = true;
+                cx.notify();
+            });
+            crate::test_redraw(window, cx);
+        });
+        window.update(|window, cx| crate::test_redraw(window, cx));
+
+        // Styled: `w_full` makes the container fill the 200px slot, so the
+        // trigger sits at its left edge.
+        assert_eq!(
+            window.debug_bounds("styled-trigger").unwrap().origin.x,
+            px(100.)
+        );
     }
 }
