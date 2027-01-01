@@ -1488,26 +1488,51 @@ impl TextSelectionHandle {
     }
 
     /// Records the anchor cell during prepaint, before any participant paints.
-    pub(crate) fn record_table_cell(&self, bounds: Bounds<Pixels>, cx: &App) {
-        let Some(state) = self.window_selection(cx) else {
+    ///
+    /// It is the one of `cells` that holds the anchor where `to_window` places
+    /// it in the frame being drawn. The window points of the snapshot are
+    /// still those of the last frame: after a scroll, another cell may be
+    /// there. `was_in_cell` tells whether that frame painted a cell at such a
+    /// point.
+    pub(crate) fn record_table_cell(
+        &self,
+        cells: &[Bounds<Pixels>],
+        to_window: impl FnOnce(Point<Pixels>) -> Point<Pixels>,
+        was_in_cell: impl FnOnce(Point<Pixels>) -> bool,
+        cx: &App,
+    ) {
+        let (Some(state), Some(snapshot)) = (self.window_selection(cx), self.snapshot(cx)) else {
             return;
         };
         let state = state.read(cx);
         if state.touch_select_all {
             return;
         }
-        let Some(snapshot) = self.snapshot(cx) else {
+        let anchor = snapshot.anchor();
+        let position = to_window(anchor.content_point());
+        let Some(cell) = cells.iter().rfind(|cell| cell.contains(&position)) else {
             return;
         };
-        if snapshot.anchor().entity_id() == Some(self.entity_id())
-            && snapshot
-                .window_points()
-                .is_some_and(|points| bounds.contains(&points.anchor()))
-        {
-            state
-                .table_cell_anchor
-                .set(Some((snapshot.anchor(), bounds)));
+        // A list that scrolls to a reveal prepaints its rows a second time,
+        // and `cells` still has them where they were the first. So a cell
+        // takes only an anchor which one had before, or which has not moved.
+        let found = state
+            .table_cell_anchor
+            .get()
+            .is_some_and(|(found, _)| found == anchor);
+        let last = snapshot.window_points().map(|points| points.anchor());
+        if found || last.is_some_and(|last| last == position || was_in_cell(last)) {
+            state.table_cell_anchor.set(Some((anchor, *cell)));
         }
+    }
+
+    /// Whether the window selection starts in this participant.
+    pub(crate) fn holds_anchor(&self, cx: &App) -> bool {
+        self.0
+            .read(cx)
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.anchor().entity_id() == Some(self.entity_id()))
     }
 
     /// The current gesture's anchor cell, shared only by participants in its window.

@@ -113,6 +113,9 @@ pub(super) struct PaintedText {
     /// The caret boxes at the first and last selected character painted this
     /// frame, where the touch handles go.
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    /// The table cells prepainted this frame, while the view holds the
+    /// selection's anchor and until its own place in the frame is known.
+    table_cells: Vec<Bounds<Pixels>>,
     /// What hit testing reads besides the copy projections, kept only for a
     /// [hit-testable](TextViewState::hit_testable) view.
     pub(super) hit_test: Option<PaintedHitTest>,
@@ -453,8 +456,33 @@ impl TextViewSelectionAdapter {
             .paint_touch_handles(layout, color, window, cx);
     }
 
+    /// Keeps the bounds of a table cell for [`Self::find_anchor_cell`].
     pub(super) fn record_table_cell(&self, bounds: Bounds<Pixels>, cx: &App) {
-        self.selection.record_table_cell(bounds, cx);
+        if self.selection.holds_anchor(cx) {
+            self.frame.borrow_mut().table_cells.push(bounds);
+        }
+    }
+
+    /// Finds the cell that holds the anchor among those prepainted, once
+    /// `to_window` can place a content point of the view in this frame.
+    pub(super) fn find_anchor_cell(
+        &self,
+        to_window: impl FnOnce(Point<Pixels>) -> Point<Pixels>,
+        cx: &App,
+    ) {
+        let frame = &mut *self.frame.borrow_mut();
+        if !frame.table_cells.is_empty() {
+            // Those of the last frame, until this one paints.
+            let projections = &frame.copy_projections;
+            let was_in_cell = |point| {
+                projections
+                    .iter()
+                    .any(|(_, cell)| cell.is_some_and(|cell| cell.contains(&point)))
+            };
+            self.selection
+                .record_table_cell(&frame.table_cells, to_window, was_in_cell, cx);
+            frame.table_cells.clear();
+        }
     }
 
     pub(super) fn painted_selection_points(
