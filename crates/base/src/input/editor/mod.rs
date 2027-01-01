@@ -3,7 +3,9 @@ use gpui::{
     SharedString, Stateful, TextRun, TextStyle, View, ViewElement, Window, px,
 };
 
-use super::{EditorMode, InputBaseState, InputModeKind, element::LINE_NUMBER_RIGHT_MARGIN};
+use super::{
+    EditorMode, InputBaseState, InputModeKind, element::LINE_NUMBER_RIGHT_MARGIN, state::by_key,
+};
 
 /// Supplies computed line-number geometry and glyphs for a single rendered frame.
 ///
@@ -347,9 +349,10 @@ impl InputModeKind for EditorMode {
             .on_action(window.listener_for(entity, InputBaseState::on_action_toggle_comments))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_completions))
             .on_action(window.listener_for(entity, InputBaseState::on_action_show_hover))
-            .on_action(
-                window.listener_for(entity, InputBaseState::on_action_select_next_occurrence),
-            )
+            .on_action(window.listener_for(
+                entity,
+                by_key(InputBaseState::on_action_select_next_occurrence),
+            ))
             .on_action(
                 window.listener_for(entity, InputBaseState::on_action_select_all_occurrences),
             )

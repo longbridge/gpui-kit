@@ -159,7 +159,7 @@ struct MatchedItem {
 pub struct CommandState {
     focus_handle: FocusHandle,
     query_input: Entity<InputState>,
-    scroll_handle: VirtualListScrollHandle,
+    pub(crate) scroll_handle: VirtualListScrollHandle,
     model: CommandModel,
     rows: Vec<CommandRow>,
     row_sizes: Rc<Vec<Size<Pixels>>>,
@@ -677,6 +677,7 @@ impl CommandState {
             && self.selected_index != Some(next)
         {
             self.pending_scroll = self.matched.get(next).map(|matched| matched.row_ix);
+            gpui_base::reveal_scrollbar(&self.scroll_handle, window, cx);
             self.select(next, window, cx);
         }
     }

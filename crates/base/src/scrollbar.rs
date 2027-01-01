@@ -146,8 +146,8 @@ impl ScrollbarHandle for ListState {
 }
 
 /// Take the next change of the offset of `handle` as the user's, so that its
-/// scrollbar shows for a scroll made from the keyboard, such as a list moving
-/// its selection out of the viewport.
+/// scrollbar shows for it. A component calls this when a key moves its
+/// selection, right before or after it asks for the scroll and the redraw.
 #[doc(hidden)]
 pub fn reveal_scrollbar(handle: &dyn ScrollbarHandle, window: &Window, cx: &mut App) {
     note_taken_scroll(handle, window, cx);
@@ -1508,8 +1508,8 @@ impl Element for Scrollbar {
         });
 
         // Only a scroll the user makes reveals the scrollbar: a wheel or
-        // touch scroll, a drag, a press on the track, a key that content
-        // passes on with [`reveal_scrollbar`]. The first frame adopts
+        // touch scroll, a drag, a press on the track, a key that moves the
+        // selection, the caret or the focus. The first frame adopts
         // the offset the content opens at, and the application's own scrolls
         // (`scroll_to_item`, following a growing list, rows measured again)
         // move the thumb without showing it, as AppKit's overlay scrollers do.

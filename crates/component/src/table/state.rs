@@ -559,6 +559,9 @@ pub struct TableState<D: TableDelegate> {
     /// Relative scrollable column index queued by [`Self::scroll_to_col`] before
     /// the first layout when the horizontal viewport width is still unknown.
     pending_scroll_to_col: Option<usize>,
+    /// Set when a scroll to a row or a column was asked for, which tells a key
+    /// whether the table may scroll for it.
+    pub(super) scroll_requested: bool,
     /// Visible body columns for the frame being prepainted. Cleared each time
     /// the scrollable list renders or, with frozen rows, when the header
     /// prepaints. The first prepainted body row then fills it.
@@ -611,6 +614,7 @@ where
             fixed_right_head_cols_bounds: Bounds::default(),
             visible_range: TableVisibleRange::default(),
             pending_scroll_to_col: None,
+            scroll_requested: false,
             visible_body_cols: None,
             fill_viewport_width: px(0.),
             loop_selection: true,
@@ -906,6 +910,9 @@ where
         }
         if changed || repaint {
             cx.notify();
+        } else {
+            // Nothing is drawn, so no key scrolls the table.
+            self.scroll_requested = false;
         }
     }
 
@@ -1278,6 +1285,7 @@ where
         }
         if let Some(index) = row_ix.checked_sub(self.frozen_row_count(cx)) {
             self.vertical_scroll_handle.scroll_to_item(index, strategy);
+            self.scroll_requested = true;
         }
     }
 
@@ -1321,6 +1329,7 @@ where
             }
         }
 
+        self.scroll_requested = true;
         cx.notify();
     }
 

@@ -3661,6 +3661,15 @@ impl<M: InputModeKind> InputBaseState<M> {
             && self.content_height_f64() > f64::from(f32::from(self.input_bounds.size.height))
     }
 
+    /// A key moved the caret, so the scrollbar shows if the text follows it.
+    pub(in crate::input) fn note_key_scroll(&self, window: &Window, cx: &mut App) {
+        if self.is_multi_line()
+            && let Some(snapshot) = self.editor_scrollbar_snapshot.get()
+        {
+            crate::scroll_bounce::note_taken_scroll_in(snapshot.viewport(), window, cx);
+        }
+    }
+
     pub(super) fn effective_scroll_y_f64(&self) -> f64 {
         let handle_y = self.scroll_handle.offset().y;
         if handle_y != self.last_synced_handle_y.get() {
@@ -6535,6 +6544,21 @@ impl<M: InputModeKind> Focusable for InputBaseState<M> {
     }
 }
 
+/// A key that moves the caret: the scrollbar shows if the text follows it.
+pub(in crate::input) fn by_key<M: InputModeKind, A>(
+    handler: impl Fn(&mut InputBaseState<M>, &A, &mut Window, &mut Context<InputBaseState<M>>),
+) -> impl Fn(&mut InputBaseState<M>, &A, &mut Window, &mut Context<InputBaseState<M>>) {
+    move |state, action, window, cx| {
+        let before = *state.active_selection();
+        handler(state, action, window, cx);
+        // A key that moved nothing may draw no frame to read the note, which
+        // would then claim a later scroll of the application.
+        if state.deferred_scroll_offset.is_some() || *state.active_selection() != before {
+            state.note_key_scroll(window, cx);
+        }
+    }
+}
+
 impl<M: InputModeKind> Render for InputBaseState<M> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_with_line_numbers((), window, cx)
@@ -6741,33 +6765,41 @@ impl<M: InputModeKind> InputBaseState<M> {
                             .on_action(window.listener_for(&entity, InputBaseState::outdent_block))
                     })
             })
-            .on_action(window.listener_for(&entity, InputBaseState::left))
-            .on_action(window.listener_for(&entity, InputBaseState::right))
-            .on_action(window.listener_for(&entity, InputBaseState::select_left))
-            .on_action(window.listener_for(&entity, InputBaseState::select_right))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::left)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::right)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::select_left)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::select_right)))
             .when(self.is_multi_line(), |this| {
-                this.on_action(window.listener_for(&entity, InputBaseState::up))
-                    .on_action(window.listener_for(&entity, InputBaseState::down))
-                    .on_action(window.listener_for(&entity, InputBaseState::select_up))
-                    .on_action(window.listener_for(&entity, InputBaseState::select_down))
-                    .on_action(window.listener_for(&entity, InputBaseState::page_up))
-                    .on_action(window.listener_for(&entity, InputBaseState::page_down))
-                    .on_action(window.listener_for(&entity, InputBaseState::add_cursor_above))
-                    .on_action(window.listener_for(&entity, InputBaseState::add_cursor_below))
+                this.on_action(window.listener_for(&entity, by_key(InputBaseState::up)))
+                    .on_action(window.listener_for(&entity, by_key(InputBaseState::down)))
+                    .on_action(window.listener_for(&entity, by_key(InputBaseState::select_up)))
+                    .on_action(window.listener_for(&entity, by_key(InputBaseState::select_down)))
+                    .on_action(window.listener_for(&entity, by_key(InputBaseState::page_up)))
+                    .on_action(window.listener_for(&entity, by_key(InputBaseState::page_down)))
+                    .on_action(
+                        window.listener_for(&entity, by_key(InputBaseState::add_cursor_above)),
+                    )
+                    .on_action(
+                        window.listener_for(&entity, by_key(InputBaseState::add_cursor_below)),
+                    )
             })
             .on_action(window.listener_for(&entity, InputBaseState::on_action_select_all))
-            .on_action(window.listener_for(&entity, InputBaseState::select_to_start_of_line))
-            .on_action(window.listener_for(&entity, InputBaseState::select_to_end_of_line))
-            .on_action(window.listener_for(&entity, InputBaseState::select_to_previous_word))
-            .on_action(window.listener_for(&entity, InputBaseState::select_to_next_word))
-            .on_action(window.listener_for(&entity, InputBaseState::home))
-            .on_action(window.listener_for(&entity, InputBaseState::end))
-            .on_action(window.listener_for(&entity, InputBaseState::move_to_start))
-            .on_action(window.listener_for(&entity, InputBaseState::move_to_end))
-            .on_action(window.listener_for(&entity, InputBaseState::move_to_previous_word))
-            .on_action(window.listener_for(&entity, InputBaseState::move_to_next_word))
-            .on_action(window.listener_for(&entity, InputBaseState::select_to_start))
-            .on_action(window.listener_for(&entity, InputBaseState::select_to_end))
+            .on_action(
+                window.listener_for(&entity, by_key(InputBaseState::select_to_start_of_line)),
+            )
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::select_to_end_of_line)))
+            .on_action(
+                window.listener_for(&entity, by_key(InputBaseState::select_to_previous_word)),
+            )
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::select_to_next_word)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::home)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::end)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::move_to_start)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::move_to_end)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::move_to_previous_word)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::move_to_next_word)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::select_to_start)))
+            .on_action(window.listener_for(&entity, by_key(InputBaseState::select_to_end)))
             .on_action(window.listener_for(&entity, InputBaseState::show_character_palette))
             .on_action({
                 let entity = entity.clone();

@@ -5,7 +5,7 @@
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
-use crate::{ScrollbarAxis, ScrollbarHandle};
+use crate::{ScrollbarAxis, ScrollbarHandle, scroll_bounce::note_taken_scroll};
 use gpui::{
     Action, App, Bounds, DispatchPhase, InteractiveElement, Pixels, Subscription, Window, px,
 };
@@ -64,12 +64,12 @@ struct Target {
 #[action(no_json, no_register)]
 struct RevealFocus(Cell<Option<Target>>);
 
-fn on_reveal(window: &mut Window, f: impl Fn(&RevealFocus, &mut Window) + 'static) {
+fn on_reveal(window: &mut Window, f: impl Fn(&RevealFocus, &mut Window, &mut App) + 'static) {
     window.on_action(
         TypeId::of::<RevealFocus>(),
         move |action, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                f(action.downcast_ref().unwrap(), window);
+                f(action.downcast_ref().unwrap(), window, cx);
                 cx.propagate();
             }
         },
@@ -78,7 +78,7 @@ fn on_reveal(window: &mut Window, f: impl Fn(&RevealFocus, &mut Window) + 'stati
 
 pub(crate) fn control(bounds: Bounds<Pixels>, window: &mut Window) {
     let clip = window.content_mask().bounds;
-    on_reveal(window, move |request, _| {
+    on_reveal(window, move |request, _, _| {
         if request.0.get().is_none() {
             request.0.set(Some(Target { bounds, clip }));
         }
@@ -105,8 +105,8 @@ pub(crate) fn scroll_axes(child: &mut gpui::AnyElement) -> Option<ScrollbarAxis>
 }
 
 pub(crate) fn viewport(window: &mut Window, handle: Rc<dyn ScrollbarHandle>, axis: ScrollbarAxis) {
-    on_reveal(window, move |request, window| {
-        request.scroll(handle.as_ref(), axis, window);
+    on_reveal(window, move |request, window, cx| {
+        request.scroll(handle.as_ref(), axis, window, cx);
     });
 }
 
@@ -120,14 +120,20 @@ impl crate::Scrollbar {
         axis: ScrollbarAxis,
     ) -> E {
         parent.on_action(move |request: &RevealFocus, window, cx| {
-            request.scroll(handle.as_ref(), axis, window);
+            request.scroll(handle.as_ref(), axis, window, cx);
             cx.propagate();
         })
     }
 }
 
 impl RevealFocus {
-    fn scroll(&self, handle: &dyn ScrollbarHandle, axis: ScrollbarAxis, window: &mut Window) {
+    fn scroll(
+        &self,
+        handle: &dyn ScrollbarHandle,
+        axis: ScrollbarAxis,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(mut target) = self.0.get() else {
             return;
         };
@@ -163,6 +169,7 @@ impl RevealFocus {
         }
         if next != offset {
             handle.set_offset(next);
+            note_taken_scroll(handle, window, cx);
             target.bounds.origin += next - offset;
             window.refresh();
         }

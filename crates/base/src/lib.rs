@@ -195,7 +195,7 @@ pub use scroll_bounce::{ScrollBounce, ScrollBounceMotion};
 pub use scrollable_mask::{
     HorizontalScrollClaim, RoundedFrameCover, ScrollableMask, last_horizontal_scroll_claim,
 };
-// Shared with `gpui-component`'s list; not a public API.
+// Shared with the components of `gpui-component`; not a public API.
 #[doc(hidden)]
 pub use scrollbar::reveal_scrollbar;
 pub use scrollbar::{

@@ -260,6 +260,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
         if M::move_to_snippet_stop(self, true, cx) {
+            self.note_key_scroll(window, cx);
             return;
         }
         if !self.accepts_tab {
@@ -291,6 +292,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if M::move_to_snippet_stop(self, false, cx) {
+            self.note_key_scroll(window, cx);
             return;
         }
         if !self.accepts_tab {
