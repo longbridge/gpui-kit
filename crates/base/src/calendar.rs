@@ -211,9 +211,10 @@ impl CalendarState {
         &mut self,
         matcher: impl Into<Matcher>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.disabled_matcher = Some(Rc::new(matcher.into()));
+        cx.notify();
     }
     pub fn set_disabled_matcher_shared(&mut self, matcher: Option<Rc<Matcher>>) {
         self.disabled_matcher = matcher;
@@ -1452,6 +1453,25 @@ mod tests {
                 assert_eq!(*view.read(cx).toggles.borrow(), expected);
             });
         }
+    }
+
+    #[gpui::test]
+    fn new_disabled_days_redraw_the_calendar(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|window, cx| CalendarState::new(window, cx));
+        let notified = Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            cx.observe(&state, {
+                let notified = notified.clone();
+                move |_, _| notified.set(notified.get() + 1)
+            })
+        });
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_disabled_matcher(vec![0, 6], window, cx)
+            });
+        });
+        assert_eq!(notified.get(), 1);
     }
 
     #[gpui::test]
