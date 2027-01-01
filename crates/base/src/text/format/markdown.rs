@@ -216,15 +216,21 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     // Every block first: the math goes to plugins, and one that panics drops
     // them all.
     if let Some(blocks) = root.children_mut() {
+        let mut definitions = String::new();
         let mut with_math = Vec::new();
         for (ix, block) in blocks.iter_mut().enumerate() {
             if flatten_too_deep_block(block, source) {
                 with_math.push(ix);
             }
         }
+        if !with_math.is_empty() {
+            blocks
+                .iter()
+                .for_each(|block| push_definitions(block, &mut definitions));
+        }
         for ix in with_math {
             if let Some(children) = blocks[ix].children_mut()
-                && flatten_unclaimed_math(children, source, &prose, cx)
+                && flatten_unclaimed_math(children, source, &definitions, &prose, cx)
             {
                 // The markup inside the math now nests in what is around it.
                 flatten_too_deep_block(&mut blocks[ix], source);
@@ -232,6 +238,23 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
         }
     }
     Ok(ast_to_document(source, root, cx))
+}
+
+/// Writes a definition with no content for each link and footnote that `node`
+/// defines: a reference only parses as one where its label is defined.
+fn push_definitions(node: &Node, definitions: &mut String) {
+    let (mark, label) = match node {
+        Node::Definition(definition) => ("", definition.identifier.as_str()),
+        Node::FootnoteDefinition(definition) => ("^", definition.identifier.as_str()),
+        _ => ("", ""),
+    };
+    // The identifier, since a label has lost the escapes it was written with.
+    if !label.is_empty() {
+        definitions.push_str(&format!("\n\n[{mark}{label}]: x"));
+    }
+    for child in node.children().into_iter().flatten() {
+        push_definitions(child, definitions);
+    }
 }
 
 /// Math parsing is on by default, so prose that merely contains two dollar
@@ -246,6 +269,7 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 fn flatten_unclaimed_math(
     children: &mut Vec<Node>,
     source: &str,
+    definitions: &str,
     options: &ParseOptions,
     cx: &NodeContext,
 ) -> bool {
@@ -262,7 +286,7 @@ fn flatten_unclaimed_math(
                 {
                     None
                 } else {
-                    reparse_as_prose(&children[ix], source, options)
+                    reparse_as_prose(&children[ix], source, definitions, options)
                 }
             }
             _ => None,
@@ -277,22 +301,34 @@ fn flatten_unclaimed_math(
         if let Some(children) = children[ix].children_mut()
             && !children.is_empty()
         {
-            spliced |= flatten_unclaimed_math(children, source, options, cx);
+            spliced |= flatten_unclaimed_math(children, source, definitions, options, cx);
         }
         ix += 1;
     }
     spliced
 }
 
-fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option<Vec<Node>> {
+fn reparse_as_prose(
+    node: &Node,
+    source: &str,
+    definitions: &str,
+    options: &ParseOptions,
+) -> Option<Vec<Node>> {
     let position = node.position()?.clone();
     let literal = source.get(position.start.offset..position.end.offset)?;
     if !may_hold_inline_markup(literal) {
         return None;
     }
-    let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options) else {
+    let with_definitions = match definitions {
+        "" => Cow::Borrowed(literal),
+        _ if !literal.contains('[') => Cow::Borrowed(literal),
+        _ => Cow::Owned(format!("{literal}{definitions}")),
+    };
+    let Some(Ok(Node::Root(mut root))) = to_mdast(&with_definitions, options) else {
         return None;
     };
+    root.children
+        .retain(|child| !matches!(child, Node::Definition(_) | Node::FootnoteDefinition(_)));
     // Most math holds no markup, and has no nesting to check.
     if let [Node::Paragraph(paragraph)] = root.children.as_slice()
         && paragraph
@@ -3768,6 +3804,43 @@ mod tests {
                 .any(|(range, mark)| mark.italic && node.text[range.clone()] == *"up $2")
         }));
         assert!(document.to_markdown().contains("$1.56"));
+    }
+
+    /// What two dollar amounts enclose is parsed on its own, where a reference
+    /// has to find the definitions of the document all the same.
+    #[test]
+    fn references_between_dollar_amounts_find_their_definitions() {
+        let source = "Revenue rose from $5M[^1] to $10M[^Note].\n\n\
+                      [^1]: Q1 report\n\
+                      [^Note]: Q2 report";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(
+            document.text(),
+            "Revenue rose from $5M1 to $10M2.\nQ1 report ↩\nQ2 report ↩\n"
+        );
+        assert_eq!(footnote_items(&document.blocks[1]).len(), 2);
+
+        let source = "It cost $5 ([source][1], [b][a\\]b]) then, $10 ([Later], [not one]) now.\n\n\
+                      [1]: https://example.com/1\n\
+                      [a\\]b]: https://example.com/3\n\
+                      [later]: <https://example.com/2> 'Later on'";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(
+            paragraph.text(),
+            "It cost $5 (source, b) then, $10 (Later, [not one]) now."
+        );
+        assert_eq!(
+            links(paragraph),
+            [
+                ("source", "https://example.com/1"),
+                ("b", "https://example.com/3"),
+                ("Later", "https://example.com/2")
+            ]
+            .map(|(text, url)| (text.to_string(), url.to_string()))
+        );
     }
 
     #[test]
