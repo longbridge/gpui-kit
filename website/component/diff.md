@@ -287,6 +287,29 @@ scrolling because their coordinates belong to the previous patch. State
 mutations notify observers; callers do not need an additional `cx.notify()` for
 the Diff state.
 
+## Comparing text while it is edited
+
+`Diff` shows a patch and has no text to edit. When the user types into one of the
+compared texts, show each text in an [Editor](./editor.md) instead, side by side.
+The edited text keeps the caret, IME, clipboard, undo, selection and scroll position
+of an ordinary editor:
+
+1. Subscribe to the edited `EditorState`. On `InputEvent::Change`, compare the two
+   texts again with a diff library of your choice.
+2. Mark changed lines with a [line decoration provider](./editor.md#line-decorations),
+   and changed words with [text decorations](./editor.md#decorations).
+3. Supply blank rows where one side has fewer lines from a
+   [spacer provider](./editor.md#spacers), then call `refresh_spacers` on both editors.
+   Turn `soft_wrap` off on both editors, or count wrapped rows as that section shows.
+4. Copy `scroll_offset().y` from the pane that scrolled to the other.
+
+The Editor Diff story shows two read-only editors with changed lines marked and
+scrolling together. For a large text, compare on a background executor and drop a
+result that no longer belongs to the current text.
+
+An editor folds by syntax, so unlike `Diff` this layout does not collapse long
+unchanged ranges.
+
 ## Appearance
 
 Line numbers, syntax highlighting and file headers are enabled by default:
