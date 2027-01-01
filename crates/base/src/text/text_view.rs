@@ -6093,14 +6093,20 @@ mod tests {
 
         struct Root {
             text_view: Entity<TextViewState>,
+            scrollable: bool,
         }
 
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .w(px(400.))
+                    .when(self.scrollable, |el| el.h(px(100.)))
                     .child(crate::TextSelectionLayer)
-                    .child(TextView::new(&self.text_view).selectable(true))
+                    .child(
+                        TextView::new(&self.text_view)
+                            .selectable(true)
+                            .scrollable(self.scrollable),
+                    )
             }
         }
 
@@ -6108,9 +6114,18 @@ mod tests {
             markdown: &str,
             cx: &'a mut TestAppContext,
         ) -> (Entity<TextViewState>, &'a mut VisualTestContext) {
+            setup_in(markdown, false, cx)
+        }
+
+        fn setup_in<'a>(
+            markdown: &str,
+            scrollable: bool,
+            cx: &'a mut TestAppContext,
+        ) -> (Entity<TextViewState>, &'a mut VisualTestContext) {
             cx.update(crate::init);
             let (root, cx) = cx.add_window_view(|_, cx| Root {
                 text_view: cx.new(|cx| TextViewState::markdown(markdown, cx)),
+                scrollable,
             });
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -6339,6 +6354,111 @@ mod tests {
             press(before, 1, true, cx);
             release(before, 1, cx);
             assert_eq!(selected(&state, cx), "alpha beta");
+        }
+
+        /// Scrolls a view that scrolls itself by `y`.
+        fn wheel(state: &Entity<TextViewState>, y: f32, cx: &mut VisualTestContext) {
+            let position = state.read_with(cx, |state, _| state.bounds().center());
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        fn copied(cx: &mut VisualTestContext) -> String {
+            let text = cx.update(crate::TextSelection::selected_text);
+            text.trim().to_string()
+        }
+
+        /// A view that scrolls itself lays out only the blocks on screen, so
+        /// the word or line that a drag or a Shift+click extends has to keep
+        /// the block it was clicked in.
+        #[gpui::test]
+        fn a_multi_click_keeps_its_block_after_it_scrolls_out(cx: &mut TestAppContext) {
+            let rows = (0..20).map(|ix| format!("row{ix}")).collect::<Vec<_>>();
+            let (state, cx) = setup_in(&rows.join("\n\n"), true, cx);
+
+            // On the word, which the view selects for itself, and in the gap
+            // below its paragraph, where the window selection does.
+            for below in [px(0.), px(15.)] {
+                for click_count in [2, 3] {
+                    for moves_first in [true, false] {
+                        let case = format!(
+                            "{click_count} clicks {below:?} below, moves first: {moves_first}"
+                        );
+                        let click = position(&state, "row0", 1, cx) + gpui::point(px(0.), below);
+                        press(click, click_count, false, cx);
+                        if moves_first {
+                            drag(position(&state, "row2", 1, cx), cx);
+                        }
+                        wheel(&state, -200., cx);
+                        let end = position(&state, "row6", 1, cx);
+                        drag(end, cx);
+                        assert_eq!(copied(cx), rows[..=6].join("\n"), "{case}");
+                        assert_eq!(copied(cx), selected(&state, cx), "{case}");
+                        release(end, click_count, cx);
+
+                        wheel(&state, -50., cx);
+                        let end = position(&state, "row8", 1, cx);
+                        press(end, 1, true, cx);
+                        release(end, 1, cx);
+                        let text = copied(cx);
+                        assert!(text.starts_with("row0\nrow1\n"), "{case}: {text:?}");
+                        assert!(text.ends_with("\nrow7\nrow8"), "{case}: {text:?}");
+                        wheel(&state, 1000., cx);
+                    }
+                }
+            }
+        }
+
+        /// A word starts where the block above ends, and a fraction of a pixel
+        /// in the scroll position must not put it in that block.
+        #[gpui::test]
+        fn a_multi_click_drag_stays_in_its_blocks_at_any_scroll_position(cx: &mut TestAppContext) {
+            let rows = (0..20).map(|ix| format!("row{ix}")).collect::<Vec<_>>();
+            let (state, cx) = setup_in(&rows.join("\n\n"), true, cx);
+            for step in 0..20 {
+                wheel(&state, -80. - step as f32 * 0.37, cx);
+                for click_count in [2, 3] {
+                    let case = format!("{click_count} clicks, step {step}");
+                    press(position(&state, "row3", 1, cx), click_count, false, cx);
+                    drag(position(&state, "row4", 1, cx), cx);
+                    assert_eq!(copied(cx), "row3\nrow4", "{case}");
+                    let end = position(&state, "row2", 1, cx);
+                    drag(end, cx);
+                    assert_eq!(copied(cx), "row2\nrow3", "{case}");
+                    release(end, click_count, cx);
+                }
+                wheel(&state, 1000., cx);
+            }
+        }
+
+        /// The view may show other text by the time of a Shift+click: a copy
+        /// takes what is highlighted, not the block the click was in before.
+        #[gpui::test]
+        fn a_shift_click_after_a_multi_click_copies_replaced_text_as_shown(
+            cx: &mut TestAppContext,
+        ) {
+            let blocks = |name: &str| {
+                let blocks = (0..20).map(|ix| format!("{name}{ix}"));
+                blocks.collect::<Vec<_>>().join("\n\n")
+            };
+            for (scroll, clicked, hit) in [(0., "new0", "old2"), (-400., "new9", "old2")] {
+                let (state, cx) = setup_in(&blocks("old"), true, cx);
+                let click = position(&state, hit, 1, cx);
+                press(click, 2, false, cx);
+                release(click, 2, cx);
+                state.update(cx, |state, cx| state.set_text(&blocks("# new"), cx));
+                assert_eq!(selected(&state, cx), "");
+                wheel(&state, scroll, cx);
+                let end = position(&state, clicked, 1, cx);
+                press(end, 1, true, cx);
+                release(end, 1, cx);
+                assert_ne!(copied(cx), "", "{clicked}");
+                assert_eq!(copied(cx), selected(&state, cx), "{clicked}");
+            }
         }
     }
 

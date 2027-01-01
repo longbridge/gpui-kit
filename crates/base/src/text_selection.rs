@@ -1535,6 +1535,18 @@ impl TextSelectionHandle {
         }
     }
 
+    /// Forgets where a double or triple click was in the content that its
+    /// participant replaces.
+    pub(crate) fn clear_unit_keys(&self, cx: &App) {
+        if let Some(state) = self.window_selection(cx) {
+            let state = state.read(cx);
+            let unit = state.unit.as_ref();
+            if unit.is_some_and(|unit| unit.start.entity_id() == Some(self.entity_id())) {
+                state.unit_keys.take();
+            }
+        }
+    }
+
     fn window_selection(&self, cx: &App) -> Option<Entity<WindowSelectionState>> {
         self.0
             .read(cx)
@@ -1632,6 +1644,14 @@ impl TextSelectionHandle {
         state.update(cx, |state, cx| {
             if let Some(unit) = state.unit_of(&self.0, start, end, click_count, cx) {
                 state.hold_unit(unit, cx);
+            }
+        });
+        // The participant is still handling the click. Its keys are resolved
+        // once it is done, before it can scroll.
+        let state = state.downgrade();
+        cx.defer(move |cx| {
+            if let Some(state) = state.upgrade() {
+                WindowSelectionState::resolve_unit_keys(&state, cx);
             }
         });
     }
@@ -1980,8 +2000,8 @@ impl SelectionEndpoint {
             .map(|participant| participant.entity_id())
     }
 
-    /// This endpoint moved by `delta` within its participant, its content
-    /// key to be resolved again.
+    /// This endpoint moved by `delta` within its participant to a caret, its
+    /// content key to be resolved again.
     fn moved(&self, delta: Point<Pixels>) -> Self {
         let point = self.point + delta;
         Self {
@@ -1990,10 +2010,16 @@ impl SelectionEndpoint {
             content_key_resolver: self
                 .content_key_resolver
                 .clone()
-                .map(|(resolver, _)| (resolver, point)),
+                .map(|(resolver, _)| (resolver, in_row(point))),
             ..self.clone()
         }
     }
+}
+
+/// Where to resolve the content key of a caret whose row starts at `point`:
+/// just inside the row, as its top may be where the content above ends.
+fn in_row(point: Point<Pixels>) -> Point<Pixels> {
+    gpui::point(point.x, point.y + px(1.))
 }
 
 /// The word or line a double or triple click selected. A drag from the
@@ -2133,6 +2159,9 @@ struct WindowSelectionState {
     cursor: Option<SelectionEndpoint>,
     pending_extension_anchor: Option<SelectionEndpoint>,
     unit: Option<SelectionUnit>,
+    /// The content keys of the start and the end of `unit` at the click, for
+    /// when they are out of view.
+    unit_keys: Cell<[Option<TextSelectionContentKey>; 2]>,
     is_selecting: bool,
     did_hit_text: bool,
     frame_generation: Cell<u64>,
@@ -2217,6 +2246,19 @@ impl WindowSelectionState {
             state.publish_snapshots(cx);
         });
     }
+
+    /// Resolves the content keys of the held unit while it is in view.
+    fn resolve_unit_keys(state: &Entity<Self>, cx: &App) {
+        let state = state.read(cx);
+        if let Some(unit) = &state.unit {
+            let keys = [&unit.start, &unit.end].map(|endpoint| {
+                let (resolver, point) = endpoint.content_key_resolver.as_ref()?;
+                resolver(*point, cx)
+            });
+            state.unit_keys.set(keys);
+        }
+    }
+
     fn acquire(window_id: gpui::WindowId, cx: &mut App) -> Entity<Self> {
         if !cx.has_global::<SelectionStateRegistry>() {
             cx.set_global(SelectionStateRegistry::default());
@@ -3140,7 +3182,7 @@ impl WindowSelectionState {
                 content_key: None,
                 content_key_resolver: content_key_resolver
                     .clone()
-                    .map(|resolver| (resolver, content_point)),
+                    .map(|resolver| (resolver, in_row(content_point))),
             }
         };
         Some(SelectionUnit {
@@ -3156,6 +3198,7 @@ impl WindowSelectionState {
     /// extend the selection by the same unit.
     fn hold_unit(&mut self, unit: SelectionUnit, cx: &mut App) {
         self.unit = Some(unit);
+        self.unit_keys.take();
         self.is_selecting = true;
         self.publish_snapshots(cx);
     }
@@ -3170,19 +3213,33 @@ impl WindowSelectionState {
         endpoint: SelectionEndpoint,
         cx: &App,
     ) {
-        let (start, end) = {
+        let (start, view) = {
             let participants = self.participants.borrow();
+            let id = unit.start.entity_id();
             (
                 unit.start.resolve(&participants),
-                unit.end.resolve(&participants),
+                id.and_then(|id| Some(participants.get(&id)?.bounds())),
             )
         };
-        let (Some(start), Some(end)) = (start, end) else {
+        let (Some(start), Some(view)) = (start, view) else {
             self.did_hit_text |= endpoint.inside_text;
             self.cursor = Some(endpoint);
             return;
         };
+        // Both ends are in the same participant.
+        let end = start + unit.end.point - unit.start.point;
         let (start_height, end_height) = unit.row_heights;
+        // In view, the key of an end is resolved again, as the content may
+        // have moved since the click. Out of view it is the one from then.
+        let [start_key, end_key] = self.unit_keys.get();
+        let held = |end: &SelectionEndpoint, y: Pixels, key: Option<TextSelectionContentKey>| {
+            let mut end = end.clone();
+            if key.is_some() && (y < view.top() || y >= view.bottom()) {
+                end.content_key = key;
+                end.content_key_resolver = None;
+            }
+            end
+        };
         let before =
             position.y < start.y || (position.y < start.y + start_height && position.x < start.x);
         let after = position.y >= end.y + end_height || (position.y >= end.y && position.x > end.x);
@@ -3190,19 +3247,19 @@ impl WindowSelectionState {
             // A participant's own multi-click selection stands until the
             // pointer leaves it.
             if self.anchor.is_some() {
-                self.anchor = Some(unit.start.clone());
-                self.cursor = Some(unit.end.clone());
+                self.anchor = Some(held(&unit.start, start.y, start_key));
+                self.cursor = Some(held(&unit.end, end.y, end_key));
                 self.did_hit_text = true;
             }
             return;
         }
         let (edge, anchor) = if before {
-            (SelectionEdge::Start, &unit.end)
+            (SelectionEdge::Start, held(&unit.end, end.y, end_key))
         } else {
-            (SelectionEdge::End, &unit.start)
+            (SelectionEdge::End, held(&unit.start, start.y, start_key))
         };
         let cursor = Self::unit_edge_at(&endpoint, position, unit.click_count, edge, cx);
-        self.anchor = Some(anchor.clone());
+        self.anchor = Some(anchor);
         self.cursor = Some(cursor.unwrap_or(endpoint));
         self.did_hit_text = true;
     }
@@ -4572,6 +4629,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                 }
             });
             WindowSelectionState::resolve_content_keys(&state, cx);
+            WindowSelectionState::resolve_unit_keys(&state, cx);
         }
     });
 
