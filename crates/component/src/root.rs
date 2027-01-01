@@ -743,6 +743,21 @@ impl WindowState {
         cx.notify();
     }
 
+    /// Like [`WindowState::close_dialog_by_id`], but a top dialog gives the focus
+    /// back only after its exit transition.
+    pub(crate) fn defer_close_dialog_by_id(
+        &mut self,
+        id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, WindowState>,
+    ) {
+        if self.active_dialog(window.window_handle().window_id()) == Some(id) {
+            self.defer_close_dialog(window, cx);
+        } else {
+            self.close_dialog_by_id(id, window, cx);
+        }
+    }
+
     pub(crate) fn defer_close_dialog(
         &mut self,
         window: &mut Window,
