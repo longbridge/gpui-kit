@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, Element, ElementId, Entity, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    RenderOnce, SharedString, Styled, Window, prelude::FluentBuilder,
+    RenderOnce, SharedString, StyleRefinement, Styled, Window, prelude::FluentBuilder,
 };
 
 use crate::{Selectable, button::Button, menu::PopupMenu, popover::Popover};
@@ -39,6 +39,7 @@ pub struct DropdownMenuPopover<T: Selectable + IntoElement + 'static> {
     trigger: T,
     builder: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    trigger_style: StyleRefinement,
 }
 
 impl<T> DropdownMenuPopover<T>
@@ -57,6 +58,7 @@ where
             trigger,
             builder: Rc::new(builder),
             on_open_change: None,
+            trigger_style: StyleRefinement::default(),
         }
     }
 
@@ -75,6 +77,18 @@ where
     ) -> Self {
         self.on_open_change = Some(Rc::new(callback));
         self
+    }
+}
+
+/// Styles the trigger container: the element laid out in the parent and
+/// measured to anchor the popup, so this is where `w_full` or `flex_1` must go
+/// for the trigger to fill its slot.
+impl<T> Styled for DropdownMenuPopover<T>
+where
+    T: Selectable + IntoElement + 'static,
+{
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.trigger_style
     }
 }
 
@@ -114,6 +128,7 @@ where
             .overlay_closable(false)
             .trigger(self.trigger)
             .anchor(self.anchor)
+            .trigger_style(self.trigger_style)
             .when_some(self.on_open_change, |this, callback| {
                 this.on_open_change(move |open, window, cx| callback(open, window, cx))
             })
