@@ -279,6 +279,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn next_search_match(&mut self, cx: &mut Context<Self>) -> Option<Range<usize>> {
         self.sync_search_matcher();
         let range = self.search_session.matcher.next()?;
+        self.unfold_offset(range.start, cx);
         // Match order does not describe viewport direction after a manual
         // scroll. Always allow search navigation to reveal the active match.
         self.scroll_to_with_padding(range.end, None, ScrollPadding::SurroundingLines, cx);
@@ -288,6 +289,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn previous_search_match(&mut self, cx: &mut Context<Self>) -> Option<Range<usize>> {
         self.sync_search_matcher();
         let range = self.search_session.matcher.next_back()?;
+        self.unfold_offset(range.start, cx);
         // Match order does not describe viewport direction after a manual
         // scroll. Always allow search navigation to reveal the active match.
         self.scroll_to_with_padding(range.start, None, ScrollPadding::SurroundingLines, cx);
@@ -324,6 +326,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .then_some(MoveDirection::Down);
         matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
+        self.unfold_offset(next.start, cx);
         self.scroll_to(next.end, direction, cx);
         let before = self.text.clone();
         self.replace_text_in_range_silent(Some(range_utf16), &replacement, window, cx);

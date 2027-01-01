@@ -3710,6 +3710,29 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.scroll_to_with_padding(offset, direction, padding, cx);
     }
 
+    /// Opens the folds that hide the line of `offset`. Returns whether any did.
+    pub(crate) fn unfold_offset(&mut self, offset: usize, cx: &mut Context<Self>) -> bool {
+        let line = self.text.offset_to_point(offset).row;
+        // A fold hides start_line + 1 ..= end_line - 1, so a line is hidden
+        // exactly when some folded range strictly contains it.
+        let covering: Vec<usize> = self
+            .display_map
+            .folded_ranges()
+            .iter()
+            .filter(|fold| line > fold.start_line && line < fold.end_line)
+            .map(|fold| fold.start_line)
+            .collect();
+        if covering.is_empty() {
+            return false;
+        }
+
+        for start_line in covering {
+            self.display_map.set_folded(start_line, false);
+        }
+        cx.notify();
+        true
+    }
+
     /// Reveal an offset with independently chosen direction restriction and padding.
     /// Search uses surrounding lines without restricting movement to match order.
     pub(crate) fn scroll_to_with_padding(
@@ -3816,9 +3839,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Clamp the deferred target into the same safe range that
         // `update_scroll_offset` enforces on persist, so paint never shows an
         // over-scrolled frame before the post-paint clamp pulls it back.
+        // A fold that just opened has more rows than the last layout knows.
+        let rows_height_f64 = self.display_map.display_row_count() as f64 * line_height_f64;
         target_y_f64 = super::element::clamp_vertical_scroll_offset_f64(
             target_y_f64,
-            self.content_height_f64(),
+            self.content_height_f64().max(rows_height_f64),
             f64::from(f32::from(self.input_bounds.size.height)),
         );
         scroll_offset.x = scroll_offset.x.min(px(0.));
@@ -14230,6 +14255,108 @@ mod tests {
         });
     }
 
+    /// Going to text a fold hides, by the search or to a definition, opens the
+    /// fold, as it would otherwise select something the user can't see.
+    #[gpui::test]
+    fn test_search_and_go_to_definition_open_the_fold_around_the_target(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let fold_all = |state: &mut EditorState, window: &mut Window, cx: &mut Context<_>| {
+            state.set_value("{\nword\n}\n{\nword\n}\n{\nother\n}", window, cx);
+            let folds = [0, 3, 6].map(|line| FoldRange::new(line, line + 2));
+            state.apply_highlighter_fold_candidates(folds.to_vec(), cx);
+            for fold in folds {
+                state.display_map.set_folded(fold.start_line, true);
+            }
+        };
+        let folded =
+            |state: &EditorState| [0, 3, 6].map(|line| state.display_map.is_folded_at(line));
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                fold_all(state, window, cx);
+                state.open_search(false, cx);
+                state.set_search_query("word", true, cx);
+                state.next_search_match(cx);
+                assert_eq!(folded(state), [true, false, true]);
+                state.previous_search_match(cx);
+                assert_eq!(folded(state), [false, false, true]);
+
+                fold_all(state, window, cx);
+                state.next_search_match(cx);
+                assert!(state.replace_current_search_match("x", window, cx));
+                assert_eq!(folded(state), [false, false, true]);
+
+                fold_all(state, window, cx);
+                let name = lsp_types::Range::new(
+                    lsp_types::Position::new(7, 0),
+                    lsp_types::Position::new(7, 5),
+                );
+                let location = lsp_types::LocationLink {
+                    origin_selection_range: None,
+                    target_uri: "file:///tmp/this.rs".parse().unwrap(),
+                    target_range: name,
+                    target_selection_range: name,
+                };
+                state.go_to_definition(&location, window, cx);
+                assert_eq!(state.selected_text().to_string(), "other");
+                assert_eq!(folded(state), [true, true, false]);
+            });
+        });
+    }
+
+    /// The fold that opens makes the text taller than the last layout knows.
+    #[gpui::test]
+    fn test_search_scrolls_to_a_match_in_the_fold_it_opens(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        struct Panel(Entity<EditorState>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(crate::input::Editor::new(&self.0))
+            }
+        }
+        cx.update(crate::init);
+        let mut input = None;
+        let window = cx.open_window(size(px(300.), px(400.)), |window, cx| {
+            let text = format!("{{\n{}word\n{}}}\n", "a\n".repeat(150), "a\n".repeat(50));
+            let state = cx.new(|cx| {
+                let mut state = EditorState::new(window, cx);
+                state.set_value(text, window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 202)], cx);
+                state.display_map.set_folded(0, true);
+                state
+            });
+            input = Some(state.clone());
+            Panel(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let visible_lines = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            input.read_with(cx, |state, _| {
+                state
+                    .last_layout
+                    .as_ref()
+                    .unwrap()
+                    .visible_buffer_lines
+                    .clone()
+            })
+        };
+        assert!(!visible_lines(&mut cx).contains(&151));
+
+        input.update(&mut cx, |state, cx| {
+            state.open_search(false, cx);
+            state.set_search_query("word", true, cx);
+            state.next_search_match(cx);
+        });
+        assert!(visible_lines(&mut cx).contains(&151));
+    }
+
     /// Losing focus hides the hover popover but keeps the decorations.
     ///
     /// Both used to be dropped by one call, so clicking away threw away
@@ -20411,25 +20538,7 @@ impl InputBaseState<crate::input::EditorMode> {
     /// Returns whether any fold was opened.
     pub fn unfold_at(&mut self, position: impl Into<Position>, cx: &mut Context<Self>) -> bool {
         let offset = self.text.position_to_offset(&position.into());
-        let line = self.text.offset_to_point(offset).row;
-        // A fold hides start_line + 1 ..= end_line - 1, so a line is hidden
-        // exactly when some folded range strictly contains it.
-        let covering: Vec<usize> = self
-            .display_map
-            .folded_ranges()
-            .iter()
-            .filter(|fold| line > fold.start_line && line < fold.end_line)
-            .map(|fold| fold.start_line)
-            .collect();
-        if covering.is_empty() {
-            return false;
-        }
-
-        for start_line in covering {
-            self.display_map.set_folded(start_line, false);
-        }
-        cx.notify();
-        true
+        self.unfold_offset(offset, cx)
     }
 
     /// Horizontal offset from the content area's left edge to unscrolled source text.
