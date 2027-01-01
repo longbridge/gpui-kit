@@ -1371,14 +1371,17 @@ fn parse_paragraph(
             );
         }
         Node::InlineCode(val) => {
-            text = val.value.clone();
+            // CommonMark turns the line endings inside a code span into spaces.
+            // The source is matched with them in place, one byte each too.
+            let code = val.value.replace("\r\n", "\n");
+            text = code.replace(['\r', '\n'], " ");
             let span = node.position().map(|position| Span {
                 start: cx.offset + position.start.offset,
                 end: cx.offset + position.end.offset,
             });
             paragraph.push(
                 InlineNode::new(text.clone())
-                    .source_segments(code_source_segments(source, &text, span, cx.offset))
+                    .source_segments(code_source_segments(source, &code, span, cx.offset))
                     .marks(vec![(0..text.len(), TextMark::default().code())]),
             );
         }
@@ -3391,6 +3394,69 @@ mod tests {
         );
         assert_eq!(image.width, None);
         assert_eq!(image.height, None);
+    }
+
+    /// A line ending inside a code span is a space, so a span that the source
+    /// wraps does not break the line wherever that was.
+    #[test]
+    fn test_line_ending_in_a_code_span_is_a_space() {
+        for (source, text) in [
+            (
+                "Run `cargo test\n--all` first.",
+                "Run cargo test --all first.",
+            ),
+            (
+                "Run `cargo test\r\n--all` first.",
+                "Run cargo test --all first.",
+            ),
+            (
+                "Run **`cargo test\n--all`** first.",
+                "Run cargo test --all first.",
+            ),
+            (
+                "> Run `cargo test\n> --all` first.",
+                "Run cargo test --all first.",
+            ),
+            (
+                "- Run `cargo test\n  --all` first.",
+                "Run cargo test --all first.",
+            ),
+        ] {
+            let document = parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.text().trim(), text, "source: {source:?}");
+        }
+
+        // Each word still maps to the place in the source it came from.
+        for source in [
+            "Run `cargo test\n--all` first.",
+            "Run `cargo test \n--all` first.",
+            "Run `cargo test\r\n--all` first.",
+            "> Run `cargo test\n> --all` first.",
+        ] {
+            let document = parse(source, &mut NodeContext::default()).unwrap();
+            let paragraph = match &document.blocks[0] {
+                BlockNode::Blockquote { children, .. } => &children[0],
+                block => block,
+            };
+            let BlockNode::Paragraph(paragraph) = paragraph else {
+                panic!("expected a paragraph");
+            };
+            let code = &paragraph.children[1];
+            for word in ["cargo", "test", "--all"] {
+                let rendered = code.text.find(word).unwrap();
+                let segment = code
+                    .source_segments
+                    .iter()
+                    .find(|segment| segment.rendered.contains(&rendered))
+                    .unwrap();
+                assert!(segment.linear);
+                assert_eq!(
+                    segment.source.start + rendered - segment.rendered.start,
+                    source.find(word).unwrap(),
+                    "{word} in {source:?}"
+                );
+            }
+        }
     }
 
     /// A CommonMark soft break — a bare line ending inside a paragraph —
