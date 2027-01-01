@@ -4462,7 +4462,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
                     let max_rows = state.mode.max_rows();
                     Self::wrap_width(state, width - reserved)
-                        .map_or(state.mode.rows(), |wrap_width| {
+                        .map_or(state.display_map.wrap_row_count(), |wrap_width| {
                             state.display_map.rows_at(wrap_width, max_rows, cx)
                         })
                         .max(state.mode.min_rows())
@@ -6223,6 +6223,35 @@ mod tests {
             heights[0], heights[1],
             "the height moved after the first frame"
         );
+    }
+
+    #[gpui::test]
+    fn auto_grow_textarea_has_its_unwrapped_height_in_the_frame_that_stops_wrapping(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let text = ["a line long enough to wrap in a field as narrow as this one"; 3].join("\n");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            FirstFrameHarness(Some(cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(1, 20)
+                    .default_value(text)
+            })))
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone().unwrap());
+        // The end of an update draws a dirty window, so the height is read inside it.
+        let mut rows_when = |wrap: bool| {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| field.set_soft_wrap(wrap, window, cx));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let field = field.read(cx);
+                field.text_bounds().unwrap().size.height / field.line_height().unwrap()
+            })
+        };
+        assert!(rows_when(true) > 3.);
+        assert_eq!(rows_when(false), 3.);
+        assert!(rows_when(true) > 3.);
     }
 
     struct PageHarness(Entity<crate::input::TextareaState>);
