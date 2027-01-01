@@ -502,7 +502,15 @@ fn can_have_rtl(text: &str) -> bool {
 /// Whether the text system finds a right-to-left direction in `text`, which is that of its
 /// first strong character (UAX #9, P2 and P3).
 fn starts_right_to_left(text: &str) -> bool {
-    !text.is_ascii() && get_base_direction(text) == Direction::Rtl
+    // In ASCII only the letters are strong, and only control characters can end a paragraph. So
+    // most rows are answered here, or need one character looked up.
+    let first = text
+        .bytes()
+        .position(|byte| byte.is_ascii_alphabetic() || byte.is_ascii_control() || !byte.is_ascii());
+    first.is_some_and(|at| {
+        !text.as_bytes()[at].is_ascii_alphabetic()
+            && get_base_direction(&text[at..]) == Direction::Rtl
+    })
 }
 
 /// Whether `row` has to be turned to get the direction of its `paragraph`.
@@ -2876,6 +2884,13 @@ mod tests {
             let text = format!("1{c}");
             let is_rtl = get_base_direction(text.as_str()) == Direction::Rtl;
             assert!(!is_rtl || can_have_rtl(&text), "{c:?}");
+        }
+        // The shortcut for ASCII gives the same answer as reading every character.
+        for c in ('\0'..='\u{FF}').chain(['غ', '١', '\u{200F}', '\u{2067}', '€', '合']) {
+            for text in [format!("{c} غ"), format!("1 {c}غ"), format!("€{c} غ a")] {
+                let is_rtl = get_base_direction(text.as_str()) == Direction::Rtl;
+                assert_eq!(starts_right_to_left(&text), is_rtl, "{text:?}");
+            }
         }
         assert!(!can_have_rtl("12 345,67 € – 890,12 € 合计，ไทย हिन्दी 🙂"));
         // At every place around the edge of a chunk.

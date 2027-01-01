@@ -3805,7 +3805,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             };
             let shape = |(text, runs): (SharedString, Vec<TextRun>), window: &mut Window| {
                 let text_system = window.text_system();
-                let mut shaped_line = text_system.shape_line(text, font_size, &runs, None);
+                // Boxed at once, so that its kilobytes are moved only here.
+                let mut shaped_line =
+                    Box::new(text_system.shape_line(text, font_size, &runs, None));
                 expand_tabs(&mut shaped_line, tab_stop);
                 shaped_line
             };
@@ -3854,7 +3856,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             range: start - range.start..at - range.start,
                             x,
                             width,
-                            text: Some(text),
+                            text: Some(*text),
                             caret_before: false,
                             cells: None,
                         });

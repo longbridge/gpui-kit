@@ -1,6 +1,6 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
-use std::{ops::Range, rc::Rc};
+use std::{cell::OnceCell, ops::Range, rc::Rc};
 use unicode_bidi::Level;
 
 use super::bidi_caret::{BidiCaretMap, has_rtl, x_for_index_in_order};
@@ -42,9 +42,12 @@ pub(crate) struct InputLine {
     pub(crate) width: Pixels,
     pub(crate) text: SharedString,
     content: Content,
+    /// The direction the row was given with a mark, or `None` for that of its own text.
+    direction: Option<Level>,
     /// Visual caret map for a shaped row with bidi text. `None` when logical
-    /// order and x agree, where GPUI's own lookups are exact.
-    bidi: Option<BidiCaretMap>,
+    /// order and x agree, where GPUI's own lookups are exact. Built by the first
+    /// lookup, see [`Self::bidi`]: a draw only paints most rows.
+    bidi: OnceCell<Option<BidiCaretMap>>,
 }
 // A shaped row is boxed: `ShapedLine` keeps its decoration runs inline, kilobytes
 // per row, and a long wrapped line lays out tens of thousands of unshaped rows
@@ -56,9 +59,13 @@ enum Content {
 }
 impl From<ShapedLine> for InputLine {
     fn from(line: ShapedLine) -> Self {
+        Self::from(Box::new(line))
+    }
+}
+impl From<Box<ShapedLine>> for InputLine {
+    fn from(line: Box<ShapedLine>) -> Self {
         let text = line.text.clone();
-        let bidi = BidiCaretMap::new(&line, &text, None);
-        Self::shaped(line.len, line, text, bidi)
+        Self::shaped(line.len, line, text, None)
     }
 }
 impl InputLine {
@@ -66,28 +73,40 @@ impl InputLine {
     /// an invisible direction mark.
     ///
     /// The mark stays in `line` and is painted with it, as a mark typed into the text is. Only
-    /// the caret map leaves it out, so there is no such row without a map.
+    /// the caret map leaves it out, so a row without glyphs, which has no map, is refused.
     pub(crate) fn after_mark(
-        line: ShapedLine,
+        line: Box<ShapedLine>,
         text: SharedString,
         direction: Level,
     ) -> Option<Self> {
-        let bidi = BidiCaretMap::new(&line, &text, Some(direction))?;
-        Some(Self::shaped(text.len(), line, text, Some(bidi)))
+        let mark = line.len - text.len();
+        let mut glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter());
+        glyphs
+            .any(|glyph| glyph.index >= mark)
+            .then(|| Self::shaped(text.len(), line, text, Some(direction)))
     }
     fn shaped(
         len: usize,
-        line: ShapedLine,
+        line: Box<ShapedLine>,
         text: SharedString,
-        bidi: Option<BidiCaretMap>,
+        direction: Option<Level>,
     ) -> Self {
         Self {
             len,
             width: line.width,
             text,
-            content: Content::Text(Box::new(line)),
-            bidi,
+            content: Content::Text(line),
+            direction,
+            bidi: OnceCell::new(),
         }
+    }
+    fn bidi(&self) -> Option<&BidiCaretMap> {
+        let Content::Text(line) = &self.content else {
+            return None;
+        };
+        self.bidi
+            .get_or_init(|| BidiCaretMap::new(line, &self.text, self.direction))
+            .as_ref()
     }
     pub(crate) fn inline(text: SharedString, fragments: Vec<InlineFragment>) -> Self {
         let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
@@ -96,7 +115,8 @@ impl InputLine {
             text,
             width,
             content: Content::Inline(fragments),
-            bidi: None,
+            direction: None,
+            bidi: OnceCell::new(),
         }
     }
     /// A long monospace line of which only `shaped` (covering `window`) was
@@ -145,7 +165,8 @@ impl InputLine {
             text: cells.text().clone(),
             width,
             content: Content::Inline(fragments),
-            bidi: None,
+            direction: None,
+            bidi: OnceCell::new(),
         }
     }
 
@@ -172,7 +193,7 @@ impl InputLine {
     pub(crate) fn shaped_ranges_within(&self, visible: Range<Pixels>) -> Vec<Range<usize>> {
         let mut ranges = self.shaped_ranges();
         let is_in_order = match &self.content {
-            Content::Text(_) => self.bidi.is_none(),
+            Content::Text(_) => self.bidi().is_none(),
             // Rows with inlays keep no bidi map, and right-to-left text is never windowed.
             Content::Inline(_) => self.is_windowed() || !has_rtl(&self.text),
         };
@@ -197,7 +218,8 @@ impl InputLine {
             width: px(0.),
             text: SharedString::default(),
             content: Content::Inline(Vec::new()),
-            bidi: None,
+            direction: None,
+            bidi: OnceCell::new(),
         }
     }
     /// The source offset and left edge of each glyph of a row shaped in one piece, without the
@@ -215,7 +237,7 @@ impl InputLine {
             .collect()
     }
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
-        if let Some(bidi) = &self.bidi {
+        if let Some(bidi) = self.bidi() {
             return bidi.x_for_index(ix);
         }
         match &self.content {
@@ -231,7 +253,7 @@ impl InputLine {
         }
     }
     pub(crate) fn closest_index_for_x(&self, x: Pixels) -> usize {
-        if let Some(bidi) = &self.bidi {
+        if let Some(bidi) = self.bidi() {
             return bidi.closest_index_for_x(x);
         }
         match &self.content {
@@ -283,7 +305,7 @@ impl InputLine {
         }
     }
     pub(crate) fn index_for_x(&self, x: Pixels) -> Option<usize> {
-        if let Some(bidi) = &self.bidi {
+        if let Some(bidi) = self.bidi() {
             return (x < bidi.width()).then(|| bidi.closest_index_for_x(x));
         }
         match &self.content {
