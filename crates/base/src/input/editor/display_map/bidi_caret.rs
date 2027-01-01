@@ -66,17 +66,22 @@ pub(crate) struct BidiCaretMap {
 }
 
 impl BidiCaretMap {
-    /// Builds the map for `layout`, shaped from `text`.
+    /// Builds the map for `layout`, shaped from `text` in a paragraph of the
+    /// direction of `paragraph`, or in that of `text` itself for `None`.
+    ///
+    /// The layout may start with a direction mark that is not in `text`. The map leaves it out.
     ///
     /// Returns `None` for a line without right-to-left text whose glyphs are
     /// already in byte order: there GPUI's own lookups are exact and cheaper.
-    pub(crate) fn new(layout: &LineLayout, text: &str) -> Option<Self> {
-        let len = layout.len;
+    pub(crate) fn new(layout: &LineLayout, text: &str, paragraph: Option<Level>) -> Option<Self> {
+        let len = text.len();
+        let mark = layout.len.saturating_sub(len);
         if len == 0 {
             return None;
         }
 
-        let has_rtl = has_rtl(text);
+        // Punctuation of a right-to-left paragraph reads right to left on its own too.
+        let has_rtl = has_rtl(text) || paragraph.is_some_and(|level| level.is_rtl());
         let in_byte_order = layout
             .runs
             .iter()
@@ -87,7 +92,7 @@ impl BidiCaretMap {
             return None;
         }
 
-        let bidi = BidiInfo::new(text, None);
+        let bidi = BidiInfo::new(text, paragraph);
         if bidi.levels.is_empty() {
             return None;
         }
@@ -99,31 +104,32 @@ impl BidiCaretMap {
             .runs
             .iter()
             .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| (glyph.position.x, glyph.index.min(len)))
+            .filter(|glyph| glyph.index >= mark)
+            .map(|glyph| (glyph.position.x, (glyph.index - mark).min(len)))
             .collect();
         if raw.is_empty() {
             return None;
         }
         raw.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
-        // The distinct glyph x positions, to give each glyph its right edge.
-        let mut xs: Vec<Pixels> = raw.iter().map(|glyph| glyph.0).collect();
-        xs.sort();
-        xs.dedup();
-        let right_of = |x: Pixels| match xs.binary_search(&x) {
-            Ok(ix) => xs.get(ix + 1).copied().unwrap_or(layout.width.max(x)),
-            Err(ix) => xs.get(ix).copied().unwrap_or(layout.width.max(x)),
-        };
-
-        let glyphs: Vec<VisualGlyph> = raw
-            .iter()
-            .map(|&(x, index)| VisualGlyph {
+        // A glyph ends where the next one to its right starts. Glyphs at the same x (marks)
+        // share that edge, and the last ones end with the line.
+        let mut glyphs: Vec<VisualGlyph> = Vec::with_capacity(raw.len());
+        let mut next_x = None;
+        for &(x, index) in raw.iter().rev() {
+            let right = match glyphs.last() {
+                Some(previous) if previous.x == x => previous.right,
+                _ => next_x.unwrap_or(layout.width.max(x)),
+            };
+            next_x = Some(x);
+            glyphs.push(VisualGlyph {
                 x,
-                right: right_of(x),
+                right,
                 index,
                 rtl: level_at(index).is_rtl(),
-            })
-            .collect();
+            });
+        }
+        glyphs.reverse();
 
         // The boundary before a glyph: its right edge in an RTL run, its left
         // edge in an LTR one. Several glyphs may share an index (marks); keep
@@ -138,8 +144,12 @@ impl BidiCaretMap {
             });
         }
 
+        // Only the glyphs have a boundary so far.
+        let mut cluster_starts = Vec::with_capacity(glyphs.len());
+        cluster_starts.extend((0..=len).filter(|&index| x_by_index[index].is_some()));
+
         // The end of the line: after the last character in logical order.
-        let last_index = glyphs.iter().map(|glyph| glyph.index).max()?;
+        let last_index = *cluster_starts.last()?;
         if last_index < len {
             x_by_index[len] = Some(if level_at(last_index).is_rtl() {
                 glyphs
@@ -175,10 +185,6 @@ impl BidiCaretMap {
             .copied()
             .unwrap_or(px(0.));
         let x_by_index: Vec<Pixels> = x_by_index.into_iter().map(|x| x.unwrap_or(first)).collect();
-
-        let mut cluster_starts: Vec<usize> = glyphs.iter().map(|glyph| glyph.index).collect();
-        cluster_starts.sort_unstable();
-        cluster_starts.dedup();
 
         Some(Self {
             x_by_index,
@@ -267,7 +273,8 @@ mod tests {
     }
 
     fn map(text: &str, glyphs: &[(usize, f32)], advance: f32) -> BidiCaretMap {
-        BidiCaretMap::new(&layout(text, glyphs, advance), text).expect("a bidi line has a map")
+        BidiCaretMap::new(&layout(text, glyphs, advance), text, None)
+            .expect("a bidi line has a map")
     }
 
     #[test]
@@ -279,7 +286,7 @@ mod tests {
         let empty = layout(text, &[], 0.);
         line.runs.extend(empty.runs.into_iter().chain(end.runs));
         line.width = end.width;
-        assert!(BidiCaretMap::new(&line, text).is_none());
+        assert!(BidiCaretMap::new(&line, text, None).is_none());
         for index in 0..=text.len() {
             assert_eq!(x_for_index_in_order(&line, index), line.x_for_index(index));
         }
@@ -289,7 +296,12 @@ mod tests {
     #[test]
     fn left_to_right_lines_need_no_map() {
         assert!(
-            BidiCaretMap::new(&layout("abc", &[(0, 0.), (1, 10.), (2, 20.)], 10.), "abc").is_none()
+            BidiCaretMap::new(
+                &layout("abc", &[(0, 0.), (1, 10.), (2, 20.)], 10.),
+                "abc",
+                None
+            )
+            .is_none()
         );
     }
 
@@ -302,6 +314,15 @@ mod tests {
         assert_eq!(map.x_for_index(2), px(0.));
         assert_eq!(map.closest_index_for_x(px(2.)), 2);
         assert_eq!(map.closest_index_for_x(px(8.)), 0);
+    }
+
+    #[test]
+    fn a_row_without_letters_follows_its_paragraph() {
+        let line = layout(".", &[(0, 0.)], 10.);
+        let map = BidiCaretMap::new(&line, ".", Some(Level::rtl())).unwrap();
+        assert_eq!(map.x_for_index(0), px(10.));
+        assert_eq!(map.x_for_index(1), px(0.));
+        assert!(BidiCaretMap::new(&line, ".", Some(Level::ltr())).is_none());
     }
 
     #[test]

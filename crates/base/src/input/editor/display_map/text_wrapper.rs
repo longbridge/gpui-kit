@@ -20,6 +20,7 @@ use gpui::{
 use ropey::Rope;
 use smallvec::SmallVec;
 use sum_tree::{Bias, Dimensions, SumTree};
+use unicode_bidi::{Direction, Level, get_base_direction};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::input::{
@@ -460,6 +461,104 @@ fn estimated_rows(
     rows
 }
 
+/// Whether `text` can have a character that starts a right-to-left paragraph.
+///
+/// It compares bytes and not characters, so a long line without a letter costs next to nothing
+/// here, while [`get_base_direction`] looks up every character of it.
+fn can_have_rtl(text: &str) -> bool {
+    let is_candidate = |lead: u8, next: u8| {
+        // U+0580..=U+07FF, U+0800..=U+08FF, U+FB00..=U+FEFF, U+10000..=U+10FFF,
+        // U+1E000..=U+1EFFF, and U+200F, which ends in these two bytes.
+        (0xD6..=0xDF).contains(&lead)
+            | ((lead == 0xE0) & (0xA0..=0xA3).contains(&next))
+            | ((lead == 0xEF) & (0xAC..=0xBB).contains(&next))
+            | ((lead == 0xF0) & ((next == 0x90) | (next == 0x9E)))
+            | ((lead == 0x80) & (next == 0x8F))
+    };
+    // The bytes that can start such a character, or end U+200F. Some CJK and emoji have them too.
+    let may_be_candidate =
+        |byte: u8| (0xD6..=0xE0).contains(&byte) | (0xEF..=0xF0).contains(&byte) | (byte == 0x8F);
+    const CHUNK: usize = 64;
+    let bytes = text.as_bytes();
+    // Whole chunks without an early exit, for the compiler to use vector instructions.
+    bytes.chunks(CHUNK).enumerate().any(|(ix, chunk)| {
+        if !chunk
+            .iter()
+            .fold(false, |found, &byte| found | may_be_candidate(byte))
+        {
+            return false;
+        }
+        // With the byte on either side, for a pair that crosses the edge of the chunk.
+        let start = (ix * CHUNK).saturating_sub(1);
+        let end = ((ix + 1) * CHUNK + 1).min(bytes.len());
+        let lead = &bytes[start..end];
+        let pairs = lead.iter().zip(&lead[1..]);
+        pairs.fold(false, |found, (&lead, &next)| {
+            found | is_candidate(lead, next)
+        })
+    })
+}
+
+/// Whether the text system finds a right-to-left direction in `text`, which is that of its
+/// first strong character (UAX #9, P2 and P3).
+fn starts_right_to_left(text: &str) -> bool {
+    // In ASCII only the letters are strong, and only control characters can end a paragraph. So
+    // most rows are answered here, or need one character looked up.
+    let first = text
+        .bytes()
+        .position(|byte| byte.is_ascii_alphabetic() || byte.is_ascii_control() || !byte.is_ascii());
+    first.is_some_and(|at| {
+        !text.as_bytes()[at].is_ascii_alphabetic()
+            && get_base_direction(&text[at..]) == Direction::Rtl
+    })
+}
+
+/// Whether `row` has to be turned to get the direction of its `paragraph`.
+fn is_turned(row: &str, paragraph: Level) -> bool {
+    // Tabs are only widened from left to right, so a row with one is not turned to the other side.
+    !row.is_empty()
+        && starts_right_to_left(row) != paragraph.is_rtl()
+        && (paragraph.is_ltr() || !row.contains('\t'))
+}
+
+/// What the text of a line says about the direction of its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineDirection {
+    /// Not read yet: the line has always been in one row, which is a whole paragraph already.
+    Unknown,
+    /// No row has to be turned, wherever the line breaks.
+    Plain,
+    /// The direction of the paragraph, and whether a row has to be turned to get it.
+    Paragraph { level: Level, turned: bool },
+}
+
+impl LineDirection {
+    /// The direction of `line` in these `rows`, where `known` is what an earlier wrap of the same
+    /// text found, so that a change of width does not read the text again.
+    fn new(line: &str, rows: &[Range<usize>], known: Self) -> Self {
+        let level = match known {
+            Self::Plain => return known,
+            Self::Paragraph { level, .. } => level,
+            Self::Unknown if rows.len() < 2 => return known,
+            Self::Unknown => {
+                // On Windows official GPUI lays every line out from left to right.
+                let one_direction = cfg!(all(windows, not(feature = "gpui-fast")));
+                if one_direction || line.is_ascii() || !can_have_rtl(line) {
+                    return Self::Plain;
+                }
+                match get_base_direction(line) {
+                    Direction::Rtl => Level::rtl(),
+                    Direction::Ltr => Level::ltr(),
+                    // Without a strong character there is no direction to keep.
+                    Direction::Mixed => return Self::Plain,
+                }
+            }
+        };
+        let turned = rows.len() > 1 && rows.iter().any(|row| is_turned(&line[row.clone()], level));
+        Self::Paragraph { level, turned }
+    }
+}
+
 /// A line with soft wrapped lines info.
 #[derive(Debug, Clone)]
 pub(crate) struct LineItem {
@@ -469,7 +568,10 @@ pub(crate) struct LineItem {
     /// lines, when [`WrappingIndent::Same`] is used.
     ///
     /// Zero when [`WrappingIndent::None`] is used or the line is not wrapped.
-    pub(crate) indent: u32,
+    /// At most [`gpui::LineWrapper::MAX_INDENT`].
+    pub(crate) indent: u16,
+    /// Found when the line is wrapped, so that a draw does not read a whole line for it.
+    direction: LineDirection,
     /// The soft wrapped lines relative byte range (0..len) of this line (Include first line).
     ///
     /// Not contains the line end `\n`.
@@ -495,6 +597,17 @@ impl LineItem {
         self.wrapped_lines.len()
     }
 
+    /// The direction to shape `row` of this line in, when it is not the one it gets on its own.
+    pub(crate) fn row_direction(&self, row: &str) -> Option<Level> {
+        match self.direction {
+            LineDirection::Paragraph {
+                level,
+                turned: true,
+            } if is_turned(row, level) => Some(level),
+            _ => None,
+        }
+    }
+
     /// A line of `len` bytes shown as one row, as [`TextWrapper::wrap_line_item`] makes it when
     /// the text is not wrapped.
     fn unwrapped(len: usize, generation: u32) -> Self {
@@ -504,6 +617,7 @@ impl LineItem {
             len,
             indent: 0,
             wrapped_lines,
+            direction: LineDirection::Unknown,
             valid_widths: WidthRange::all(),
             generation,
         }
@@ -1014,6 +1128,7 @@ impl TextWrapper {
                         line.len(),
                         bytes_per_row,
                     ),
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: self.generation,
                 })
@@ -1124,6 +1239,7 @@ impl TextWrapper {
                             wrapping_indent,
                             &line_str,
                             line_start,
+                            line.direction,
                             generation,
                             wrap_line,
                         )
@@ -1789,6 +1905,7 @@ impl TextWrapper {
         wrapping_indent: WrappingIndent,
         line_str: &str,
         line_start: usize,
+        known_direction: LineDirection,
         generation: u32,
         wrap_line: &mut F,
     ) -> LineItem
@@ -1843,7 +1960,8 @@ impl TextWrapper {
 
         LineItem {
             len: line_str.len(),
-            indent: indent_chars,
+            indent: indent_chars as u16,
+            direction: LineDirection::new(line_str, &wrapped_lines, known_direction),
             wrapped_lines,
             valid_widths,
             generation,
@@ -1882,6 +2000,7 @@ impl TextWrapper {
                     wrapping_indent,
                     &line_str,
                     line_start,
+                    LineDirection::Unknown,
                     generation,
                     wrap_line,
                 ));
@@ -1906,6 +2025,7 @@ impl TextWrapper {
                         wrapping_indent,
                         &line_str,
                         line_start,
+                        LineDirection::Unknown,
                         generation,
                         wrap_line,
                     ));
@@ -1988,6 +2108,7 @@ impl TextWrapper {
                 wrapping_indent,
                 &line_str,
                 line_start,
+                LineDirection::Unknown,
                 generation,
                 wrap_line,
             ));
@@ -2757,6 +2878,61 @@ mod tests {
         )
     }
 
+    #[test]
+    fn no_right_to_left_character_is_overlooked() {
+        for c in '\0'..=char::MAX {
+            let text = format!("1{c}");
+            let is_rtl = get_base_direction(text.as_str()) == Direction::Rtl;
+            assert!(!is_rtl || can_have_rtl(&text), "{c:?}");
+        }
+        // The shortcut for ASCII gives the same answer as reading every character.
+        for c in ('\0'..='\u{FF}').chain(['غ', '١', '\u{200F}', '\u{2067}', '€', '合']) {
+            for text in [format!("{c} غ"), format!("1 {c}غ"), format!("€{c} غ a")] {
+                let is_rtl = get_base_direction(text.as_str()) == Direction::Rtl;
+                assert_eq!(starts_right_to_left(&text), is_rtl, "{text:?}");
+            }
+        }
+        assert!(!can_have_rtl("12 345,67 € – 890,12 € 合计，ไทย हिन्दी 🙂"));
+        // At every place around the edge of a chunk.
+        for len in 60..70 {
+            assert!(can_have_rtl(&format!("{}غ", "1".repeat(len))));
+            assert!(can_have_rtl(&format!("{}\u{200F}", "1".repeat(len))));
+        }
+    }
+
+    #[test]
+    #[cfg(any(not(windows), feature = "gpui-fast"))]
+    fn a_direction_kept_from_another_width_is_the_one_read_again() {
+        for (line, turned) in [
+            ("مرحبا Studio Eight غدا.", true),
+            ("Studio Eight مرحبا غدا.", true),
+            ("مرحبا بكم غدا صباحا.", false),
+            ("12 345,67 € 890,12 € 合计", false),
+            ("one two three four", false),
+        ] {
+            let spaces: Vec<usize> = line.match_indices(' ').map(|(ix, _)| ix + 1).collect();
+            let two_rows = |at: usize| [0..at, at..line.len()];
+            let whole = 0..line.len();
+
+            let mut kept = LineDirection::Unknown;
+            let mut any_turned = false;
+            for &at in &spaces {
+                let read_again = LineDirection::new(line, &two_rows(at), LineDirection::Unknown);
+                kept = LineDirection::new(line, &two_rows(at), kept);
+                assert_eq!(kept, read_again, "{line} at {at}");
+                any_turned |= matches!(kept, LineDirection::Paragraph { turned: true, .. });
+
+                // Back in one row, the line is a paragraph of its own.
+                kept = LineDirection::new(line, std::slice::from_ref(&whole), kept);
+                assert!(!matches!(
+                    kept,
+                    LineDirection::Paragraph { turned: true, .. }
+                ));
+            }
+            assert_eq!(any_turned, turned, "{line}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn production_wrap_keeps_shaped_cjk_latin_boundary_during_edits() {
@@ -3353,6 +3529,7 @@ mod tests {
                     len: 2,
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..2],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3360,6 +3537,7 @@ mod tests {
                     len: 4,
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..2, 2..4],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3367,6 +3545,7 @@ mod tests {
                     len: 1,
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..1],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3542,6 +3721,7 @@ mod tests {
                     len: Rope::from("first line").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..10],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3549,6 +3729,7 @@ mod tests {
                     len: Rope::from("this one wraps").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..9, 9..14],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3602,6 +3783,7 @@ mod tests {
                     len: Rope::from("Hello, 世界!\r").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..15],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3610,6 +3792,7 @@ mod tests {
                     len: Rope::from("This is second line.\n").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..10, 10..20],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3618,6 +3801,7 @@ mod tests {
                     len: Rope::from("This is third line.\n").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },
@@ -3626,6 +3810,7 @@ mod tests {
                     len: Rope::from("这里是第 4 行。").len(),
                     indent: 0,
                     wrapped_lines: smallvec::smallvec![0..22],
+                    direction: LineDirection::Unknown,
                     valid_widths: WidthRange::empty(),
                     generation: 0,
                 },

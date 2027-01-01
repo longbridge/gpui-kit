@@ -32,7 +32,7 @@ fn measure(text: &str) -> Pixels {
 }
 
 /// Compare complete logical-to-visual row geometry, including continuation indentation.
-fn rows(wrapper: &TextWrapper) -> Vec<(usize, u32, Vec<Range<usize>>)> {
+fn rows(wrapper: &TextWrapper) -> Vec<(usize, u16, Vec<Range<usize>>)> {
     wrapper
         .iter_lines()
         .map(|line| (line.len(), line.indent, line.wrapped_lines.to_vec()))
