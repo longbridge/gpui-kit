@@ -48,3 +48,26 @@ pub use registry::*;
 mod wasm_stub;
 #[cfg(not(feature = "tree-sitter"))]
 pub use wasm_stub::*;
+
+#[cfg(test)]
+mod tests {
+    use super::SyntaxColors;
+
+    #[test]
+    fn doc_comment_style_accepts_both_theme_keys() {
+        for key in ["comment.doc", "comment_doc"] {
+            let colors: SyntaxColors = serde_json::from_value(serde_json::json!({
+                "comment": { "color": "#112233" },
+                (key): { "color": "#445566" },
+            }))
+            .unwrap();
+            assert_ne!(
+                colors.style("comment.doc").unwrap().color,
+                colors.style("comment").unwrap().color,
+                "{key}"
+            );
+            let serialized = serde_json::to_value(colors).unwrap();
+            assert!(serialized["comment_doc"].is_object());
+        }
+    }
+}
