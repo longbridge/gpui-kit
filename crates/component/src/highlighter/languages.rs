@@ -802,7 +802,7 @@ mod tests {
     /// empty highlights, so their files parsed but were never coloured.
     #[test]
     fn test_highlights_compile_for_grammars_that_had_none() {
-        let languages = [
+        let languages: &[Language] = &[
             #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
             Language::Swift,
             #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
