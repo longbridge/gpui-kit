@@ -698,13 +698,14 @@ impl Element for InlineFlow {
     ) -> Self::PrepaintState {
         // Only the offscreen path checks individual fragments. A link
         // still needs its tab stop, even in a paragraph outside the mask.
-        let clip = window.content_mask().bounds;
-        let margin = request_layout.typography.line_height;
-        let skip = (bounds.bottom() < clip.top() - margin || bounds.top() > clip.bottom() + margin)
-            && self.editor_key.is_none()
+        let line_height = request_layout.typography.line_height;
+        let skip = self.editor_key.is_none()
             && !window.is_a11y_active()
             && crate::GlobalState::global(cx)
-                .read_text_view_state(|view| view.read(cx).can_skip_offscreen_text(bounds, cx))
+                .read_text_view_state(|view| {
+                    view.read(cx)
+                        .can_skip_offscreen_text(bounds, line_height, cx)
+                })
                 .unwrap_or(false);
         if skip {
             self.prepaint_fragments::<true>(bounds, request_layout, window, cx)
@@ -734,16 +735,10 @@ impl Element for InlineFlow {
             }
             // A drag can cross an entire offscreen flow and copy before
             // the next paint. Retain its source without laying out each fragment.
-            if *skipped && state.is_selectable() {
+            if *skipped {
                 for item in &self.items {
                     if let InlineFlowItem::Text { state: source, .. } = item {
-                        state.selection_adapter.register_copy_projection(
-                            super::selection_adapter::CopyProjection::OffscreenText {
-                                source: Arc::downgrade(source),
-                                bounds,
-                            },
-                            cx,
-                        );
+                        state.register_offscreen_text(source, bounds, cx);
                     }
                 }
             }

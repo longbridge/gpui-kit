@@ -554,6 +554,10 @@ impl TextViewSelectionAdapter {
         })
     }
 
+    pub(super) fn has_touch_selection(&self, cx: &App) -> bool {
+        self.selection.has_touch_selection(cx)
+    }
+
     pub(super) fn has_selection_snapshot(&self, cx: &App) -> bool {
         self.selection.snapshot(cx).is_some()
     }

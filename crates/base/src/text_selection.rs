@@ -1487,6 +1487,12 @@ impl TextSelectionHandle {
         self.0.read(cx).snapshot()
     }
 
+    /// Whether the window's selection was made by touch.
+    pub(crate) fn has_touch_selection(&self, cx: &App) -> bool {
+        self.window_selection(cx)
+            .is_some_and(|state| state.read(cx).touch.active)
+    }
+
     /// Records the anchor cell during prepaint, before any participant paints.
     pub(crate) fn record_table_cell(&self, bounds: Bounds<Pixels>, cx: &App) {
         let Some(state) = self.window_selection(cx) else {
