@@ -104,12 +104,13 @@ impl OtpState {
         if key == "backspace" {
             chars.pop()?;
         } else {
-            let digit = key
+            // What the key types, which Shift can change: `!` comes from the key
+            // `1`, and a French keyboard types `1` with Shift and `&`.
+            let digit = key_char
+                .unwrap_or(key)
                 .chars()
                 .next()
-                .and_then(Self::to_digit_char)
-                .or_else(|| key_char?.chars().next().and_then(Self::to_digit_char));
-            let digit = digit?;
+                .and_then(Self::to_digit_char)?;
             if chars.len() >= length {
                 return None;
             }
@@ -232,6 +233,16 @@ mod tests {
         );
         assert_eq!(OtpState::edit_value("1234", "5", None, 4), None);
         assert_eq!(OtpState::edit_value("12", "left", None, 4), None);
+    }
+
+    #[test]
+    fn a_key_enters_the_digit_it_types_and_not_its_name() {
+        // Shift and `1` on a US keyboard, then Shift and `&` on a French one.
+        assert_eq!(OtpState::edit_value("12", "1", Some("!"), 4), None);
+        assert_eq!(
+            OtpState::edit_value("12", "&", Some("1"), 4).as_deref(),
+            Some("121")
+        );
     }
 
     #[test]
