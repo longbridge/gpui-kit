@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -872,6 +872,52 @@ impl BlockNode {
             | BlockNode::Break { .. }
             | BlockNode::HorizontalRule { .. }
             | BlockNode::Unknown { .. } => false,
+        }
+    }
+
+    /// Whether this block holds the selection at address `key`, which a
+    /// [`CopyProjection`](super::selection_adapter::CopyProjection) projects to.
+    pub(super) fn has_state(&self, key: usize) -> bool {
+        let mut found = false;
+        self.for_each_state(&mut |state| found |= state == key);
+        found
+    }
+
+    /// The addresses of all the selections this block holds.
+    pub(super) fn states(&self) -> HashSet<usize> {
+        let mut states = HashSet::new();
+        self.for_each_state(&mut |state| {
+            states.insert(state);
+        });
+        states
+    }
+
+    fn for_each_state(&self, visit: &mut impl FnMut(usize)) {
+        match self {
+            BlockNode::Root { children, .. }
+            | BlockNode::Blockquote { children, .. }
+            | BlockNode::Surface { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::ListItem { children, .. } => {
+                for child in children.iter() {
+                    child.for_each_state(visit);
+                }
+            }
+            BlockNode::Paragraph(paragraph) => paragraph.for_each_state(visit),
+            BlockNode::Heading { children, .. } => children.for_each_state(visit),
+            BlockNode::Table(table) => {
+                for row in table.children.iter() {
+                    for cell in row.children.iter() {
+                        cell.children.for_each_state(visit);
+                    }
+                }
+            }
+            BlockNode::CodeBlock(code_block) => visit(code_block.state_key()),
+            BlockNode::Custom { state, .. } => visit(state.key()),
+            BlockNode::Definition { .. }
+            | BlockNode::Break { .. }
+            | BlockNode::HorizontalRule { .. }
+            | BlockNode::Unknown => {}
         }
     }
 
@@ -2499,6 +2545,14 @@ impl Paragraph {
             .state
             .lock()
             .is_ok_and(|state| state.selection.is_some())
+    }
+
+    fn for_each_state(&self, visit: &mut impl FnMut(usize)) {
+        visit(super::inline::state_key(&self.state));
+        for child in self.children.iter() {
+            visit(super::inline::state_key(&child.state));
+            visit(child.custom_selection_key());
+        }
     }
 
     pub(super) fn clear_selection(&self) {
@@ -5587,11 +5641,11 @@ mod tests {
         assert_eq!(block, same_content);
         for blocks in [None, Some(0..=0)] {
             assert_eq!(
-                document.selected_text(SelectionFormat::Plain, blocks.clone()),
+                document.selected_text(SelectionFormat::Plain, blocks.clone(), [false; 2]),
                 "x\n"
             );
             assert_eq!(
-                document.selected_text(SelectionFormat::Source, blocks),
+                document.selected_text(SelectionFormat::Source, blocks, [false; 2]),
                 source
             );
         }
@@ -5601,7 +5655,7 @@ mod tests {
         block.clear_selection();
         assert!(!document.blocks[0].has_selection());
         assert_eq!(
-            document.selected_text(SelectionFormat::Plain, Some(0..=0)),
+            document.selected_text(SelectionFormat::Plain, Some(0..=0), [false; 2]),
             ""
         );
         assert_eq!(document.selected_source_range(), None);
@@ -5624,13 +5678,13 @@ mod tests {
         };
         assert!(
             document
-                .selected_text(SelectionFormat::Plain, Some(0..=1))
+                .selected_text(SelectionFormat::Plain, Some(0..=1), [false; 2])
                 .contains("formula")
         );
         state.set_selection(Some(BlockSelection::Empty));
         assert!(document.blocks[0].has_selection());
         for format in [SelectionFormat::Plain, SelectionFormat::Source] {
-            let text = document.selected_text(format, Some(0..=1));
+            let text = document.selected_text(format, Some(0..=1), [false; 2]);
             assert!(text.contains("after"));
             assert!(!text.contains("formula"));
         }
@@ -6851,7 +6905,7 @@ mod tests {
             blocks: blocks.into(),
             ..Default::default()
         };
-        document.selected_text(SelectionFormat::SourceAcrossStyles, None)
+        document.selected_text(SelectionFormat::SourceAcrossStyles, None, [false; 2])
     }
 
     #[test]
@@ -7840,7 +7894,7 @@ mod tests {
         };
 
         assert_eq!(
-            document.selected_text(SelectionFormat::Source, None),
+            document.selected_text(SelectionFormat::Source, None, [false; 2]),
             "start\n\n3. _one_\n4. two\n\n---\n\nend"
         );
     }
@@ -7872,7 +7926,7 @@ mod tests {
             .into(),
         };
         assert_eq!(
-            document.selected_text(SelectionFormat::Source, None),
+            document.selected_text(SelectionFormat::Source, None, [false; 2]),
             "before\n\n![alt](https://example.com/i.png)\n\nafter"
         );
     }
@@ -7893,7 +7947,7 @@ mod tests {
             .into(),
         };
         assert_eq!(
-            document.selected_text(SelectionFormat::Source, None),
+            document.selected_text(SelectionFormat::Source, None, [false; 2]),
             "before"
         );
     }
@@ -8048,7 +8102,7 @@ mod tests {
         };
 
         assert_eq!(
-            document.selected_text(SelectionFormat::Source, None),
+            document.selected_text(SelectionFormat::Source, None, [false; 2]),
             "# Title\n\nA paragraph.\n\n```rust\nlet x = 1;\n```\n\n1. one\n2. two"
         );
     }

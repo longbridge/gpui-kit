@@ -1308,7 +1308,9 @@ impl Element for TextView {
             PaintedHitTest::new(painted, shown, state.read(cx).committed_revision())
         });
         if self.selectable || hit_test.is_some() {
-            state.read(cx).selection_adapter.begin_frame(hit_test);
+            let state = state.read(cx);
+            state.selection_adapter.keep_scrolled_out_ends(state, cx);
+            state.selection_adapter.begin_frame(hit_test);
         }
 
         // While this view reports link hovers, a marker lives as long as it

@@ -123,6 +123,10 @@ impl ParsedDocument {
     /// to their block index even after scrolling out of view. Without it, fall
     /// back to the blocks with projected selections.
     ///
+    /// `empty_ends` tells whether the selection takes nothing of the first and
+    /// the last of `blocks`, as when it ends before a block's first character.
+    /// Such a block reports nothing, like one never laid out, but is left out.
+    ///
     /// A standalone image (a paragraph that is only an image) has no selectable
     /// text run, so it never carries a selection of its own. It is therefore
     /// included when it is *enclosed* by the selection — some block before and
@@ -133,33 +137,37 @@ impl ParsedDocument {
         &self,
         format: SelectionFormat,
         blocks: Option<RangeInclusive<usize>>,
+        empty_ends: [bool; 2],
     ) -> String {
-        let requested_blocks = blocks.clone();
-        let painted = self
-            .blocks
-            .iter()
-            .map(|block| block.has_selection())
-            .collect::<Vec<_>>();
-        let (Some(painted_first), Some(painted_last)) = (
-            painted.iter().position(|painted| *painted),
-            painted.iter().rposition(|painted| *painted),
-        ) else {
+        let bounded = blocks.is_some();
+        let painted = |ix: usize| self.blocks[ix].has_selection();
+        let painted_first = (0..self.blocks.len()).find(|ix| painted(*ix));
+        // What is between two ends that take nothing is selected, even if none
+        // of it was ever laid out.
+        if painted_first.is_none() && empty_ends == [false; 2] {
             return String::new();
-        };
+        }
 
         let last_ix = self.blocks.len().saturating_sub(1);
         let (first, last) = match blocks {
             Some(blocks) => (*blocks.start().min(&last_ix), *blocks.end().min(&last_ix)),
-            None => (painted_first, painted_last),
+            None => painted_first
+                .zip((0..self.blocks.len()).rfind(|ix| painted(*ix)))
+                .unwrap_or_default(),
         };
+
+        // The selection is one continuous range, so only the block it starts
+        // in and the block it ends in can be partly selected.
+        let is_end = |ix| ix == first || ix == last;
+        let covered = first + usize::from(empty_ends[0])..last + usize::from(!empty_ends[1]);
 
         // A selection within one style copies as the text it renders; one
         // that is only partly painted cannot tell, and keeps its source.
         let format = match format {
             SelectionFormat::SourceAcrossStyles
-                if first == last
-                    && painted[first]
-                    && self.blocks[first].selection_styles() != SelectionStyles::Mixed =>
+                if covered.len() == 1
+                    && painted(covered.start)
+                    && self.blocks[covered.start].selection_styles() != SelectionStyles::Mixed =>
             {
                 SelectionFormat::Plain
             }
@@ -169,16 +177,16 @@ impl ParsedDocument {
 
         if format == SelectionFormat::Plain {
             let mut text = String::new();
-            for (ix, block) in self.blocks.iter().enumerate().take(last + 1).skip(first) {
-                let selected = block.selected_text(format);
-                let is_virtual_endpoint = requested_blocks
-                    .as_ref()
-                    .is_some_and(|blocks| ix == *blocks.start() || ix == *blocks.end());
-                if requested_blocks.is_some() && !is_virtual_endpoint {
+            for ix in covered {
+                let block = &self.blocks[ix];
+                if bounded && !is_end(ix) {
                     text.push_str(&block.text());
-                } else if !selected.is_empty() {
+                    continue;
+                }
+                let selected = block.selected_text(format);
+                if !selected.is_empty() {
                     text.push_str(&selected);
-                } else if !painted[ix] {
+                } else if !painted(ix) {
                     // Never painted, so it cannot report a selection of its own
                     // even though the span covers it. A painted block that came
                     // up empty really has nothing selected, and stays empty.
@@ -189,14 +197,13 @@ impl ParsedDocument {
         }
 
         let mut out: Vec<String> = Vec::new();
-        for (ix, block) in self.blocks.iter().enumerate().take(last + 1).skip(first) {
-            // The selection is one continuous range, so only the block it
-            // starts in and the block it ends in can be partly selected.
-            // Everything between them is covered whole, and so is any block
-            // that reports nothing — it either scrolled past without painting,
-            // or renders no selectable text run at all (a rule, a break, a
-            // custom node, a standalone image).
-            let source = if (ix == first || ix == last) && painted[ix] {
+        for ix in covered {
+            let block = &self.blocks[ix];
+            // Everything between the two ends is covered whole, and so is any
+            // block that reports nothing — it either scrolled past without
+            // painting, or renders no selectable text run at all (a rule, a
+            // break, a custom node, a standalone image).
+            let source = if is_end(ix) && painted(ix) {
                 block.selected_text(format)
             } else {
                 self.whole_source(block)
