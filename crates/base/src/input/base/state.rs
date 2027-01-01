@@ -4902,7 +4902,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.cursor_line_end_affinity = line_end_affinity;
         let offset = self.cursor_boundary(offset, Bias::Left);
         let offset = self.snap_to_selected_unit(offset);
-        let unit_range = self.selected_unit.map(|selected| selected.range);
+        let unit_range = self.selected_unit_range();
         Self::extend_selection(self.active_selection_mut(), offset, unit_range);
         let range = self.normalize_token_range(self.selected_range());
         self.set_selection(range.start, range.end);
@@ -11324,6 +11324,33 @@ mod tests {
                 assert_eq!(state.selected_range(), 0..7);
                 state.select_to(16, cx);
                 assert_eq!(state.selected_range(), 4..18);
+            });
+        });
+    }
+
+    /// The application can replace the text while the button of a double or
+    /// triple click is still down. The drag goes on in the new text, where the
+    /// clicked word is not at its old place any more.
+    #[gpui::test]
+    fn test_dragging_after_double_click_goes_on_when_the_text_is_replaced(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                for (text, selected) in [("x", "x"), ("a longer text than before", "a")] {
+                    state.set_value("foo bar", window, cx);
+                    state.select_word(5, window, cx);
+                    assert_eq!(state.selected_range(), 4..7);
+
+                    state.set_value(text, window, cx);
+                    state.select_to(1, cx);
+                    state.copy(&Copy, window, cx);
+                    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+                    assert_eq!(copied.as_deref(), Some(selected));
+                    assert_eq!(state.selected_range(), 0..1);
+                }
             });
         });
     }
