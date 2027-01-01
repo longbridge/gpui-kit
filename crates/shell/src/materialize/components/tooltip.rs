@@ -47,7 +47,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    App, AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
     SharedString, StatefulInteractiveElement, Styled as _, Window,
 };
 use gpui_base::{ElementExt as _, Theme, Tooltip, TooltipRequest};
@@ -96,8 +96,24 @@ pub(in crate::materialize) fn with_tooltip<E>(element: E, behavior: &Behavior) -
 where
     E: StatefulInteractiveElement + ParentElement,
 {
+    with_hover_listeners(element, behavior, None::<fn(&bool, &mut Window, &mut App)>)
+}
+
+/// Wires the hover trigger along with the script's own `on_hover`: a GPUI
+/// element holds one hover listener, so the two have to share it.
+pub(in crate::materialize) fn with_hover_listeners<E>(
+    element: E,
+    behavior: &Behavior,
+    on_hover: Option<impl Fn(&bool, &mut Window, &mut App) + 'static>,
+) -> E
+where
+    E: StatefulInteractiveElement + ParentElement,
+{
     let Some(text) = behavior.tooltip.clone() else {
-        return element;
+        return match on_hover {
+            Some(on_hover) => element.on_hover(on_hover),
+            None => element,
+        };
     };
 
     // The trigger's own box, written during prepaint and read when the pointer
@@ -110,6 +126,9 @@ where
     element
         .on_prepaint(move |bounds, _, _| writer.set(bounds))
         .on_hover(move |hovered, window, cx| {
+            if let Some(on_hover) = &on_hover {
+                on_hover(hovered, window, cx);
+            }
             let Some(overlay) = ShellRoot::tooltip_overlay(window, cx) else {
                 // No overlay layer means the window has no `ShellRoot`, which
                 // is a host wiring mistake rather than a script one — and one
