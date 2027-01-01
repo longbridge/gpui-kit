@@ -4,6 +4,7 @@ use gpui::{
 
 use std::{
     collections::HashMap,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::{Range, RangeInclusive},
     sync::Arc,
 };
@@ -29,6 +30,8 @@ pub(crate) struct ParsedDocument {
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct NodeRenderOptions {
+    /// Tells this block apart from every other in the document; see
+    /// [`Self::child_ix`].
     pub(crate) ix: usize,
     pub(crate) in_list: bool,
     pub(crate) todo: bool,
@@ -82,6 +85,14 @@ impl NodeRenderOptions {
     pub(crate) fn is_last(mut self, is_last: bool) -> Self {
         self.is_last = is_last;
         self
+    }
+
+    /// The `ix` of the block's child at `index`, which no child of another
+    /// block shares.
+    pub(crate) fn child_ix(&self, index: usize) -> usize {
+        let mut hasher = DefaultHasher::new();
+        (self.ix, index).hash(&mut hasher);
+        hasher.finish() as usize
     }
 }
 
