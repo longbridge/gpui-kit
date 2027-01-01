@@ -709,11 +709,17 @@ where
                 // Draw body (open to close rectangle)
                 // For bullish: top is close, bottom is open
                 // For bearish: top is open, bottom is close
-                let (top, bottom) = if is_bullish {
+                let (mut top, mut bottom) = if is_bullish {
                     (close_y, open_y)
                 } else {
                     (open_y, close_y)
                 };
+                // A candle that closes at its open still marks that price, and
+                // one that never moved has nothing else to show.
+                if bottom - top < 1. {
+                    let middle = (top + bottom) / 2.;
+                    (top, bottom) = (middle - 0.5, middle + 0.5);
+                }
 
                 let body_bounds = Bounds::from_corners(
                     origin_point(px(body_left), px(top), origin),
@@ -1009,6 +1015,50 @@ mod tests {
                 assert!((stroke.bounds.origin.x.0 - left).abs() < 1.);
                 assert!((stroke.bounds.right().0 - right).abs() < 1.);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn a_candle_that_closes_at_its_open_still_marks_the_price(cx: &mut TestAppContext) {
+        struct View;
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // One that moved, one back at its open, one that never traded
+                // away from a single price.
+                CandlestickChart::new([
+                    [10., 14., 6., 12.],
+                    [10., 14., 6., 10.],
+                    [10., 10., 10., 10.],
+                ])
+                .x(|d| SharedString::from(format!("{d:?}")))
+                .open(|d| d[0])
+                .high(|d| d[1])
+                .low(|d| d[2])
+                .close(|d| d[3])
+                .bullish(gpui::rgb(0x247b51))
+                .bearish(gpui::rgb(0xbd3944))
+                .grid(false)
+                .x_axis(false)
+                .interactive(false)
+                .appear(false)
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        cx.update(|window, cx| {
+            crate::test_redraw(window, cx);
+            let color = gpui::Background::from(gpui::rgb(0xbd3944));
+            let bodies: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == color && q.bounds.size.width.0 > 2.)
+                .map(|q| q.bounds)
+                .collect();
+            assert_eq!(bodies.len(), 2);
+            for body in &bodies {
+                assert!(body.size.height.0 >= 1., "{body:?}");
+            }
+            assert_eq!(bodies[0].origin.y, bodies[1].origin.y);
         });
     }
 
