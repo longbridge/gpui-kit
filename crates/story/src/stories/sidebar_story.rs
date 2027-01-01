@@ -526,7 +526,8 @@ impl Render for SidebarStory {
                                     "Google Inc.",
                                     Box::new(SelectCompany(SharedString::from("google"))),
                                 )
-                            }),
+                            })
+                            .w_full(),
                     )
                     .child(
                         SidebarGroup::new("Platform").child(SidebarMenu::new().children(
@@ -642,7 +643,20 @@ impl Render for SidebarStory {
                             )
                             .when(!icon_collapsed, |this| {
                                 this.child(Icon::new(IconName::ChevronsUpDown).size_4())
-                            }),
+                            })
+                            .dropdown_menu_with_anchor(Anchor::BottomLeft, |menu, _, _| {
+                                menu.menu(
+                                    "Profile",
+                                    Box::new(SelectCompany(SharedString::from("profile"))),
+                                )
+                                .menu("Help", Box::new(SelectCompany(SharedString::from("help"))))
+                                .separator()
+                                .menu(
+                                    "Sign Out",
+                                    Box::new(SelectCompany(SharedString::from("sign-out"))),
+                                )
+                            })
+                            .w_full(),
                     ),
             )
             .child(
