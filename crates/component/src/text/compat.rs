@@ -244,8 +244,8 @@ impl TextView {
         self.inner = self.inner.on_link_hover(f);
         self
     }
-    /// Makes Markdown task list checkboxes clickable, reporting the clicked
-    /// item's new checked state and where it and its marker are in the source.
+    /// Makes Markdown task list checkboxes clickable, and reachable with Tab to
+    /// toggle with Space or Enter, reporting the item's new checked state and where it and its marker are in the source.
     pub fn on_task_toggle<F>(mut self, f: F) -> Self
     where
         F: Fn(&TaskToggleEvent, &mut Window, &mut App) + Send + Sync + 'static,

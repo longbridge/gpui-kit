@@ -207,7 +207,7 @@ handle 和菜单由 [`Root`](./root.md) 为整个窗口选区绘制，因此跨�
 ## 任务列表
 
 Markdown 任务列表项（`- [ ]`、`- [x]`）会显示一个复选框，默认不可交互。使用
-`on_task_toggle` 让用户勾选或取消勾选，回调收到一个 `TaskToggleEvent`：
+`on_task_toggle` 让用户用指针，或用 Tab 配合空格键或回车键勾选或取消勾选，回调收到一个 `TaskToggleEvent`：
 
 - `checked()` 是该项现在应有的勾选状态。
 - `item_range()` 是被点击的列表项在源文本中的字节范围，包括嵌套的子列表。
