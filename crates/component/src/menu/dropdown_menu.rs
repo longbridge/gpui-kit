@@ -78,17 +78,11 @@ where
         self.on_open_change = Some(Rc::new(callback));
         self
     }
-}
 
-/// Styles the trigger container: the element laid out in the parent and
-/// measured to anchor the popup, so this is where `w_full` or `flex_1` must go
-/// for the trigger to fill its slot.
-impl<T> Styled for DropdownMenuPopover<T>
-where
-    T: Selectable + IntoElement + 'static,
-{
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.trigger_style
+    /// Set the style for the trigger container.
+    pub fn trigger_style(mut self, style: StyleRefinement) -> Self {
+        self.trigger_style = style;
+        self
     }
 }
 
