@@ -52,16 +52,19 @@ const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys(vec![
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-c", input::Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-c", input::Copy, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-a", input::SelectAll, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-a", input::SelectAll, Some(CONTEXT)),
-    ]);
+    // The system the app runs on, not the one it was built for: a WebAssembly
+    // build is never macOS, but its visitor may be on one.
+    let mac = cx.platform_info().is_mac();
+    cx.bind_keys(
+        [
+            mac.then(|| KeyBinding::new("cmd-c", input::Copy, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-c", input::Copy, Some(CONTEXT))),
+            mac.then(|| KeyBinding::new("cmd-a", input::SelectAll, Some(CONTEXT))),
+            (!mac).then(|| KeyBinding::new("ctrl-a", input::SelectAll, Some(CONTEXT))),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// The content format of the text view.
