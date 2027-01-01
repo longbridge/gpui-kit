@@ -516,14 +516,30 @@ impl GridLayoutState {
         if !self.is_gesture_allowed(&area.id, GridGesture::Move) {
             return false;
         }
-        let (Some(col), Some(row)) = (
-            area.col.checked_add_signed(cols),
-            area.row.checked_add_signed(rows),
-        ) else {
+        let step = |from: GridArea| {
+            Some(GridArea {
+                col: from.col.checked_add_signed(cols)?,
+                row: from.row.checked_add_signed(rows)?,
+                ..from
+            })
+        };
+        let Some(mut target) = step(area) else {
             return false;
         };
         self.keyboard_active = true;
-        let moved = self.move_item(&area.id, col, row, cx);
+        let mut moved = self.move_item(&target.id, target.col, target.row, cx);
+        // Compaction pulls an item that does not clear its neighbor straight
+        // back, so a step into a neighbor goes on until the two trade places.
+        let end = self.areas.iter().map(|area| area.row + area.row_span).max();
+        while !moved && self.compaction.is_some() && !self.prevent_collision {
+            let Some(next) = step(target).filter(|next| {
+                next.row <= end.unwrap_or(0) && next.col + next.col_span <= self.columns
+            }) else {
+                break;
+            };
+            moved = self.move_item(&next.id, next.col, next.row, cx);
+            target = next;
+        }
         cx.notify();
         moved
     }
@@ -680,6 +696,53 @@ mod tests {
                 .iter()
                 .any(|area| area.id == "b" && area.col_span == 2 && area.row_span == 3)
         );
+    }
+
+    #[gpui::test]
+    fn arrow_keys_move_an_item_past_a_neighbor_of_any_size(cx: &mut TestAppContext) {
+        let order = |state: &GridLayoutState, compaction: Axis| {
+            let mut areas = state.areas().to_vec();
+            areas.sort_by_key(|area| match compaction {
+                Axis::Vertical => area.row,
+                Axis::Horizontal => area.col,
+            });
+            areas
+                .iter()
+                .map(|area| area.id.to_string())
+                .collect::<String>()
+        };
+        for (compaction, areas, cols, rows) in [
+            (
+                Axis::Vertical,
+                [area("a", 0, 0, 4, 2), area("b", 0, 2, 4, 3)],
+                0,
+                1,
+            ),
+            (
+                Axis::Horizontal,
+                [area("a", 0, 0, 2, 4), area("b", 2, 0, 3, 4)],
+                1,
+                0,
+            ),
+        ] {
+            let state = cx.update(|cx| {
+                cx.new(|cx| {
+                    GridLayoutState::new(cx)
+                        .compaction(Some(compaction))
+                        .default_areas(areas)
+                })
+            });
+            state.update(cx, |state, cx| {
+                state.set_selected_item(Some("a".into()), cx);
+                assert!(state.nudge_selected(cols, rows, cx), "{compaction:?}");
+                assert_eq!(order(state, compaction), "ba");
+                // Nothing is left to pass, so the key is not taken.
+                assert!(!state.nudge_selected(cols, rows, cx));
+                // And the way back takes one press too.
+                assert!(state.nudge_selected(-cols, -rows, cx));
+                assert_eq!(order(state, compaction), "ab");
+            });
+        }
     }
 
     #[gpui::test]
