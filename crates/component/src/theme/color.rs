@@ -219,8 +219,12 @@ impl Colorize for Hsla {
             (a + diff * t).rem_euclid(360.0)
         }
 
+        // A gray has no hue of its own, so the other color keeps its hue.
+        let from = if self.s == 0. { other.h } else { self.h };
+        let to = if other.s == 0. { from } else { other.h };
+
         Hsla {
-            h: lerp_hue(self.h * 360., other.h * 360., factor) / 360.,
+            h: lerp_hue(from * 360., to * 360., factor) / 360.,
             s: self.s * inv + other.s * factor,
             l: self.l * inv + other.l * factor,
             a: self.a * inv + other.a * factor,
@@ -1130,6 +1134,20 @@ mod tests {
         let transparent_gray = Hsla { a: 0.0, ..gray };
         assert_eq!(green.mix(transparent_gray, 0.0).a, green.a);
         assert_eq!(green.mix(transparent_gray, 1.0).a, transparent_gray.a);
+    }
+
+    #[test]
+    fn test_mix_with_a_gray_keeps_the_hue() {
+        let blue = Hsla::parse_hex("#0000FF").unwrap();
+        for (gray, mixed) in [
+            ("#FFFFFF", "#9F9FDF"),
+            ("#808080", "#4040BF"),
+            ("#000000", "#202060"),
+        ] {
+            let gray = Hsla::parse_hex(gray).unwrap();
+            assert_eq!(blue.mix(gray, 0.5).to_hex(), mixed);
+            assert_eq!(gray.mix(blue, 0.5).to_hex(), mixed);
+        }
     }
 
     #[test]
