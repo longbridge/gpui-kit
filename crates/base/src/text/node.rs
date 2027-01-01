@@ -1793,6 +1793,7 @@ fn list_selected_source(
         let BlockNode::ListItem {
             children: item_children,
             checked,
+            spread,
             ..
         } = child
         else {
@@ -1814,6 +1815,7 @@ fn list_selected_source(
         // Split the item into its own content and what starts with its first
         // nested list, so the nested lists can be indented under the content.
         let mut content = String::new();
+        let mut joins_text = false;
         let mut nested = String::new();
         let mut below_text = false;
         for sub in item_children {
@@ -1833,7 +1835,26 @@ fn list_selected_source(
                 below_text = false;
                 nested.push_str(&list);
             } else if nested.is_empty() {
-                content.push_str(&sub.text_by_kind(BlockTextKind::SelectedSource));
+                let source = sub.text_by_kind(BlockTextKind::SelectedSource);
+                if source.is_empty() {
+                    continue;
+                }
+                // Without the blank line Markdown joins text to a paragraph, a
+                // quote or a table above it. HTML items are never `spread`,
+                // whatever they hold.
+                let is_text = matches!(sub, BlockNode::Paragraph(_) | BlockNode::Root { .. });
+                if !content.is_empty() && (*spread || (joins_text && is_text)) {
+                    content.truncate(content.trim_end_matches('\n').len());
+                    content.push_str("\n\n");
+                }
+                joins_text = is_text
+                    || matches!(
+                        sub,
+                        BlockNode::Blockquote { .. }
+                            | BlockNode::Surface { .. }
+                            | BlockNode::Table(_)
+                    );
+                content.push_str(&source);
             } else {
                 // Text below a nested list stays below it, after a blank line:
                 // without one it would continue the last nested item.
@@ -1842,8 +1863,10 @@ fn list_selected_source(
                     if ix == 0 {
                         nested.push('\n');
                     }
-                    nested.push_str(&child_indent);
-                    nested.push_str(line);
+                    if !line.is_empty() {
+                        nested.push_str(&child_indent);
+                        nested.push_str(line);
+                    }
                     nested.push('\n');
                     below_text = true;
                 }
@@ -1874,8 +1897,10 @@ fn list_selected_source(
                 out.push('\n');
             }
             for line in lines {
-                out.push_str(&child_indent);
-                out.push_str(line);
+                if !line.is_empty() {
+                    out.push_str(&child_indent);
+                    out.push_str(line);
+                }
                 out.push('\n');
             }
         }
@@ -7140,7 +7165,7 @@ mod tests {
         };
         assert_eq!(
             loose_list.selected_text(SelectionFormat::Source),
-            "3. loose\n   continuation\n4. four\n"
+            "3. loose\n\n   continuation\n4. four\n"
         );
     }
 
@@ -7186,6 +7211,82 @@ mod tests {
             list.selected_text(SelectionFormat::Source),
             "- one\n  - nested\n- two\n"
         );
+    }
+
+    /// `document` with all its text selected, copied as Markdown.
+    fn copied(document: Result<crate::text::document::ParsedDocument, SharedString>) -> String {
+        fn select(block: &BlockNode) {
+            let select_all = |text: &Paragraph| set_paragraph_selection(text, 0..text.text().len());
+            match block {
+                BlockNode::Paragraph(paragraph) => select_all(paragraph),
+                BlockNode::Heading { children, .. } => select_all(children),
+                BlockNode::CodeBlock(code) => {
+                    let len = code.code().len();
+                    code.state.lock().unwrap().selection = Some((0..len).into());
+                }
+                BlockNode::Table(table) => table
+                    .children
+                    .iter()
+                    .flat_map(|row| &row.children)
+                    .for_each(|cell| select_all(&cell.children)),
+                BlockNode::Root { children, .. }
+                | BlockNode::Blockquote { children, .. }
+                | BlockNode::List { children, .. }
+                | BlockNode::ListItem { children, .. } => children.iter().for_each(select),
+                _ => panic!("unexpected block {block:?}"),
+            }
+        }
+        let document = document.unwrap();
+        document.blocks.iter().for_each(select);
+        document.blocks[0].selected_text(SelectionFormat::Source)
+    }
+
+    #[test]
+    fn list_selected_source_keeps_the_paragraphs_of_an_item_apart() {
+        use crate::text::format::markdown::parse;
+
+        for source in [
+            "1. Open the file.\n\n   It may take a moment.\n2. Save it.\n",
+            "- Run:\n\n  ```sh\n  make\n  ```\n\n  Then wait.\n",
+            // A tight item stays tight.
+            "- Run:\n  ```sh\n  make\n  ```\n  Then wait.\n",
+            "- # Title\n  Text\n  > Quote\n",
+        ] {
+            assert_eq!(copied(parse(source, &mut NodeContext::default())), source);
+        }
+        // Blank lines below a nested list hold no indentation either.
+        assert_eq!(
+            copied(parse(
+                "- a\n\n  - c\n\n  e\n\n  ```\n  x\n\n  y\n  ```\n",
+                &mut NodeContext::default()
+            )),
+            "- a\n  - c\n\n  e\n\n  ```\n  x\n\n  y\n  ```\n"
+        );
+    }
+
+    #[test]
+    fn list_selected_source_keeps_html_text_apart_from_the_block_above_it() {
+        for (item, markdown) in [
+            ("a<p>b</p>", "- a\n\n  b\n"),
+            ("a<blockquote>q</blockquote>b", "- a\n  > q\n\n  b\n"),
+            (
+                "<table><tr><td>x</td><td>y</td></tr></table>b",
+                "- | x | y |\n  | :-- | :-- |\n\n  b\n",
+            ),
+            // These end by themselves.
+            ("<h2>t</h2>b", "- ## t\n  b\n"),
+            ("<pre>x</pre>b", "- ```\n  x\n  ```\n  b\n"),
+        ] {
+            let html = format!("<ul><li>{item}</li></ul>");
+            assert_eq!(
+                copied(crate::text::format::html::parse(
+                    &html,
+                    &mut NodeContext::default()
+                )),
+                markdown,
+                "{html}"
+            );
+        }
     }
 
     #[test]
