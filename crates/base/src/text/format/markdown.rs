@@ -1794,11 +1794,11 @@ fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>
     }
 }
 
-/// How an HTML block leaves a `<div>` open for the blocks after it.
+/// How an HTML block leaves a `<div>` or `<center>` open for the blocks after it.
 enum HtmlBlockDiv {
-    /// Opens a `<div>` it does not close, with the alignment of its `align`.
+    /// Opens one it does not close, with its alignment.
     Open(Option<TextAlign>),
-    /// Is the `</div>` closing one.
+    /// Is the `</div>` or `</center>` closing one.
     Close,
 }
 
@@ -1808,16 +1808,24 @@ fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
     };
     let value = html.value.trim();
     let lower = value.to_ascii_lowercase();
-    if lower == "</div>" {
+    if lower == "</div>" || lower == "</center>" {
         return Some(HtmlBlockDiv::Close);
     }
-    if !lower.starts_with("<div") || lower.contains("</div") {
+    let is_center = lower.starts_with("<center");
+    let (open, close) = match is_center {
+        true => ("<center", "</center"),
+        false => ("<div", "</div"),
+    };
+    if !lower.starts_with(open) || lower.contains(close) {
         return None;
     }
     let tag_end = value.find('>')?;
-    let attrs = value[4..tag_end].trim_end_matches('/');
+    let attrs = value[open.len()..tag_end].trim_end_matches('/');
     if !attrs.is_empty() && !attrs.starts_with(char::is_whitespace) {
         return None;
+    }
+    if is_center {
+        return Some(HtmlBlockDiv::Open(Some(TextAlign::Center)));
     }
     let align = inline_html_attr(attrs, "align").and_then(|align| {
         match align.trim().to_ascii_lowercase().as_str() {
@@ -2244,6 +2252,12 @@ mod tests {
                 ("Subtitle".to_string(), center),
                 ("Body".to_string(), None),
             ]
+        );
+
+        let source = "<center>\n\n# Title\n\n</center>\n\nBody";
+        assert_eq!(
+            top_level_aligns(source),
+            vec![("Title".to_string(), center), ("Body".to_string(), None)]
         );
 
         // A `<div>` without `align` keeps the outer one.
