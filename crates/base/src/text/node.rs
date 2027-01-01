@@ -666,10 +666,14 @@ impl BlockNode {
         let mut text = String::new();
         match self {
             BlockNode::Root { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::container_text(children, kind);
                 if !block_text.is_empty() {
                     text.push_str(&block_text);
                     text.push('\n');
+                    // The element is apart from what follows it as well.
+                    if matches!(kind, BlockTextKind::SelectedSource) {
+                        text.push('\n');
+                    }
                 }
             }
             BlockNode::Paragraph(paragraph) => {
@@ -720,7 +724,7 @@ impl BlockNode {
                 text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::quoted_children_text(children, kind);
+                let block_text = Self::container_text(children, kind);
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -732,7 +736,7 @@ impl BlockNode {
                 }
             }
             BlockNode::Surface { name, children, .. } => {
-                let block_text = Self::quoted_children_text(children, kind);
+                let block_text = Self::container_text(children, kind);
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Quoted under its marker, as a blockquote's selection is
                     // quoted, so that it round-trips as the same surface.
@@ -822,9 +826,10 @@ impl BlockNode {
         text
     }
 
-    /// The text of the blocks inside a quote. Selected source keeps the blank
-    /// line between blocks, without which Markdown joins two paragraphs.
-    fn quoted_children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
+    /// The text of the blocks inside a quote or an HTML element. Selected source
+    /// keeps the blank line between blocks, without which Markdown joins two
+    /// paragraphs.
+    fn container_text(children: &[BlockNode], kind: BlockTextKind) -> String {
         if !matches!(kind, BlockTextKind::SelectedSource) {
             return Self::children_text(children, kind);
         }
@@ -7281,6 +7286,35 @@ mod tests {
             quote.selected_text(SelectionFormat::Source),
             "> first paragraph\n>\n> second paragraph\n"
         );
+    }
+
+    #[test]
+    fn html_selected_source_keeps_text_apart_from_the_block_after_it() {
+        fn select(block: &BlockNode) {
+            match block {
+                BlockNode::Root { children, .. } => children.iter().for_each(select),
+                BlockNode::Paragraph(paragraph) => {
+                    set_paragraph_selection(paragraph, 0..paragraph.text().len());
+                }
+                _ => panic!("unexpected block {block:?}"),
+            }
+        }
+        for (html, markdown) in [
+            (
+                "<div>To:<div>Ann</div></div><div>From:<div>Bob</div></div>",
+                "To:\n\nAnn\n\nFrom:\n\nBob",
+            ),
+            ("<p>one</p><p>two</p>three", "one\n\ntwo\n\nthree"),
+        ] {
+            let document =
+                crate::text::format::html::parse(html, &mut NodeContext::default()).unwrap();
+            document.blocks.iter().for_each(select);
+            assert_eq!(
+                document.selected_text(SelectionFormat::Source, None),
+                markdown,
+                "{html}"
+            );
+        }
     }
 
     #[test]
