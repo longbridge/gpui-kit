@@ -185,8 +185,10 @@ impl TableVisibleRange {
 
 /// Where a column resize started: the pointer's x at the press on the
 /// resize handle, and the column's width then.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ResizeOrigin {
+    /// Tells whether the column at the dragged index is still the same one.
+    key: SharedString,
     x: Pixels,
     width: Pixels,
 }
@@ -2946,6 +2948,12 @@ where
         cx.notify();
     }
 
+    /// The column at `col_ix` if it has `key`.
+    fn column_group(&self, col_ix: usize, key: &SharedString) -> Option<&ColGroup> {
+        let col_group = self.col_groups.get(col_ix)?;
+        (col_group.column.key == *key).then_some(col_group)
+    }
+
     fn move_column(
         &mut self,
         col_ix: usize,
@@ -3301,22 +3309,21 @@ where
                             if view.fitted_col == Some(ix) {
                                 return;
                             }
+                            let Some(origin) = view.resize_origin.clone() else {
+                                return;
+                            };
+                            // The column may have gone away during the drag.
+                            let Some(col_group) = view.column_group(ix, &origin.key).cloned()
+                            else {
+                                return;
+                            };
                             view.resizing_col = Some(ix);
-
-                            let col_group = view
-                                .col_groups
-                                .get(ix)
-                                .expect("BUG: invalid col index")
-                                .clone();
 
                             // The width at the press, plus how far the pointer
                             // has moved since. The column's left edge isn't a
                             // fixed point: it moves when the table scrolls,
                             // and the scroll offset clamps as the columns
                             // narrow.
-                            let Some(origin) = view.resize_origin else {
-                                return;
-                            };
                             view.resize_cols(
                                 ix,
                                 origin.width + (e.event.position.x - origin.x),
@@ -3338,6 +3345,7 @@ where
                 MouseButton::Left,
                 cx.listener(move |view, e: &MouseDownEvent, window, cx| {
                     view.resize_origin = view.col_groups.get(ix).map(|col_group| ResizeOrigin {
+                        key: col_group.column.key.clone(),
                         x: e.position.x,
                         width: col_group.width,
                     });
@@ -3579,6 +3587,7 @@ where
                         this.on_drag(
                             DragColumn {
                                 entity_id,
+                                key: col_group.column.key.clone(),
                                 col_ix,
                                 name,
                                 width: col_group.width,
@@ -3799,7 +3808,12 @@ where
                     return;
                 };
                 let to_ix = if drag.col_ix < gap { gap - 1 } else { gap };
-                table.move_column(drag.col_ix, to_ix, window, cx);
+                // The column, or the place for it, may have gone away meanwhile.
+                if table.column_group(drag.col_ix, &drag.key).is_some()
+                    && to_ix < table.col_groups.len()
+                {
+                    table.move_column(drag.col_ix, to_ix, window, cx);
+                }
             }))
             .when(has_row_header, |this| {
                 this.child(self.render_row_header_cell(0, true, cx))
@@ -7411,6 +7425,8 @@ mod tests {
         struct CellsDelegate {
             rows: usize,
             cols: usize,
+            /// The number in the key of the first column.
+            first_col: usize,
             /// Whether the first and the last column are fixed.
             has_fixed_cols: bool,
             has_draggable_content: bool,
@@ -7434,7 +7450,7 @@ mod tests {
                 self.rows
             }
             fn column(&self, col_ix: usize, _: &App) -> Column {
-                Column::new(format!("col-{col_ix}"), "")
+                Column::new(format!("col-{}", self.first_col + col_ix), "")
                     .width(60.)
                     .selectable(col_ix != 1)
                     .when(self.has_fixed_cols && col_ix == 0, |column| {
@@ -7523,6 +7539,7 @@ mod tests {
                     let delegate = CellsDelegate {
                         rows,
                         cols: 5,
+                        first_col: 0,
                         has_fixed_cols: false,
                         has_draggable_content: false,
                         has_selectable_text: false,
@@ -8035,6 +8052,100 @@ mod tests {
                     Modifiers::default(),
                 );
             }
+        }
+
+        /// New data may have fewer columns than the table had when the drag of
+        /// a column, or of its edge, started.
+        #[gpui::test]
+        fn a_header_drag_outlives_its_column(cx: &mut TestAppContext) {
+            let (table, _, cx) = open_table(cx, true);
+            let header_y = table.read_with(cx, |table, _| {
+                table.bounds.top() + table.header_band_height() / 2.
+            });
+            let bounds = |cx: &VisualTestContext, col_ix: usize| {
+                table.read_with(cx, |table, _| table.col_groups[col_ix].bounds)
+            };
+            let set_columns = |cx: &mut VisualTestContext, cols| {
+                table.update(cx, |table, cx| {
+                    table.delegate_mut().cols = cols;
+                    table.refresh(cx);
+                });
+                cx.run_until_parked();
+            };
+            let press = |cx: &mut VisualTestContext, x: Pixels| {
+                let position = point(x, header_y);
+                cx.simulate_mouse_move(position, None, Modifiers::default());
+                cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+            };
+            let move_to = |cx: &mut VisualTestContext, x: Pixels| {
+                let position = point(x, header_y);
+                cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+            };
+            let release = |cx: &mut VisualTestContext, x: Pixels| {
+                let position = point(x, header_y);
+                cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+            };
+
+            // The edge of the fourth column.
+            let edge = bounds(cx, 3).right() - px(1.);
+            let width = bounds(cx, 3).size.width;
+            press(cx, edge);
+            move_to(cx, edge - px(5.));
+            move_to(cx, edge - px(10.));
+            assert_eq!(bounds(cx, 3).size.width, width - px(10.));
+            set_columns(cx, 2);
+            move_to(cx, edge - px(20.));
+            release(cx, edge - px(20.));
+            table.read_with(cx, |table, _| assert_eq!(table.col_groups.len(), 2));
+
+            // The fourth column itself, over the gap before the first.
+            set_columns(cx, 5);
+            let start = bounds(cx, 3).center().x;
+            let first = bounds(cx, 0).left() + px(5.);
+            press(cx, start);
+            move_to(cx, start - px(10.));
+            move_to(cx, first);
+            table.read_with(cx, |table, _| assert_eq!(table.col_drag_gap, Some(0)));
+            set_columns(cx, 2);
+            release(cx, first);
+            table.read_with(cx, |table, _| assert_eq!(table.col_groups.len(), 2));
+
+            // The first column goes away, so the dragged one has a new index.
+            let drop_first = |cx: &mut VisualTestContext| {
+                table.update(cx, |table, cx| {
+                    table.delegate_mut().first_col = 1;
+                    table.delegate_mut().cols = 4;
+                    table.refresh(cx);
+                });
+                cx.run_until_parked();
+            };
+            let restore = |cx: &mut VisualTestContext| {
+                table.update(cx, |table, _| table.delegate_mut().first_col = 0);
+                set_columns(cx, 5);
+            };
+            restore(cx);
+            let edge = bounds(cx, 1).right() - px(1.);
+            press(cx, edge);
+            move_to(cx, edge - px(5.));
+            drop_first(cx);
+            let width = bounds(cx, 1).size.width;
+            move_to(cx, edge - px(10.));
+            release(cx, edge - px(10.));
+            assert_eq!(bounds(cx, 1).size.width, width, "another column");
+
+            restore(cx);
+            press(cx, start);
+            move_to(cx, start - px(10.));
+            move_to(cx, first);
+            drop_first(cx);
+            release(cx, first);
+            table.read_with(cx, |table, _| {
+                let keys = table.col_groups.iter().map(|group| &group.column.key);
+                assert_eq!(
+                    keys.collect::<Vec<_>>(),
+                    ["col-1", "col-2", "col-3", "col-4"]
+                );
+            });
         }
 
         #[gpui::test]
