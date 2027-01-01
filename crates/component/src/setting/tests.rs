@@ -1303,6 +1303,64 @@ fn without_the_search_field_the_state_focuses_the_pages(cx: &mut TestAppContext)
     assert_eq!(page_after("down enter", cx), 2);
 }
 
+/// A composition reaches the setting when it is committed. Until then the field
+/// shows it, rather than the setting's value, which does not have it yet.
+#[gpui::test]
+fn a_text_field_keeps_the_text_an_input_method_composes(cx: &mut TestAppContext) {
+    use crate::{WindowExt as _, input::AnyInputState};
+    use gpui::EntityInputHandler as _;
+
+    #[derive(Default)]
+    struct Name(gpui::SharedString);
+    impl gpui::Global for Name {}
+
+    cx.update(|cx| cx.set_global(Name("abcd".into())));
+    let item = SettingItem::new(
+        "Name",
+        SettingField::input(
+            |cx| cx.global::<Name>().0.clone(),
+            |value, cx| cx.global_mut::<Name>().0 = value,
+        ),
+    );
+    let page = SettingPage::new("General").group(SettingGroup::new().items([item]));
+    let (_, _, cx) = open_state_host(vec![page], None, cx);
+    let editor = cx.update(|window, _| {
+        gpui_base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|element| element.path().contains(&"item-0".into()))
+            .max_by_key(|element| element.path().len())
+            .unwrap()
+    });
+    cx.simulate_click(editor.bounds().center(), Modifiers::default());
+    cx.simulate_keystrokes("home right right");
+    draw(cx);
+
+    // What an input method does to the focused field, a frame apart.
+    let input = |cx: &mut VisualTestContext, text: &str, marked: bool| {
+        let text = cx.update(|window, cx| {
+            let Some(AnyInputState::Input(state)) = window.focused_input(cx) else {
+                panic!("the field is focused");
+            };
+            state.update(cx, |state, cx| {
+                if marked {
+                    state.replace_and_mark_text_in_range(None, text, None, window, cx);
+                } else {
+                    state.replace_text_in_range(None, text, window, cx);
+                }
+            });
+            state
+        });
+        cx.run_until_parked();
+        draw(cx);
+        text.read_with(cx, |state, _| state.value())
+    };
+    assert_eq!(input(cx, "n", true), "abncd");
+    assert_eq!(input(cx, "ni", true), "abnicd");
+    assert_eq!(cx.update(|_, cx| cx.global::<Name>().0.clone()), "abcd");
+    assert_eq!(input(cx, "你", false), "ab你cd");
+    assert_eq!(cx.update(|_, cx| cx.global::<Name>().0.clone()), "ab你cd");
+}
+
 #[gpui::test]
 fn search_ignores_spaces_around_the_query(cx: &mut TestAppContext) {
     let (host, cx) = setup(cx);
