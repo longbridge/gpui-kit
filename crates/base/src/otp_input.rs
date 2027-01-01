@@ -1,16 +1,33 @@
-use crate::{StyledExt as _, input::blink_cursor::BlinkCursor};
+use crate::{
+    StyledExt as _,
+    input::{Paste, blink_cursor::BlinkCursor, update_in_task_window},
+};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, Render, RenderOnce,
-    SharedString, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render,
+    RenderOnce, SharedString, StyleRefinement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _,
 };
+
+const CONTEXT: &str = "OtpInput";
+
+pub(crate) fn init(cx: &mut App) {
+    if cx.platform_info().is_mac() {
+        cx.bind_keys([KeyBinding::new("cmd-v", Paste, Some(CONTEXT))]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
+            KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
+        ]);
+    }
+}
 
 /// A semantic notification from a one-time-code state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OtpEvent {
-    /// The value changed through keyboard editing.
+    /// The value changed through keyboard editing or a paste.
     Change,
-    /// Keyboard editing filled the final cell.
+    /// Keyboard editing or a paste filled the final cell.
     Complete,
     Focus,
     Blur,
@@ -136,6 +153,10 @@ impl OtpState {
         };
         window.prevent_default();
         cx.stop_propagation();
+        self.commit_edit(value, cx);
+    }
+
+    fn commit_edit(&mut self, value: String, cx: &mut Context<Self>) {
         self.blink_cursor.update(cx, |cursor, cx| cursor.pause(cx));
         self.value = value.into();
         cx.emit(OtpEvent::Change);
@@ -143,6 +164,53 @@ impl OtpState {
             cx.emit(OtpEvent::Complete);
         }
         cx.notify();
+    }
+
+    /// The value after `text` is pasted: its digits, without what separates or
+    /// surrounds them, as in `123-456`. A whole code replaces the value, and a
+    /// part of one goes after it. `None` when that changes nothing.
+    fn paste_value(value: &str, text: &str, length: usize) -> Option<String> {
+        let digits: Vec<char> = text.chars().filter_map(Self::to_digit_char).collect();
+        let kept = if digits.len() < length { value } else { "" };
+        let pasted: String = kept.chars().chain(digits).take(length).collect();
+        // A value set by the application can be longer than the cells.
+        (pasted.chars().count() > kept.chars().count() && pasted != value).then_some(pasted)
+    }
+
+    fn insert_pasted(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(value) = Self::paste_value(&self.value, text, self.length) {
+            self.commit_edit(value, cx);
+        }
+    }
+
+    fn on_paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(clipboard) = cx.read_from_clipboard() {
+            if let Some(text) = clipboard.text() {
+                self.insert_pasted(&text, cx);
+            }
+            return;
+        }
+        // On the web only the asynchronous read works, as in the text inputs.
+        // It can wait for a permission prompt, so drop it if the code was edited
+        // or has lost focus meanwhile.
+        let read = cx.read_from_clipboard_async();
+        let value = self.value.clone();
+        cx.spawn_in(window, async move |this, cx| match read.await {
+            Ok(Some(clipboard)) => {
+                update_in_task_window(&this, cx, |this, window, cx| {
+                    if let Some(text) = clipboard.text()
+                        && this.focus_handle.is_focused(window)
+                        && this.value == value
+                    {
+                        this.insert_pasted(&text, cx);
+                    }
+                })
+                .ok();
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!("failed to read the clipboard for paste: {error}"),
+        })
+        .detach();
     }
 
     fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -206,9 +274,11 @@ impl RenderOnce for OtpInput {
         let focus_handle = state.read(cx).focus_handle.clone();
         div()
             .id(("base-otp-input", state.entity_id()))
+            .key_context(CONTEXT)
             .track_focus(&focus_handle.tab_stop(!self.disabled))
             .when(!self.disabled, |this| {
                 this.on_key_down(window.listener_for(&state, OtpState::on_key_down))
+                    .on_action(window.listener_for(&state, OtpState::on_paste))
             })
             .children(self.children)
             .refine_style(&self.style)
@@ -232,6 +302,64 @@ mod tests {
         );
         assert_eq!(OtpState::edit_value("1234", "5", None, 4), None);
         assert_eq!(OtpState::edit_value("12", "left", None, 4), None);
+    }
+
+    #[test]
+    fn pasting_takes_the_digits_and_fills_the_cells() {
+        let paste = |value, text| OtpState::paste_value(value, text, 6);
+        assert_eq!(paste("", "123456").as_deref(), Some("123456"));
+        assert_eq!(paste("", " 123-456\n").as_deref(), Some("123456"));
+        // A whole code replaces what was typed, a part goes after it.
+        assert_eq!(paste("99", "123456").as_deref(), Some("123456"));
+        assert_eq!(paste("99", "12").as_deref(), Some("9912"));
+        assert_eq!(paste("9999", "123").as_deref(), Some("999912"));
+        // Nothing to change.
+        assert_eq!(paste("12", "abc"), None);
+        assert_eq!(paste("999999", "12"), None);
+        assert_eq!(paste("123456", "123456"), None);
+        assert_eq!(paste("token-over-length", "12"), None);
+    }
+
+    #[gpui::test]
+    fn the_paste_shortcut_completes_the_code_unless_disabled(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (fields, cx) = cx.add_window_view(|window, cx| Fields {
+            otp: cx.new(|cx| OtpState::new(6, window, cx).default_value("9")),
+            disabled: true,
+            next: cx.focus_handle(),
+        });
+        let otp = fields.read_with(cx, |fields, _| fields.otp.clone());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            otp.update(cx, |otp, cx| otp.focus(window, cx));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("123 456".into()));
+            cx.subscribe(&otp, {
+                let events = events.clone();
+                move |_, event: &OtpEvent, _| events.borrow_mut().push(*event)
+            })
+        });
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+
+        cx.simulate_keystrokes(shortcut);
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "9");
+
+        fields.update(cx, |fields, cx| {
+            fields.disabled = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            otp.update(cx, |otp, cx| otp.focus(window, cx));
+        });
+        events.borrow_mut().clear();
+        cx.simulate_keystrokes(shortcut);
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "123456");
+        assert_eq!(*events.borrow(), [OtpEvent::Change, OtpEvent::Complete]);
     }
 
     #[test]
