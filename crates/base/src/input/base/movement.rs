@@ -515,9 +515,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_all_cursors(
             move |s, sel| {
                 let offset = if mirrored {
-                    s.next_end_of_word_at(sel.cursor_offset())
+                    s.visible_word_end_after(sel.cursor_offset())
                 } else {
-                    s.previous_start_of_word_at(sel.cursor_offset())
+                    s.visible_word_start_before(sel.cursor_offset())
                 };
                 (offset, s.preferred_column_for(offset), false)
             },
@@ -537,9 +537,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_all_cursors(
             move |s, sel| {
                 let offset = if mirrored {
-                    s.previous_start_of_word_at(sel.cursor_offset())
+                    s.visible_word_start_before(sel.cursor_offset())
                 } else {
-                    s.next_end_of_word_at(sel.cursor_offset())
+                    s.visible_word_end_after(sel.cursor_offset())
                 };
                 (offset, s.preferred_column_for(offset), false)
             },
