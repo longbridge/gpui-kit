@@ -15331,6 +15331,60 @@ mod tests {
         assert_cursors(&mut cx, &view.input, "one x|\none x|");
     }
 
+    #[gpui::test]
+    fn test_down_and_up_from_the_end_of_a_wrapped_row_reach_the_end_of_the_next(
+        cx: &mut TestAppContext,
+    ) {
+        struct Panel(Entity<EditorState>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(crate::input::Editor::new(&self.0))
+            }
+        }
+        cx.update(crate::init);
+        let mut input = None;
+        let window = cx.open_window(size(px(300.), px(400.)), |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = EditorState::new(window, cx);
+                state.set_soft_wrap(true, window, cx);
+                state.set_value("x".repeat(600), window, cx);
+                state
+            });
+            input = Some(state.clone());
+            Panel(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+        cx.run_until_parked();
+        let rows = input.read_with(&cx, |state, _| {
+            state.display_map.line(0).unwrap().wrapped_lines.clone()
+        });
+        assert!(rows.len() > 3);
+
+        for (from, key, to) in [(0, "down", 1), (1, "down", 2), (2, "up", 1)] {
+            input.update(&mut cx, |state, cx| {
+                let start = rows[from].start;
+                state.set_selected_range(start..start, cx);
+            });
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| state.end(&MoveEnd, window, cx));
+            });
+            assert_eq!(
+                input.read_with(&cx, |state, _| state.cursor()),
+                rows[from].end
+            );
+            cx.simulate_keystrokes(key);
+            input.read_with(&cx, |state, _| {
+                assert_eq!(
+                    (state.cursor(), state.cursor_line_end_affinity),
+                    (rows[to].end, true),
+                    "{key} from the end of row {from}"
+                );
+            });
+        }
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn test_multi_cursor_horizontal_selection_dispatch(cx: &mut TestAppContext) {
