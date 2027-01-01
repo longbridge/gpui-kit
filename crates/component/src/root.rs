@@ -848,14 +848,31 @@ impl WindowState {
         // it anyway would leave a handle that is no longer rendered, and every
         // key event dispatched from it is dropped; fall back to the overlay
         // that is still open, if any, or to nothing.
-        let previous_handle = self
-            .active_sheet
+        let sheet = self.active_sheet.take();
+        let previous_handle = sheet
             .as_ref()
             .and_then(|s| s.previous_focused_handle.as_ref())
             .and_then(|h| h.upgrade())
             .filter(|h| h.is_rendered(window));
-        self.active_sheet = None;
-        if let Some(previous_handle) = previous_handle {
+        if let Some(sheet) = sheet
+            && let Some(dialog) = self.active_dialogs.iter_mut().find(|d| !d.closing)
+        {
+            // A dialog stays open above the sheet and keeps the focus. One that
+            // was opened from the sheet returns it to where the sheet would.
+            let opener = dialog.previous_focused_handle.as_ref();
+            if opener
+                .and_then(|h| h.upgrade())
+                .is_none_or(|opener| sheet.focus_handle.contains(&opener, window))
+            {
+                dialog.previous_focused_handle = sheet.previous_focused_handle;
+            }
+            if let Some(container) = self.modal_focus_container().cloned()
+                && !container.contains_focused(window, cx)
+            {
+                let target = previous_handle.filter(|h| container.contains(h, window));
+                window.focus(target.as_ref().unwrap_or(&container), cx);
+            }
+        } else if let Some(previous_handle) = previous_handle {
             window.focus(&previous_handle, cx);
         } else if let Some(container) = self.modal_focus_container().cloned() {
             window.focus(&container, cx);
