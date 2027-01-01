@@ -526,8 +526,7 @@ impl Render for SidebarStory {
                                     "Google Inc.",
                                     Box::new(SelectCompany(SharedString::from("google"))),
                                 )
-                            })
-                            .trigger_style(StyleRefinement::default().w_full()),
+                            }),
                     )
                     .child(
                         SidebarGroup::new("Platform").child(SidebarMenu::new().children(
@@ -652,8 +651,7 @@ impl Render for SidebarStory {
                                     "Sign Out",
                                     Box::new(SelectCompany(SharedString::from("sign-out"))),
                                 )
-                            })
-                            .trigger_style(StyleRefinement::default().w_full()),
+                            }),
                     ),
             )
             .child(

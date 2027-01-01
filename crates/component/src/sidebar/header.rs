@@ -1,11 +1,14 @@
 use gpui::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce, StyleRefinement,
-    Styled, div, prelude::FluentBuilder as _,
+    Anchor, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use gpui_base::LogicalStyledExt as _;
 
-use crate::{ActiveTheme as _, Collapsible, Selectable, StyledExt, menu::DropdownMenu};
+use crate::{
+    ActiveTheme as _, Collapsible, Selectable, StyledExt,
+    menu::{DropdownMenu, DropdownMenuPopover, PopupMenu},
+};
 
 /// Header for the [`super::Sidebar`]
 #[derive(IntoElement)]
@@ -76,7 +79,16 @@ impl InteractiveElement for SidebarHeader {
     }
 }
 
-impl DropdownMenu for SidebarHeader {}
+impl DropdownMenu for SidebarHeader {
+    fn dropdown_menu_with_anchor(
+        mut self,
+        anchor: impl Into<Anchor>,
+        f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> DropdownMenuPopover<Self> {
+        let id = self.interactivity().element_id.clone();
+        DropdownMenuPopover::new(id.unwrap_or(0.into()), anchor, self, f).fill_width()
+    }
+}
 
 impl RenderOnce for SidebarHeader {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
