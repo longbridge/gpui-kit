@@ -110,7 +110,7 @@ Input::new(&input).disabled(true)
 
 ### 只读态
 
-与 `disabled` 不同，只读输入框保持正常外观，仍然可以聚焦、选中和复制，只是拒绝用户对内容的修改。
+与 `disabled` 不同，只读输入框保持正常外观，仍然可以聚焦、选中和复制，只是拒绝用户对内容的修改，也不显示光标。
 
 ```rust
 Input::new(&input).readonly(true)
