@@ -1,4 +1,11 @@
-//! Keeps the application from becoming the active application on macOS.
+//! Keeps a driven application from taking focus.
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::application;
+#[cfg(windows)]
+pub(crate) use windows::set_background;
 
 /// While in the background the application cannot be activated, so
 /// `cx.activate(true)` and `window.activate_window()` neither raise it nor
@@ -32,5 +39,5 @@ pub(crate) fn set_background(background: bool) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn set_background(_: bool) {}

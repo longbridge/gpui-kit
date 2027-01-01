@@ -13,8 +13,8 @@ elements by label, role or [`ElementId`](./element_id), and saves screenshots
 and recordings. A person or a coding agent can use it to check a UI change in
 the real application, at the size and theme the user sees.
 
-The driver does not move the system pointer. On macOS it also keeps the
-application in the background, so you can keep working in another application
+The driver does not move the system pointer. On macOS and Windows it also
+blocks activation requests so you can keep working in another application
 while a script runs.
 
 Elements are found through the same observation as
@@ -196,20 +196,25 @@ reached by coordinates.
 
 ## Windows and the foreground
 
-On macOS the driver keeps the application from becoming active. Requests such
-as `cx.activate(true)` and `window.activate_window()` neither bring the
-application forward nor take keyboard focus from the application you are
-using. Input still reaches the driven window. Set
-`GPUI_KIT_DRIVER_FOREGROUND=1`, or send `foreground on`, to restore normal
-activation.
+On macOS and Windows the driver ignores `cx.activate(true)` and
+`window.activate_window()` by default. Driver input still reaches the window.
+Set `GPUI_KIT_DRIVER_FOREGROUND=1` or send `foreground on` to allow activation
+again. Send `foreground off` to block subsequent requests.
 
-`GPUI_KIT_DRIVER_SIZE=1200x800` fixes the size of new windows, so screenshots
-are comparable between runs.
+On Windows, start the app with `gpui_kit::application()`. New windows open
+without taking focus and keep the app's `show` setting. A hidden window stays
+hidden when the app asks to activate it. You can still click a visible window
+to give it focus.
+
+`GPUI_KIT_DRIVER_SIZE=1200x800` sets the requested size for new windows.
+On Windows, GPUI 0.3.0 can return a 1×1 screenshot for a window opened with
+`show: false`. Send `resize 1200 800` first to give the window a usable size
+without showing it.
 
 A window that is hidden or covered receives no frames from the system. The
 driver then completes frames itself, so input, `wait`, screenshots and
-recordings keep working. In the default background mode a window may not
-appear on screen at all, or count as covered. To watch it, set
+recordings keep working. On macOS a background window may stay off screen
+or count as covered. To watch it, set
 `GPUI_KIT_DRIVER_FOREGROUND=1`, which lets the application become active.
 
 ## Refuse driver input to a window
@@ -258,7 +263,7 @@ windows that call it, but they can still be queried and captured.
 | Input, `find`, windows | Yes | Yes | Yes |
 | Screenshots and recordings | Yes (Metal) | Yes (WGPU) | Yes (Direct3D 11) |
 | `socket:` transport | Yes | Yes | Yes (named pipe) |
-| Keeping the application in the background | Yes | No | No |
+| Blocking activation requests | Yes | No | Yes |
 
 ## Limitations
 
@@ -268,8 +273,9 @@ windows that call it, but they can still be queried and captured.
 - Moving the real pointer over a driven window still produces hover events.
 - A window that never becomes active shows its inactive appearance, for
   example in focus rings that depend on `window.is_window_active()`.
-- Keeping the application in the background works only on macOS. On Linux
-  and Windows, `cx.activate(true)` still brings the window forward.
+- On Linux the driver does not block activation. On Windows a custom platform
+  passed to `Application::with_platform` or a direct call to Win32 bypasses
+  the driver's activation policy.
 - Only windows opened with `gpui_kit::open_window` are driven. A window opened
   with `cx.open_window` directly is not listed by `windows`.
 - `appearance` needs Kit's `component` feature, which owns the theme.

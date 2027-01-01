@@ -45,6 +45,11 @@ impl Build {
     }
 }
 
+pub(crate) fn from_env() -> Launch {
+    let mode = std::env::var(MODE_VARIABLE).ok();
+    launch(Build::CURRENT, mode.as_deref())
+}
+
 /// All three conditions must hold: the `driver` feature, a debug build or the
 /// `driver-in-release` feature, and `GPUI_KIT_DRIVER` naming a transport.
 pub(crate) fn launch(build: Build, mode: Option<&str>) -> Launch {

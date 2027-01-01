@@ -17,9 +17,8 @@ while Kit depends on it. `gpui-base`, `gpui-component` and GPUI are unchanged.
 with a Checkbox, two Buttons and a Label per row, observation adds about
 5–15% to mean frame time in debug builds and nothing measurable to p95.
 
-With the feature off there is no driver code and none of its dependencies
-(`anyhow`, `image`, `serde_json`, `smol`, `objc2`, `objc2-app-kit`, `windows`). CI checks
-this with `cargo tree`.
+With the feature off, Kit compiles no driver code and takes no direct
+dependencies for it. CI checks this with `cargo tree`.
 
 ## Modules
 
@@ -32,7 +31,7 @@ this with `cargo tree`.
 | `session` | Executes a parsed command against a window on the main thread. Owns the window list, target, click counter and held button. |
 | `runtime` | Transport threads, the main-thread serve loop, frame settling, recording and quit. |
 | `record` | Fixed-rate timeline over captured frames and the `ffmpeg` encoder. |
-| `activation` | macOS activation policy. |
+| `activation` | macOS application policy and Windows activation requests. |
 | `pipe` | The Windows transport: a named pipe named after the path, restricted to the current user. |
 
 `Session::execute` runs one line synchronously and completes frames itself.
@@ -82,6 +81,17 @@ not activate the application: `NSApp.isActive` stays false, no window becomes
 key, and `window.is_window_active()` is false. Entering the background records
 the current policy, and leaving it (`foreground on`) restores that policy
 rather than `Regular`, so an `Accessory` application gets no Dock icon.
+
+On Windows, `gpui_kit::application()` wraps the GPUI platform when the driver
+is requested. Once the driver starts, the platform opens background windows
+with `focus: false` and leaves `show` alone. Both `Platform::activate` and
+`PlatformWindow::activate` check the current policy on the UI thread, so
+`foreground on` and `foreground off` apply to existing windows too. Blocking
+the request before it reaches GPUI also avoids the synthetic Alt press in
+the Windows backend of GPUI 0.3.0. `PlatformWindow::resize` activates the
+window there as well, so in the background Kit resizes it itself with
+`SWP_NOACTIVATE`. An application that calls `zoom_window()` still activates
+its window: Win32 has no way to maximize without activating.
 
 GPUI's focus and key dispatch do not depend on the key window, so clicking an
 Input focuses it and typed text and key bindings reach it. Styles that read
@@ -147,9 +157,10 @@ default pipes raw RGBA to `ffmpeg`.
 | Executor against headless windows | `crates/kit/tests/integration/driver.rs` | Same |
 | Screenshots, resize, appearance and recording with the real renderer | `crates/kit/tests/driver_rendering.rs` | `--test driver_rendering`, macOS and Linux CI |
 | A real application in a child process: pointer, frontmost application, activation, typing while inactive, covered capture, resize | `crates/kit/tests/driver_native.rs` | Manually, `--test driver_native` on macOS |
+| Hidden window activation, initial focus and foreground overrides on a private desktop | `crates/kit/tests/driver_native/windows.rs` | Manually, `--test driver_native` on Windows |
 | Driver stays off without debug assertions, and starts with `driver-in-release` | `crates/kit/examples/driver_smoke.rs` | macOS CI |
 
-`driver_native` checks that the pointer did not move only when the hardware
+On macOS, `driver_native` checks that the pointer did not move only when the hardware
 did not move it during the run, using the HID system's last pointer event
 time, so it can run on a machine in use.
 
@@ -160,4 +171,4 @@ equivalents, input method composition, native menus and WebView content are
 outside the driver. Real pointer movement over a driven window still produces
 hover events. Screenshots and recordings use `render_to_image`, which GPUI
 implements with Metal on macOS, WGPU on Linux and Direct3D 11 on Windows.
-On Windows background mode has no effect.
+On Windows, a custom platform or direct calls to Win32 can bypass the driver.

@@ -2,7 +2,7 @@
 use super::{
     activation,
     command::{VideoFormat, is_blank, parse_line},
-    launch::{Build, FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set, launch},
+    launch::{self, FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set},
     record::{FfmpegEncoder, Recording, RecordingSummary},
     reply::{Reply, error_line, is_error_line},
     session::{After, Session, pump_window},
@@ -64,8 +64,7 @@ pub(crate) fn start_once(cx: &mut App) {
     if CHECKED.with(|checked| checked.replace(true)) {
         return;
     }
-    let mode = std::env::var(MODE_VARIABLE).ok();
-    match launch(Build::CURRENT, mode.as_deref()) {
+    match launch::from_env() {
         Launch::Disabled => {}
         Launch::Refused => eprintln!(
             "gpui-kit driver: {MODE_VARIABLE} is ignored outside debug builds; \
