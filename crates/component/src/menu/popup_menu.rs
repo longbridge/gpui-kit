@@ -1516,16 +1516,16 @@ impl PopupMenu {
         return false;
     }
 
+    /// Returns whether an item of the submenu was selected. A submenu that only
+    /// shows beside its item leaves the key to others.
     fn _unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(active_submenu) = self.active_submenu() {
-            active_submenu.update(cx, |view, cx| {
-                view.selected_index = None;
-                cx.notify();
-            });
-            return true;
-        }
-
-        return false;
+        let Some(active_submenu) = self.active_submenu() else {
+            return false;
+        };
+        active_submenu.update(cx, |view, cx| {
+            cx.notify();
+            view.selected_index.take().is_some()
+        })
     }
 
     fn _focus_parent_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
