@@ -547,6 +547,111 @@ mod tests {
         assert_eq!(a11y_dialogs(cx), [Some("Inspector".to_string())]);
     }
 
+    /// A sheet can close under a dialog, as when saving in the background ends.
+    /// The dialog keeps the focus, and gives it back to the page afterwards.
+    #[gpui::test]
+    fn closing_a_sheet_leaves_the_focus_in_a_dialog_above_it(cx: &mut TestAppContext) {
+        use gpui::FocusHandle;
+
+        struct Host {
+            opener: FocusHandle,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let opener = div().id("opener").track_focus(&self.opener);
+                div().size_full().child(opener.size(px(40.)))
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let opener = cx.update(|cx| cx.focus_handle());
+        let in_sheet = cx.update(|cx| cx.focus_handle());
+        let (_, cx) = cx.add_window_view({
+            let opener = opener.clone();
+            move |window, cx| crate::Root::new(cx.new(|_| Host { opener }), window, cx)
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        cx.update(|window, cx| opener.focus(window, cx));
+        draw(cx);
+
+        open(cx, {
+            let in_sheet = in_sheet.clone();
+            move |sheet, _, _| {
+                let control = div().id("in-sheet").track_focus(&in_sheet);
+                sheet.child(control.size(px(40.)))
+            }
+        });
+        cx.update(|window, cx| in_sheet.focus(window, cx));
+        draw(cx);
+        cx.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog.child("Sure?")));
+        draw(cx);
+
+        cx.update(|window, cx| window.close_sheet(cx));
+        draw(cx);
+        cx.update(|window, _| assert!(!opener.is_focused(window), "behind the dialog"));
+        cx.simulate_keystrokes("escape");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx), "Escape reaches the dialog");
+            assert!(opener.is_focused(window));
+        });
+    }
+
+    /// A sheet opened from a dialog gives the focus back to the dialog. The
+    /// dialog does not return it there itself when it closes: the control is gone.
+    #[gpui::test]
+    fn a_dialog_does_not_return_the_focus_into_itself(cx: &mut TestAppContext) {
+        let (cx, _) = window(cx);
+        // The focus returns after the exit transition, which needs one.
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(false);
+            window.blur(cx);
+        });
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(400));
+            }
+            cx.run_until_parked();
+        };
+        let in_dialog = cx.update(|_, cx| cx.focus_handle());
+        cx.update(|window, cx| {
+            let in_dialog = in_dialog.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let control = div().id("in-dialog").track_focus(&in_dialog);
+                dialog.child(control.size(px(40.)))
+            });
+        });
+        settle(cx);
+        cx.update(|window, cx| in_dialog.focus(window, cx));
+        settle(cx);
+
+        open(cx, |sheet, _, _| sheet.child("Details"));
+        settle(cx);
+        cx.update(|window, cx| window.close_sheet(cx));
+        settle(cx);
+        cx.update(|window, _| assert!(in_dialog.is_focused(window)));
+
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            assert!(window.focused(cx).is_none(), "the dialog is gone");
+        });
+    }
+
     /// Closing a sheet gives focus back to what had it before, but only while
     /// that element is still rendered. A trigger removed in the meantime must
     /// not keep focus: a handle outside the tree drops every key event.
