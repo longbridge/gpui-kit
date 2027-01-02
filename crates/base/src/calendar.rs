@@ -116,12 +116,10 @@ impl Matcher {
     pub fn custom<F: Fn(&civil::Date) -> bool + Send + Sync + 'static>(f: F) -> Self {
         Self::Custom(Box::new(f))
     }
+    /// Checks the selected day or either present endpoint of a range.
     pub fn is_match(&self, date: &Date) -> bool {
-        match date {
-            Date::Single(Some(v)) => self.matched(v),
-            Date::Range(Some(a), Some(b)) => self.matched(a) || self.matched(b),
-            _ => false,
-        }
+        date.start().is_some_and(|day| self.matched(&day))
+            || date.end().is_some_and(|day| self.matched(&day))
     }
     pub fn matched(&self, date: &civil::Date) -> bool {
         match self {
@@ -277,13 +275,6 @@ impl CalendarState {
             .is_none_or(|m| !m.is_match(date))
     }
     pub fn select_date(&mut self, value: civil::Date) -> bool {
-        if self
-            .disabled_matcher
-            .as_ref()
-            .is_some_and(|m| m.matched(&value))
-        {
-            return false;
-        }
         let next = match self.date {
             Date::Single(_) => Date::Single(Some(value)),
             Date::Range(None, None) | Date::Range(None, Some(_)) => Date::Range(Some(value), None),
@@ -294,10 +285,11 @@ impl CalendarState {
                 Date::Range(Some(value), None)
             }
         };
-        if self.accepts(&next) {
-            self.date = next;
-            self.focus_day(value);
+        if !self.accepts(&next) {
+            return false;
         }
+        self.date = next;
+        self.focus_day(value);
         self.date.is_complete()
     }
     /// Activates a day item and emits [`CalendarEvent::Selected`] once the
@@ -1332,6 +1324,27 @@ mod tests {
         s.update(cx, |s, _| assert!(!s.select_date(a)));
         assert_eq!(s.read_with(cx, |s, _| s.date()), Date::Range(Some(a), None));
     }
+    #[gpui::test]
+    fn a_partial_range_cannot_start_or_end_on_a_disabled_day(cx: &mut gpui::TestAppContext) {
+        let enabled = civil::date(2025, 1, 31);
+        let disabled = civil::date(2025, 2, 1);
+        let empty = Date::Range(None, None);
+        let calendar = state(cx, empty);
+        calendar.update(cx, |calendar, _| {
+            calendar.set_disabled_matcher_shared(Some(Rc::new(Matcher::custom(move |day| {
+                *day == disabled
+            }))));
+            let partial = Date::Range(Some(enabled), None);
+            assert!(calendar.apply_date(partial));
+            assert!(!calendar.apply_date(Date::Range(Some(disabled), None)));
+            assert!(!calendar.apply_date(Date::Range(None, Some(disabled))));
+            assert_eq!(calendar.date(), partial);
+            assert_eq!(calendar.current_month(), 1);
+            assert!(calendar.apply_date(Date::Range(None, Some(enabled))));
+            assert!(calendar.apply_date(empty));
+        });
+    }
+
     #[gpui::test]
     fn disabled_date_is_rejected(cx: &mut gpui::TestAppContext) {
         let s = state(cx, Date::Single(None));
