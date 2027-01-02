@@ -491,7 +491,8 @@ pub struct HighlightThemeStyle {
     pub editor_gutter_background: Option<Hsla>,
     #[serde(flatten)]
     pub status: StatusColors,
-    #[serde(rename = "syntax")]
+    #[serde(deserialize_with = "super::deserialize_syntax")]
+    #[schemars(with = "SyntaxColors")]
     pub syntax: SyntaxColors,
 }
 
