@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     sync::Arc,
 };
@@ -216,21 +216,21 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     // Every block first: the math goes to plugins, and one that panics drops
     // them all.
     if let Some(blocks) = root.children_mut() {
-        let mut definitions = String::new();
+        let mut labels = HashSet::new();
         let mut with_math = Vec::new();
         for (ix, block) in blocks.iter_mut().enumerate() {
             if flatten_too_deep_block(block, source) {
                 with_math.push(ix);
             }
         }
-        if !with_math.is_empty() {
+        if !with_math.is_empty() && source.contains("]:") {
             blocks
                 .iter()
-                .for_each(|block| push_definitions(block, &mut definitions));
+                .for_each(|block| collect_labels(block, &mut labels));
         }
         for ix in with_math {
             if let Some(children) = blocks[ix].children_mut()
-                && flatten_unclaimed_math(children, source, &definitions, &prose, cx)
+                && flatten_unclaimed_math(children, source, &labels, &prose, cx)
             {
                 // The markup inside the math now nests in what is around it.
                 flatten_too_deep_block(&mut blocks[ix], source);
@@ -240,21 +240,56 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     Ok(ast_to_document(source, root, cx))
 }
 
-/// Writes a definition with no content for each link and footnote that `node`
-/// defines: a reference only parses as one where its label is defined.
-fn push_definitions(node: &Node, definitions: &mut String) {
-    let (mark, label) = match node {
-        Node::Definition(definition) => ("", definition.identifier.as_str()),
-        Node::FootnoteDefinition(definition) => ("^", definition.identifier.as_str()),
-        _ => ("", ""),
-    };
-    // The identifier, since a label has lost the escapes it was written with.
-    if !label.is_empty() {
-        definitions.push_str(&format!("\n\n[{mark}{label}]: x"));
+/// The labels of the links and footnotes that `node` defines, a footnote's
+/// with its `^`.
+fn collect_labels(node: &Node, labels: &mut HashSet<String>) {
+    match node {
+        Node::Definition(definition) => {
+            labels.insert(label_key(&definition.identifier));
+        }
+        Node::FootnoteDefinition(definition) => {
+            labels.insert(label_key(&format!("^{}", definition.identifier)));
+        }
+        _ => {}
     }
     for child in node.children().into_iter().flatten() {
-        push_definitions(child, definitions);
+        collect_labels(child, labels);
     }
+}
+
+/// What a label is looked up by: its case does not count, nor does its white
+/// space, which the parser takes out of an identifier in part.
+fn label_key(label: &str) -> String {
+    let label: String = label.split_ascii_whitespace().collect();
+    label.to_lowercase().to_uppercase().to_lowercase()
+}
+
+/// A definition with no content for each label in `literal` that is one of
+/// `labels`: a reference only parses as one where its label is defined. Only
+/// those, since there can be as many definitions as there is math.
+fn definitions_for(literal: &str, labels: &HashSet<String>) -> String {
+    let mut definitions = String::new();
+    if labels.is_empty() {
+        return definitions;
+    }
+    let mut start = None;
+    let mut escaped = false;
+    for (ix, byte) in literal.bytes().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'[' => start = Some(ix + 1),
+            b']' => {
+                if let Some(start) = start.take()
+                    && labels.contains(&label_key(&literal[start..ix]))
+                {
+                    definitions.push_str(&format!("\n\n[{}]: x", &literal[start..ix]));
+                }
+            }
+            _ => {}
+        }
+    }
+    definitions
 }
 
 /// Math parsing is on by default, so prose that merely contains two dollar
@@ -269,7 +304,7 @@ fn push_definitions(node: &Node, definitions: &mut String) {
 fn flatten_unclaimed_math(
     children: &mut Vec<Node>,
     source: &str,
-    definitions: &str,
+    labels: &HashSet<String>,
     options: &ParseOptions,
     cx: &NodeContext,
 ) -> bool {
@@ -286,7 +321,7 @@ fn flatten_unclaimed_math(
                 {
                     None
                 } else {
-                    reparse_as_prose(&children[ix], source, definitions, options)
+                    reparse_as_prose(&children[ix], source, labels, options)
                 }
             }
             _ => None,
@@ -301,7 +336,7 @@ fn flatten_unclaimed_math(
         if let Some(children) = children[ix].children_mut()
             && !children.is_empty()
         {
-            spliced |= flatten_unclaimed_math(children, source, definitions, options, cx);
+            spliced |= flatten_unclaimed_math(children, source, labels, options, cx);
         }
         ix += 1;
     }
@@ -311,7 +346,7 @@ fn flatten_unclaimed_math(
 fn reparse_as_prose(
     node: &Node,
     source: &str,
-    definitions: &str,
+    labels: &HashSet<String>,
     options: &ParseOptions,
 ) -> Option<Vec<Node>> {
     let position = node.position()?.clone();
@@ -319,9 +354,9 @@ fn reparse_as_prose(
     if !may_hold_inline_markup(literal) {
         return None;
     }
-    let with_definitions = match definitions {
+    let definitions = definitions_for(literal, labels);
+    let with_definitions = match definitions.as_str() {
         "" => Cow::Borrowed(literal),
-        _ if !literal.contains('[') => Cow::Borrowed(literal),
         _ => Cow::Owned(format!("{literal}{definitions}")),
     };
     let Some(Ok(Node::Root(mut root))) = to_mdast(&with_definitions, options) else {
@@ -3841,6 +3876,32 @@ mod tests {
             ]
             .map(|(text, url)| (text.to_string(), url.to_string()))
         );
+
+        let source = "It cost $5 ([the big Report]) then, $10 now.\n\n\
+                      [The big  report]: https://example.com/1";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(
+            links(paragraph),
+            [(
+                "the big Report".to_string(),
+                "https://example.com/1".to_string()
+            )]
+        );
+    }
+
+    /// Each pair of amounts is parsed with the definitions it refers to, not
+    /// with all of them.
+    #[test]
+    fn only_the_definitions_referred_to_go_with_dollar_amounts() {
+        let labels = ["a", "b", "^1", "c\\]"].map(label_key).into();
+        assert_eq!(
+            definitions_for("$5 [x][A], [b [c]], \\[a], [^1] and $", &labels),
+            "\n\n[A]: x\n\n[^1]: x"
+        );
+        assert_eq!(definitions_for("$5 [c\\]] and $", &labels), "\n\n[c\\]]: x");
     }
 
     #[test]
