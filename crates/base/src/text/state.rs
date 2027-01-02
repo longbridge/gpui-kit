@@ -1567,6 +1567,13 @@ impl Render for TextViewState {
                         state.preserve_inline_selection = true;
                     }
                     state.update_bounds(bounds, cx);
+                    if has_selection_snapshot {
+                        // The cells and the list have prepainted by now.
+                        state.selection_adapter.find_anchor_cell(
+                            |point| point + state.scroll_offset() + bounds.origin,
+                            cx,
+                        );
+                    }
                     state.compatible_layout_update = false;
                 });
                 if !is_selecting
