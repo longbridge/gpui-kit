@@ -2229,6 +2229,10 @@ impl SyntaxHighlighter {
     ) -> LayerParseOutcome {
         #[cfg(test)]
         INJECTION_LAYER_PARSES.with(|parses| parses.set(parses.get() + 1));
+        // The Markdown inline grammar tells whether a `*` opens or closes emphasis by
+        // the parser state right after the token before it. A reused node skips that
+        // state, so `*(a)*` after a space or a newline stops being emphasis.
+        let old_tree = old_tree.filter(|_| language_name.as_ref() != "markdown_inline");
         let Some(parser) = get_or_init_parser(language_name, parsers) else {
             return LayerParseOutcome::Failed;
         };
@@ -4305,6 +4309,9 @@ console.log(answer);
             ("fn first", "fn renamed_first"),
             // Inside the combined inline text.
             ("*emphasis*", "*more emphasis*"),
+            // Punctuation after the opening mark, then an edit past the mark.
+            ("*more emphasis*", "*(more emphasis)*"),
+            ("emphasis)", "emphasis too)"),
             // Adds a new inline range to the combined layer.
             ("text.", "text with `span`."),
             // Inside the last fence, adding a line.
