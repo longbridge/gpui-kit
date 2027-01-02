@@ -306,10 +306,21 @@ struct TableRows {
     rows: Vec<SpannedRow>,
     /// How many more rows a cell above still covers, by column.
     covered: Vec<usize>,
+    has_spans: bool,
 }
 
+/// How far to the right a cell can cover the rows below it. Each row looks at
+/// all the columns covered.
+const MAX_COVERED_COLUMNS: usize = 1000;
+
+/// How many empty cells the spans of a table make at most, for each of its
+/// rows. A few bytes of HTML can span any number of columns.
+const MAX_EMPTY_CELLS_PER_ROW: usize = 64;
+
 struct SpannedRow {
-    cells: Vec<(usize, node::TableCell)>,
+    cells: Vec<node::TableCell>,
+    /// The column that each of the `cells` starts at.
+    starts: Vec<usize>,
     /// The column after the last one that the row covers.
     end: usize,
 }
@@ -329,21 +340,36 @@ impl TableRows {
     }
 
     fn finish(self) -> Vec<TableRow> {
+        if !self.has_spans {
+            let rows = self.rows.into_iter();
+            return rows
+                .map(|row| TableRow {
+                    children: row.cells,
+                })
+                .collect();
+        }
         // A column that no cell starts at shows nothing.
-        let cells = self.rows.iter().flat_map(|row| &row.cells);
-        let mut columns: Vec<usize> = cells.map(|cell| cell.0).collect();
+        let starts = self.rows.iter().flat_map(|row| &row.starts);
+        let mut columns: Vec<usize> = starts.copied().collect();
         columns.sort_unstable();
         columns.dedup();
+        let mut empty_cells = self.rows.len() * MAX_EMPTY_CELLS_PER_ROW;
+        let mut fill_up_to = |row: &mut TableRow, column: usize| {
+            let index = columns.partition_point(|start| *start < column);
+            let missing = index.saturating_sub(row.children.len()).min(empty_cells);
+            empty_cells -= missing;
+            let len = row.children.len() + missing;
+            row.children.resize_with(len, Default::default);
+        };
         self.rows
             .into_iter()
-            .map(|SpannedRow { cells, end }| {
+            .map(|SpannedRow { cells, starts, end }| {
                 let mut row = TableRow::default();
-                let index = |column| columns.partition_point(|start| *start < column);
-                for (column, cell) in cells {
-                    row.children.resize_with(index(column), Default::default);
+                for (column, cell) in starts.into_iter().zip(cells) {
+                    fill_up_to(&mut row, column);
                     row.children.push(cell);
                 }
-                row.children.resize_with(index(end), Default::default);
+                fill_up_to(&mut row, end);
                 row
             })
             .collect()
@@ -356,7 +382,8 @@ fn parse_table_row(table: &mut TableRows, node: &Rc<Node>) {
     if !is_row {
         return;
     }
-    let mut row = vec![];
+    let mut cells = vec![];
+    let mut starts = vec![];
     let mut column = 0;
     for child in node.children.borrow().iter() {
         match child.data {
@@ -368,7 +395,8 @@ fn parse_table_row(table: &mut TableRows, node: &Rc<Node>) {
                 column = table.next_free_column(column);
                 // An empty cell keeps its place, so the cells after it stay in
                 // their columns, as a Markdown table's empty cells do.
-                row.push((column, parse_table_cell(child, attrs)));
+                cells.push(parse_table_cell(child, attrs));
+                starts.push(column);
 
                 let span = |name| {
                     attr_value(attrs, name).and_then(|span| span.trim().parse::<usize>().ok())
@@ -379,9 +407,14 @@ fn parse_table_row(table: &mut TableRows, node: &Rc<Node>) {
                     Some(0) => usize::MAX,
                     rows => rows.unwrap_or(1).min(65534),
                 };
-                if rows > 1 {
-                    table.covered.resize(table.covered.len().max(end), 0);
-                    table.covered[column..end].fill(rows);
+                table.has_spans |= rows > 1 || end > column + 1;
+                let covered_end = end.min(MAX_COVERED_COLUMNS);
+                if rows > 1 && column < covered_end {
+                    let len = table.covered.len().max(covered_end);
+                    table.covered.resize(len, 0);
+                    for covered in &mut table.covered[column..covered_end] {
+                        *covered = rows.max(*covered);
+                    }
                 }
                 column = end;
             }
@@ -393,8 +426,8 @@ fn parse_table_row(table: &mut TableRows, node: &Rc<Node>) {
     for rows in &mut table.covered {
         *rows = rows.saturating_sub(1);
     }
-    if !row.is_empty() {
-        table.rows.push(SpannedRow { cells: row, end });
+    if !cells.is_empty() {
+        table.rows.push(SpannedRow { cells, starts, end });
     }
 }
 
@@ -1444,6 +1477,28 @@ mod tests {
                 vec!["2", "Kim", ""],
             ]
         );
+        // Of two cells that cover the same place, the one that ends last.
+        assert_eq!(
+            table_cells(
+                "<table><tr><td>A</td><td rowspan=3>B</td><td>C</td></tr>\
+                 <tr><td colspan=2 rowspan=1>D</td><td>E</td></tr>\
+                 <tr><td>F</td><td>G</td></tr></table>"
+            ),
+            vec![vec!["A", "B", "C"], vec!["D", "", "E"], vec!["F", "", "G"]]
+        );
+    }
+
+    /// A short source can't make a table of any size.
+    #[test]
+    fn test_empty_cells_of_spanning_table_cells_are_limited() {
+        let cells = |row: &str| {
+            let first = "<td rowspan=0>1</td>".repeat(500);
+            let html = format!("<table><tr>{first}</tr>{}</table>", row.repeat(500));
+            table_cells(&html).iter().map(Vec::len).sum::<usize>()
+        };
+        for row in ["<tr><td>1</td></tr>", "<tr><td colspan=1000>1</td></tr>"] {
+            assert_eq!(cells(row), 500 + 500 + 501 * super::MAX_EMPTY_CELLS_PER_ROW);
+        }
     }
 
     /// The text of the one paragraph `html` parses to.
