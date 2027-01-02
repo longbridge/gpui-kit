@@ -691,8 +691,12 @@ impl Element for VirtualList {
             });
         }
 
+        let scroll_to_item = scroll_state.deferred_scroll_to_item.take();
+        // The rows rendered below may ask the handle for another scroll.
+        drop(scroll_state);
+
         let mut scroll_offset = self.scroll_handle.offset();
-        if let Some(scroll_to_item) = scroll_state.deferred_scroll_to_item.take() {
+        if let Some(scroll_to_item) = scroll_to_item {
             scroll_offset = self.scroll_to_deferred_item(
                 scroll_offset,
                 &layout.size_layout,
@@ -1000,6 +1004,57 @@ mod tests {
     #[gpui::test]
     fn vertical_visible_range_and_deferred_scroll_are_preserved(cx: &mut TestAppContext) {
         exercise_axis(cx, Axis::Vertical);
+    }
+
+    /// A row can ask for a scroll while it is rendered, as the last line of a
+    /// log that stays at its end. It applies the next time the list is drawn.
+    #[gpui::test]
+    fn a_row_can_scroll_the_list_it_is_rendered_in(cx: &mut TestAppContext) {
+        struct Log {
+            scroll_handle: VirtualListScrollHandle,
+            to_bottom: bool,
+        }
+
+        impl Render for Log {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                virtual_list(
+                    cx.entity(),
+                    "log",
+                    Axis::Vertical,
+                    Rc::new(vec![size(px(10.), px(20.)); 20]),
+                    |this, range, _, _| {
+                        if this.to_bottom {
+                            this.scroll_handle.scroll_to_bottom();
+                        } else {
+                            this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        }
+                        range.map(|_| div().size_full()).collect::<Vec<_>>()
+                    },
+                )
+                .track_scroll(&self.scroll_handle)
+                .w(px(60.))
+                .h(px(60.))
+            }
+        }
+
+        let scroll_handle = VirtualListScrollHandle::new();
+        let (log, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| Log {
+                scroll_handle,
+                to_bottom: true,
+            }
+        });
+        for (to_bottom, offset) in [(true, px(-340.)), (false, px(0.))] {
+            log.update(cx, |log, _| log.to_bottom = to_bottom);
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+            assert_eq!(scroll_handle.offset().y, offset);
+        }
     }
 
     #[gpui::test]

@@ -328,6 +328,8 @@ Button、Checkbox、MenuItem、Tab 等原生控件使用默认箭头；link 使�
 
 Hover 应克制，因为键盘和 accessibility 操作没有 hover。破坏性或关键操作不能只有 hover 时才存在。行内 action 可以在 rest 时更安静，但 selection、键盘或 context menu 必须提供同一命令。
 
+`Select`、`Radio`、`Checkbox` 与 `Switch` 是上表“悬停”一行的有意例外：指针移到它们上方时，外观与静止时相同。
+
 ### 优先使用桌面命令入口，而不是悬停工具栏
 
 根据命令的频率和作用范围决定入口：

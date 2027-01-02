@@ -902,7 +902,7 @@ fn parse_linear_gradient_angle(angle: &str) -> Result<f32> {
         return Ok(degrees.rem_euclid(360.));
     }
 
-    if let Some(direction) = angle.strip_prefix("to ") {
+    if let Some(("to", direction)) = angle.split_once(char::is_whitespace) {
         return parse_linear_gradient_direction(direction);
     }
 
@@ -917,10 +917,10 @@ fn parse_linear_gradient_direction(direction: &str) -> Result<f32> {
 
     for part in direction.split_whitespace() {
         match part {
-            "top" => top = true,
-            "right" => right = true,
-            "bottom" => bottom = true,
-            "left" => left = true,
+            "top" if !top => top = true,
+            "right" if !right => right = true,
+            "bottom" if !bottom => bottom = true,
+            "left" if !left => left = true,
             _ => {
                 return Err(anyhow!(
                     "Unsupported linear-gradient direction: {direction}"
@@ -1254,6 +1254,17 @@ mod tests {
             Some(crate::red_500().opacity(0.))
         );
         assert_eq!(try_parse_color("red/100").ok(), Some(crate::red_500()));
+    }
+
+    #[test]
+    fn gradient_directions_allow_whitespace_but_not_repeated_sides() {
+        for direction in ["to top top", "to right top right", "to left right"] {
+            let input = format!("linear-gradient({direction}, black, white)");
+            assert!(try_parse_background(&input).is_err(), "{input}");
+        }
+        for direction in ["to\ttop right", "to\nright top", "TO  TOP RIGHT"] {
+            assert_eq!(parse_linear_gradient_angle(direction).unwrap(), 45.);
+        }
     }
 
     #[test]

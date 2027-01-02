@@ -395,6 +395,7 @@ impl Render for PinEntry {
 - **Numeric Only**: Accepts only digits (0-9)
 - **Auto-Focus**: Automatically moves to next field when digit is entered
 - **Backspace**: Removes current digit and moves to previous field
+- **Paste**: Takes the digits of the pasted text, so `123-456` works. A whole code replaces the value, a part of one goes after it
 - **Length Limit**: Prevents input beyond specified length
 - **Auto-Complete**: Emits `Complete` when all fields are filled
 

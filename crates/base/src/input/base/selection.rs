@@ -31,6 +31,8 @@ pub(super) enum SelectionUnitKind {
 pub(super) struct SelectionUnit {
     pub(super) range: CursorSelection,
     pub(super) kind: SelectionUnitKind,
+    /// The [`InputBaseState::document_revision`] the range belongs to.
+    document_revision: u64,
 }
 
 impl<M: InputModeKind> InputBaseState<M> {
@@ -56,6 +58,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selected_unit = Some(SelectionUnit {
             range: *self.active_selection(),
             kind: SelectionUnitKind::Word,
+            document_revision: self.document_revision,
         });
         cx.notify()
     }
@@ -71,14 +74,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selected_unit = Some(SelectionUnit {
             range: *self.active_selection(),
             kind: SelectionUnitKind::Line,
+            document_revision: self.document_revision,
         });
         cx.notify()
+    }
+
+    /// The range of the clicked word or line, unless the text has changed since.
+    pub(super) fn selected_unit_range(&self) -> Option<CursorSelection> {
+        self.current_selected_unit().map(|selected| selected.range)
+    }
+
+    fn current_selected_unit(&self) -> Option<SelectionUnit> {
+        self.selected_unit
+            .filter(|selected| selected.document_revision == self.document_revision)
     }
 
     /// Moves `offset` past the unit a double or triple click selected out to
     /// the far edge of the word or line there, so a drag extends by whole units.
     pub(super) fn snap_to_selected_unit(&self, offset: usize) -> usize {
-        let Some(selected) = self.selected_unit else {
+        let Some(selected) = self.current_selected_unit() else {
             return offset;
         };
         let forward = offset > selected.range.end;

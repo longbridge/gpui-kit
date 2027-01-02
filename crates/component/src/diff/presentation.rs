@@ -335,14 +335,15 @@ pub(crate) fn detected_language(path: &str) -> SharedString {
             Some("h") => "c",
             Some("htm") => "html",
             Some("gql") => "graphql",
+            Some("patch") => "diff",
             Some("exs") => "elixir",
             Some(
                 extension @ ("astro" | "sh" | "bash" | "c" | "cmake" | "cs" | "cpp" | "css"
                 | "scss" | "diff" | "ejs" | "ex" | "erb" | "go" | "graphql" | "html"
                 | "java" | "js" | "json" | "jsonc" | "kt" | "kts" | "lua" | "md"
-                | "mdx" | "php" | "php3" | "php4" | "php5" | "phtml" | "proto" | "py"
-                | "pyi" | "rb" | "rs" | "scala" | "sql" | "svelte" | "swift" | "toml"
-                | "tsx" | "ts" | "yaml" | "yml" | "zig"),
+                | "markdown" | "mdx" | "php" | "php3" | "php4" | "php5" | "phtml"
+                | "proto" | "py" | "pyi" | "rb" | "rs" | "scala" | "sql" | "svelte"
+                | "swift" | "toml" | "tsx" | "ts" | "yaml" | "yml" | "zig"),
             ) => extension,
             _ => "text",
         },
@@ -365,6 +366,9 @@ mod tests {
         for (name, language) in [
             ("src/main.RS", "rust"),
             ("src/components/App.jsx", "javascript"),
+            ("docs/guide.MARKDOWN", "markdown"),
+            ("patches\\fix.patch", "diff"),
+            ("docs.markdown/notes.patch.txt", "text"),
             ("C:\\src\\lib.hpp", "cpp"),
             ("build/CMakeLists.txt", "cmake"),
             ("build/Makefile", "make"),

@@ -7,7 +7,7 @@ use web_time::Instant;
 
 use gpui::{
     Anchor, AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, MouseMoveEvent, ParentElement, Pixels, RenderOnce, Role, Stateful,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, RenderOnce, Role, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
@@ -565,9 +565,18 @@ impl RenderOnce for ToastStack {
                             }
                             bounds.size.height = collapsed_height;
                         }
-                        window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
-                            let hovered = bounds.contains(&event.position);
-                            if hovered_state.replace(hovered) != hovered {
+                        window.on_mouse_event({
+                            let hovered_state = hovered_state.clone();
+                            move |event: &MouseMoveEvent, _, _, cx| {
+                                let hovered = bounds.contains(&event.position);
+                                if hovered_state.replace(hovered) != hovered {
+                                    cx.refresh_windows();
+                                }
+                            }
+                        });
+                        // No move follows when the pointer leaves the window.
+                        window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                            if hovered_state.replace(false) {
                                 cx.refresh_windows();
                             }
                         });
@@ -876,6 +885,31 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         view.read_with(cx, |view, _| assert!(view.state.is_expanded()));
+    }
+
+    /// Toasts sit at the window's edge, where the pointer can leave the window
+    /// without a move outside the stack before it.
+    #[gpui::test]
+    fn stack_collapses_when_the_pointer_leaves_the_window(cx: &mut gpui::TestAppContext) {
+        struct Harness(ToastStackState);
+        impl gpui::Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                ToastStack::new("stack", self.0.clone())
+                    .w(px(300.))
+                    .item("first", div().h(px(80.)))
+            }
+        }
+
+        let state = ToastStackState::default();
+        let (_, cx) = cx.add_window_view(|_, _| Harness(state.clone()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(state.is_expanded());
+
+        cx.simulate_event(gpui::MouseExitEvent::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!state.is_expanded());
     }
 
     #[gpui::test]

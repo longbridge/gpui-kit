@@ -505,6 +505,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "tree-sitter-sql")]
     #[test]
     fn statement_without_brackets_hides_its_last_line() {
         // `WHERE id = 1;` is the last row of the statement and of the WHERE clause,
@@ -515,6 +516,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter-sql")]
     #[test]
     fn statement_ending_on_the_last_text_line_still_folds() {
         assert_eq!(
@@ -529,12 +531,14 @@ mod tests {
             fold_spans("json", "{\n  \"a\": 1,\n  \"b\": 2\n}"),
             [(0, 3)]
         );
+        #[cfg(feature = "tree-sitter-rust")]
         assert_eq!(
             fold_spans("rust", "fn main() {\n    let x = 1;\n}\n"),
             [(0, 2)]
         );
     }
 
+    #[cfg(feature = "tree-sitter-sql")]
     #[test]
     fn code_after_the_node_on_its_last_line_stays_visible() {
         // The statement ends with `;` on row 2, and `SELECT 3` follows it there.
@@ -544,6 +548,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter-sql")]
     #[test]
     fn separators_and_comments_after_the_node_do_not_count_as_code() {
         assert_eq!(
@@ -552,11 +557,13 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter-sql")]
     #[test]
     fn two_line_node_folds_its_last_line() {
         assert_eq!(fold_spans("sql", "SELECT id\nFROM users;\n"), [(0, 2)]);
     }
 
+    #[cfg(feature = "tree-sitter-sql")]
     #[test]
     fn one_line_node_is_not_a_fold() {
         assert!(fold_spans("sql", "SELECT 1;\n").is_empty());

@@ -284,6 +284,7 @@ pub fn init(cx: &mut App) {
     color_picker::init(cx);
     select::init(cx);
     number_input::init(cx);
+    otp_input::init(cx);
     time_field::init(cx);
     input::init(cx);
     tree::init(cx);
