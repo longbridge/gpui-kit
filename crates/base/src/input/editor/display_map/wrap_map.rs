@@ -152,6 +152,11 @@ impl WrapMap {
         self.wrapper.set_wrap_width(wrap_width, cx);
     }
 
+    /// See [`TextWrapper::rows_at`].
+    pub(super) fn rows_at(&mut self, wrap_width: Pixels, max_rows: usize, cx: &mut App) -> usize {
+        self.wrapper.rows_at(wrap_width, max_rows, cx)
+    }
+
     /// See [`TextWrapper::begin_wrap_width`].
     pub(super) fn begin_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
         self.wrapper.begin_wrap_width(wrap_width, cx);
