@@ -24,9 +24,10 @@ pub enum SeparatorStyle {
 /// Start with [`horizontal`](Self::horizontal) or
 /// [`vertical`](Self::vertical); the `_dashed` constructors and
 /// [`dashed`](Self::dashed) draw a dashed line instead of a solid one. A
-/// vertical separator fills the height of its container, so give the row it
-/// sits in a height. The element implements [`Styled`] as well, so it can be
-/// sized, colored, and spaced like any other element.
+/// vertical separator stretches to the height of the row it sits in, and a
+/// horizontal separator fills the available width. The element implements
+/// [`Styled`] as well, so its default size can be overridden, and it can be
+/// colored and spaced like any other element.
 ///
 /// # Examples
 ///
@@ -62,7 +63,7 @@ impl Separator {
     /// Creates a vertical separator.
     pub fn vertical() -> Self {
         Self {
-            base: div().h_full(),
+            base: div(),
             axis: Axis::Vertical,
             label: None,
             color: None,
@@ -163,9 +164,22 @@ impl RenderOnce for Separator {
         let color = self.color.unwrap_or(cx.theme().border);
         let axis = self.axis;
         let line_style = self.line_style;
+        let has_label = self.label.is_some();
+        let has_custom_height = self.style.size.height.is_some();
+        let base = match axis {
+            Axis::Vertical => self
+                .base
+                .relative()
+                .when(!has_custom_height, |this| this.self_stretch())
+                .when(!has_label, |this| this.w(px(1.))),
+            Axis::Horizontal => self
+                .base
+                .relative()
+                .w_full()
+                .when(!has_label, |this| this.h(px(1.))),
+        };
 
-        self.base
-            .flex()
+        base.flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()

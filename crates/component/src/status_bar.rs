@@ -86,6 +86,7 @@ impl RenderOnce for StatusBar {
         let region = || {
             h_flex()
                 .flex_row_dir(cx)
+                .min_w_0()
                 .overflow_hidden()
                 .items_center()
                 .gap_2()
@@ -93,6 +94,7 @@ impl RenderOnce for StatusBar {
 
         h_flex()
             .flex_row_dir(cx)
+            .w_full()
             .items_center()
             .gap_2()
             .py_1()
@@ -103,14 +105,19 @@ impl RenderOnce for StatusBar {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .refine_style(&self.style)
-            .when(has_left, |this| this.child(region().children(self.left)))
+            .when(has_left, |this| {
+                this.child(region().flex_shrink_0().children(self.left))
+            })
             .child(
                 region()
                     .flex_1()
+                    .min_w_0()
                     .when(has_left && has_right, |this| this.justify_center())
                     .when(has_left && !has_right, |this| this.justify_flex_end())
                     .children(self.children),
             )
-            .when(has_right, |this| this.child(region().children(self.right)))
+            .when(has_right, |this| {
+                this.child(region().flex_shrink_0().justify_end().children(self.right))
+            })
     }
 }
