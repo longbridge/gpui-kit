@@ -2283,6 +2283,61 @@ export default class PointerRebuild extends View {
 }
 
 #[gpui::test]
+fn an_element_with_a_tooltip_still_reports_the_hover(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class HoveredRow extends View {
+  init(_props, cx) { this.hovers = []; }
+
+  render(cx) {
+    return v_flex()
+      .w(300)
+      .h(160)
+      .child(
+        div()
+          .id("row")
+          .w(300)
+          .h(80)
+          .tooltip("What the row is")
+          .on_hover((hovered, cx) => {
+            this.hovers.push(hovered);
+            cx.notify();
+          })
+          .child(`Hovers: ${this.hovers.join(",")};`),
+      );
+  }
+}
+"#;
+    let view_type = runtime.load_source("hovered-row.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        ScriptView::new(runtime_for_view, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    for y in [20., 120.] {
+        context.simulate_mouse_move(point(px(20.), px(y)), None, Modifiers::default());
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let view = window.root(&mut context).expect("view");
+    let tree = context.update(|_, cx| {
+        let view = view.read(cx);
+        view.snapshot().map(crate::RenderSnapshot::debug_tree)
+    });
+    let tree = tree.expect("the view rendered");
+    assert!(tree.contains("Hovers: true,false;"), "{tree}");
+}
+
+#[gpui::test]
 fn flex_elements_dispatch_their_click_handlers(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
