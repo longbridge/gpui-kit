@@ -88,10 +88,13 @@ where
             },
         );
 
-        // Sync the displayed value when the underlying setting changed externally
+        // Sync the displayed value when the underlying setting changed externally.
+        // Text an input method is still composing is in the field, but reaches the
+        // setting only when it is committed.
         state_entity.update(cx, |state, cx| {
             state.set_value = set_value;
-            if state.input.read(cx).value() != value {
+            let input = state.input.read(cx);
+            if input.value() != value && !input.is_composing() {
                 state.input.update(cx, |input, cx| {
                     input.set_value(value.clone(), window, cx);
                 });
