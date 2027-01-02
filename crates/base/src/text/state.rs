@@ -36,7 +36,7 @@ use crate::{
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
         },
-        selection_adapter::{CopyProjection, TextViewSelectionAdapter},
+        selection_adapter::{CopyProjection, OffscreenLayout, TextViewSelectionAdapter},
         stream_fade::{StreamFadeTracker, TextViewMotion},
         text_view::ImageSourceFn,
     },
@@ -1101,11 +1101,6 @@ impl TextViewState {
             return false;
         }
         if let Some((a, b)) = self.selection_points(cx) {
-            // Select All in the menu of a touch selection goes from the first
-            // text painted to the last.
-            if self.selection_adapter.has_touch_selection(cx) {
-                return false;
-            }
             return bounds.bottom() < a.y.min(b.y) || bounds.top() > a.y.max(b.y);
         }
         !self.selection_adapter.has_selection_snapshot(cx)
@@ -1127,6 +1122,14 @@ impl TextViewState {
                 },
                 cx,
             );
+        }
+    }
+
+    /// Keeps how text that was not painted is laid out, for Select All in the
+    /// menu of a touch selection to find where the view's text starts and ends.
+    pub(super) fn register_offscreen_layout(&self, layout: OffscreenLayout) {
+        if self.selectable {
+            self.selection_adapter.register_offscreen_layout(layout);
         }
     }
 
@@ -4821,29 +4824,91 @@ A [centered][g] one.
 
         #[gpui::test]
         fn a_touch_select_all_takes_in_offscreen_text(cx: &mut TestAppContext) {
+            let paragraphs: String = (0..40).map(|i| format!("row{i} `c{i}` end\n\n")).collect();
             let mut sources = one_block(40);
-            sources.push((0..40).map(|i| format!("row{i} `c{i}` end\n\n")).collect());
+            let rows: String = (0..40)
+                .map(|i| format!("| row{i} | `c{i}` end |\n"))
+                .collect();
+            sources.push(format!("| `A` | B |\n| :-: | --: |\n{rows}"));
+            // An image alone is no text to select to.
+            sources.push(format!("![](a.png)\n\n{paragraphs}![](a.png)"));
+            // Links paint out of view too, also in a flow that is not painted.
+            let link = "a [link](https://example.com) `b` end\n\n";
+            sources.push(format!("{link}{paragraphs}{link}"));
+            sources.push(paragraphs);
             for source in sources {
                 let handle = ScrollHandle::new();
                 let (state, cx) = window(&source, Container::Div(handle.clone()), cx);
-                let word = state.read_with(cx, |s, _| s.selection_adapter.text_bounds()[0]);
-                for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
-                    cx.simulate_event(gpui::LongPressEvent {
-                        phase,
-                        start_position: word.center(),
-                        position: word.center(),
+                let runs = |cx: &mut VisualTestContext| {
+                    state.read_with(cx, |s, _| s.selection_adapter.text_run_count())
+                };
+                let scroll_to = |part: f32, cx: &mut VisualTestContext| {
+                    handle.set_offset(gpui::point(px(0.), -handle.max_offset().y * part));
+                    cx.update(|window, _| window.refresh());
+                    draw(cx);
+                };
+                let select_all = |cx: &mut VisualTestContext| {
+                    let immediate = cx.update(|window, cx| {
+                        crate::TextSelection::select_all(window, cx);
+                        crate::TextSelection::selected_text(window, cx)
                     });
                     draw(cx);
+                    let copied =
+                        cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+                    assert_eq!(immediate, copied);
+                    state.update(cx, |state, cx| state.select_all(cx));
+                    let all = state.read_with(cx, |state, _| state.selected_text());
+                    assert_eq!(copied.trim(), all.trim());
+                };
+                let long_press = |cx: &mut VisualTestContext| {
+                    let word = state.read_with(cx, |s, _| {
+                        let rows = s.selection_adapter.text_bounds();
+                        *rows.iter().find(|row| row.top() > px(20.)).unwrap()
+                    });
+                    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+                        cx.simulate_event(gpui::LongPressEvent {
+                            phase,
+                            start_position: word.center(),
+                            position: word.center(),
+                        });
+                        draw(cx);
+                    }
+                    cx.update(|window, cx| {
+                        assert!(crate::TextSelection::touch_selection(window, cx).is_some());
+                    });
+                };
+
+                // Only what shows paints, with one end in view or none.
+                for part in [0., 1., 0.5] {
+                    scroll_to(part, cx);
+                    long_press(cx);
+                    assert!(runs(cx) < 20, "{} runs of {source}", runs(cx));
+                    select_all(cx);
+                    state.update(cx, |state, cx| state.clear_selection(cx));
+                    draw(cx);
                 }
-                cx.update(|window, cx| {
-                    assert!(crate::TextSelection::touch_selection(window, cx).is_some());
-                    crate::TextSelection::select_all(window, cx);
+
+                // The text grows, and ends with what came last.
+                long_press(cx);
+                state.update(cx, |state, cx| {
+                    state.push_str("\n\nrow40 `c` end\n\nrow41 `c` end", cx)
                 });
+                cx.run_until_parked();
+                assert!(runs(cx) < 20, "{} runs of {source}", runs(cx));
+                select_all(cx);
+
+                // What comes after Select All is not selected.
+                state.update(cx, |state, cx| state.clear_selection(cx));
                 draw(cx);
+                long_press(cx);
+                cx.update(|window, cx| crate::TextSelection::select_all(window, cx));
+                draw(cx);
+                state.update(cx, |state, cx| state.push_str("\n\nrow42 `c` end", cx));
+                cx.run_until_parked();
                 let copied =
                     cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
                 assert!(
-                    copied.contains("row0") && copied.contains("row39"),
+                    copied.contains("row41") && !copied.contains("row42"),
                     "{copied:?}"
                 );
             }

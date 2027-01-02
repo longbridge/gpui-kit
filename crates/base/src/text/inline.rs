@@ -1,5 +1,6 @@
 mod selection_paint;
 
+use super::selection_adapter::OffscreenLayout;
 use super::state::ParagraphRows;
 #[cfg(target_family = "wasm")]
 use async_channel::bounded;
@@ -1463,9 +1464,9 @@ impl Inline {
 impl Element for Inline {
     type RequestLayoutState = ();
     /// The element's hitbox, and one over each row of its text, where the
-    /// text cursor shows. `None` for text that is not painted, because it is
-    /// out of view and not selected.
-    type PrepaintState = Option<(Hitbox, Vec<Hitbox>)>;
+    /// text cursor shows. Only the layout for text that is not painted,
+    /// because it is out of view and not selected.
+    type PrepaintState = Result<(Hitbox, Vec<Hitbox>), TextLayout>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1581,8 +1582,9 @@ impl Element for Inline {
             })
             .unwrap_or_default();
         if skip && self.state.lock().is_ok_and(|s| s.editor_key.is_none()) {
+            let layout = self.styled_text.layout().clone();
             self.retain_styled_text(cx);
-            return None;
+            return Err(layout);
         }
 
         self.request_reveal(window);
@@ -1616,7 +1618,7 @@ impl Element for Inline {
         self.prepaint_link_tooltip(&hitbox, window, cx);
         self.prepaint_link_targets(bounds, window, cx);
         self.retain_styled_text(cx);
-        Some((hitbox, text_hitboxes))
+        Ok((hitbox, text_hitboxes))
     }
 
     fn paint(
@@ -1633,18 +1635,22 @@ impl Element for Inline {
         #[cfg(feature = "test-support")]
         crate::test_support::record_text(self.text.clone(), false, bounds, window);
         let current_view = window.current_view();
-        let Some((hitbox, text_hitboxes)) = prepaint else {
-            GlobalState::global(cx).read_text_view_state(|view| {
-                let view = view.read(cx);
-                if !view.preserve_inline_selection
-                    && let Ok(mut state) = self.state.lock()
-                {
-                    state.selection = None;
-                    state.selection_rows = None;
-                }
-                view.register_offscreen_text(&self.state, bounds, cx);
-            });
-            return;
+        let (hitbox, text_hitboxes) = match prepaint {
+            Ok(hitboxes) => hitboxes,
+            Err(layout) => {
+                GlobalState::global(cx).read_text_view_state(|view| {
+                    let view = view.read(cx);
+                    if !view.preserve_inline_selection
+                        && let Ok(mut state) = self.state.lock()
+                    {
+                        state.selection = None;
+                        state.selection_rows = None;
+                    }
+                    view.register_offscreen_text(&self.state, bounds, cx);
+                    view.register_offscreen_layout(OffscreenLayout::Text(layout.clone()));
+                });
+                return;
+            }
         };
         if !self.reclaim_styled_text() {
             // Cannot happen (only this element takes what it handed over,
