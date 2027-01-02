@@ -161,6 +161,53 @@ fn git_prefix_configurations_resolve_paths() {
 }
 
 #[test]
+fn reversed_git_diffs_swap_the_prefixes() {
+    for (old, new) in [
+        ("b/", "a/"),
+        ("w/", "i/"),
+        ("w/", "c/"),
+        ("i/", "c/"),
+        ("w/", "o/"),
+        ("2/", "1/"),
+    ] {
+        for path in ["src/a.rs", "dir with space/a.rs"] {
+            let files = DiffFile::parse(&format!(
+                "diff --git {old}{path} {new}{path}\nindex 1..2 100644\n--- {old}{path}\n+++ {new}{path}\n@@ -1 +1 @@\n-new\n+old\n\
+                 diff --git {old}{path} {new}{path}\nold mode 100755\nnew mode 100644\n"
+            ))
+            .unwrap();
+            assert_eq!(files.len(), 2);
+            for file in files {
+                assert_eq!(file.original_path().unwrap().as_str(), path, "{old} {new}");
+                assert_eq!(file.modified_path().unwrap().as_str(), path, "{old} {new}");
+            }
+        }
+    }
+}
+
+#[test]
+fn renames_keep_directories_named_like_prefixes() {
+    for (old_prefix, new_prefix, old, new) in [
+        ("", "", "b/x.rs", "a/y.rs"),
+        ("", "", "b/x.rs", "a/x.rs"),
+        ("", "", "2/x.rs", "1/y.rs"),
+        ("", "", "w/m/x.rs", "c/y.rs"),
+        ("", "", "a/x.rs", "b/y.rs"),
+        ("a/", "b/", "b/x.rs", "a/y.rs"),
+        ("b/", "a/", "b/x.rs", "a/y.rs"),
+    ] {
+        for record in ["rename", "copy"] {
+            let files = DiffFile::parse(&format!(
+                "diff --git {old_prefix}{old} {new_prefix}{new}\nsimilarity index 90%\n{record} from {old}\n{record} to {new}\n--- {old_prefix}{old}\n+++ {new_prefix}{new}\n@@ -1 +1 @@\n-old\n+new\n"
+            ))
+            .unwrap();
+            assert_eq!(files[0].original_path().unwrap().as_str(), old);
+            assert_eq!(files[0].modified_path().unwrap().as_str(), new);
+        }
+    }
+}
+
+#[test]
 fn plain_unified_paths_keep_directories_named_like_prefixes() {
     let files =
         DiffFile::parse("--- a/notes.txt\n+++ a/notes.txt\n@@ -1 +1 @@\n-old\n+new\n").unwrap();
