@@ -294,8 +294,11 @@ impl RopeExt for Rope {
     }
 
     fn slice_lines(&self, rows_range: Range<usize>) -> RopeSlice<'_> {
+        if rows_range.is_empty() {
+            return self.slice(0..0);
+        }
         let start = self.line_start_offset(rows_range.start);
-        let end = self.line_end_offset(rows_range.end.saturating_sub(1));
+        let end = self.line_end_offset(rows_range.end - 1);
         self.slice(start..end)
     }
 
@@ -767,6 +770,16 @@ mod tests {
         // only have \r end
         let rope = Rope::from("Hello\r");
         assert_eq!(rope.lines_len(), 1);
+    }
+
+    #[test]
+    fn empty_row_ranges_return_empty_slices() {
+        let rope = Rope::from("one\r\ntwo\n三");
+        for row in 0..=rope.lines_len() {
+            assert_eq!(rope.slice_lines(row..row).len(), 0);
+        }
+        assert_eq!(rope.slice_lines(0..2).to_string(), "one\r\ntwo");
+        assert_eq!(rope.slice_lines(2..10).to_string(), "三");
     }
 
     #[test]
