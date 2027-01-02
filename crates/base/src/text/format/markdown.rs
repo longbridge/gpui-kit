@@ -440,7 +440,11 @@ fn inline_html_tag(node: &Node) -> Option<(bool, Cow<'_, str>, &str)> {
         Some(rest) => (true, rest),
         None => (false, inner),
     };
-    let name_len = rest.chars().take_while(char::is_ascii_alphanumeric).count();
+    // A custom element such as <q-card> must not pair as a <q> tag.
+    let name_len = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        .count();
     let mut name = Cow::Borrowed(&rest[..name_len]);
     if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
         name.to_mut().make_ascii_lowercase();
@@ -3825,6 +3829,17 @@ mod tests {
             panic!("expected the HTML block as a paragraph");
         };
         assert_eq!(block.text(), "<div>block</div>");
+    }
+
+    #[test]
+    fn custom_element_names_do_not_act_like_formatting_tags() {
+        let source = "A <q-card>card</q-card> and <b-label>label</b-label> with <B>bold</B>.";
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        assert_eq!(document.text(), "A card and label with bold.\n");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(bold_runs(paragraph), ["bold"]);
     }
 
     #[test]
