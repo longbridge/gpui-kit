@@ -353,6 +353,30 @@ where
             .collect();
     }
 
+    /// Point the selection at the rows its values have now, after the query changed
+    /// which rows there are. A value without a row keeps the index it had. Returns
+    /// whether any moved.
+    pub(crate) fn resolve_selected_indices<P: 'static>(&mut self, cx: &mut Context<P>) -> bool {
+        let delegate = &self.list.read(cx).delegate().delegate;
+        let mut moved = false;
+        for (ix, item) in &mut self.selection {
+            // Looking for a value goes through the rows, so first see if it is there.
+            if delegate
+                .item(*ix)
+                .is_some_and(|row| row.value() == item.value())
+            {
+                continue;
+            }
+            if let Some(position) = delegate.position(item.value()) {
+                moved |= std::mem::replace(ix, position) != position;
+            }
+        }
+        if moved {
+            self.sync_snapshot(cx);
+        }
+        moved
+    }
+
     /// Push the current selection into the adapter's snapshot so the next render pass sees
     /// up-to-date check state. Call after every mutation that changes `self.selection`.
     pub(crate) fn sync_snapshot<P: 'static>(&self, cx: &mut Context<P>) {
