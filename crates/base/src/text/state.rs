@@ -140,6 +140,9 @@ pub struct TextViewState {
     pub(super) line_spans: Arc<Mutex<Vec<LineSpan>>>,
     /// The part of the window this view shows in, as of its last prepaint.
     pub(super) clip: Cell<Bounds<Pixels>>,
+    /// Whether the document has the rows it takes to skip offscreen text,
+    /// once a text of this prepaint asked.
+    pub(super) has_skippable_rows: Cell<Option<bool>>,
     /// Whether the last painted frame clipped content due to `max_lines`.
     pub(super) clamped: bool,
     pub(super) text_view_style: Arc<TextViewStyle>,
@@ -249,6 +252,7 @@ impl TextViewState {
             max_lines: None,
             line_spans: Arc::default(),
             clip: Cell::default(),
+            has_skippable_rows: Cell::default(),
             clamped: false,
             // Measure all blocks (not just visible ones) so the scrollbar
             // thumb size stays stable. Without this, off-screen blocks count
@@ -1092,12 +1096,19 @@ impl TextViewState {
         }
         if self.scrollable
             || self.hit_testable
-            || !self.parsed_content.document.has_rows(32)
             || self.max_lines.is_some()
             || self.pending_reveal.is_some()
             || self.has_view_selection()
             || self.preserve_inline_selection
         {
+            return false;
+        }
+        let has_rows = self.has_skippable_rows.get().unwrap_or_else(|| {
+            let has_rows = self.parsed_content.document.has_rows(32);
+            self.has_skippable_rows.set(Some(has_rows));
+            has_rows
+        });
+        if !has_rows {
             return false;
         }
         if let Some((a, b)) = self.selection_points(cx) {
