@@ -1,6 +1,14 @@
 use super::{DiffFile, DiffParseOptions, DiffSide};
 
 #[test]
+fn ignores_a_bom_only_at_the_start_of_the_patch() {
+    let patch = "\u{feff}--- a/a\r\n+++ b/a\r\n@@ -1 +1 @@\r\n-old\r\n+\u{feff}new\r\n";
+    let files = DiffFile::parse(patch).unwrap();
+    assert_eq!(files[0].source(DiffSide::Original), "old\n");
+    assert_eq!(files[0].source(DiffSide::Modified), "\u{feff}new\n");
+}
+
+#[test]
 fn sparse_hunks_preserve_source_numbers_and_available_copy() {
     let patch = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,2 +20,2 @@ fn first\n keep\n-old\n+new\n@@ -100 +110 @@\n-last\n+next\n";
     let files = DiffFile::parse(patch).unwrap();
