@@ -49,25 +49,54 @@ mod wasm_stub;
 #[cfg(not(feature = "tree-sitter"))]
 pub use wasm_stub::*;
 
+fn deserialize_syntax<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SyntaxColors, D::Error> {
+    use serde::Deserialize;
+
+    let mut syntax = serde_json::Value::deserialize(deserializer)?;
+    // Existing themes can contain both keys. A serde alias would reject the
+    // entire theme set, so only use the dotted key when comment_doc is absent.
+    if let Some(fields) = syntax.as_object_mut()
+        && let Some(style) = fields.remove("comment.doc")
+    {
+        fields.entry("comment_doc").or_insert(style);
+    }
+    SyntaxColors::deserialize(syntax).map_err(serde::de::Error::custom)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::SyntaxColors;
+    use crate::ThemeSet;
 
     #[test]
     fn doc_comment_style_accepts_both_theme_keys() {
-        for key in ["comment.doc", "comment_doc"] {
-            let colors: SyntaxColors = serde_json::from_value(serde_json::json!({
-                "comment": { "color": "#112233" },
-                (key): { "color": "#445566" },
-            }))
-            .unwrap();
-            assert_ne!(
-                colors.style("comment.doc").unwrap().color,
-                colors.style("comment").unwrap().color,
-                "{key}"
-            );
+        let set: ThemeSet = serde_json::from_str(
+            r##"{
+                "themes": [
+                    {"highlight": {"syntax": {"comment.doc": {"color": "#445566"}}}},
+                    {"highlight": {"syntax": {"comment_doc": {"color": "#445566"}}}},
+                    {"highlight": {"syntax": {
+                        "comment.doc": {"color": "#112233"},
+                        "comment_doc": {"color": "#445566"}
+                    }}},
+                    {"highlight": {"syntax": {
+                        "comment_doc": {"color": "#445566"},
+                        "comment.doc": {"color": "#112233"}
+                    }}}
+                ]
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(set.themes.len(), 4);
+        let expected = set.themes[1].highlight.as_ref().unwrap().syntax.comment_doc;
+        assert!(expected.is_some());
+        for theme in set.themes {
+            let colors = theme.highlight.unwrap().syntax;
+            assert_eq!(colors.comment_doc, expected);
             let serialized = serde_json::to_value(colors).unwrap();
             assert!(serialized["comment_doc"].is_object());
+            assert!(serialized.get("comment.doc").is_none());
         }
     }
 }

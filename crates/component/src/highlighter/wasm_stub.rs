@@ -193,7 +193,6 @@ pub struct SyntaxColors {
     pub attribute: Option<ThemeStyle>,
     pub boolean: Option<ThemeStyle>,
     pub comment: Option<ThemeStyle>,
-    #[serde(alias = "comment.doc")]
     pub comment_doc: Option<ThemeStyle>,
     pub constant: Option<ThemeStyle>,
     pub constructor: Option<ThemeStyle>,
@@ -459,7 +458,8 @@ pub struct HighlightThemeStyle {
     pub editor_gutter_background: Option<gpui::Hsla>,
     #[serde(flatten)]
     pub status: StatusColors,
-    #[serde(rename = "syntax")]
+    #[serde(deserialize_with = "super::deserialize_syntax")]
+    #[schemars(with = "SyntaxColors")]
     pub syntax: SyntaxColors,
 }
 
