@@ -854,15 +854,23 @@ impl WindowState {
             .and_then(|s| s.previous_focused_handle.as_ref())
             .and_then(|h| h.upgrade())
             .filter(|h| h.is_rendered(window));
+        // A sheet opened from a dialog returns the focus into that dialog, which
+        // is no place to return it to once the dialog closes as well.
+        let opened_from_dialog = previous_handle.as_ref().is_some_and(|handle| {
+            self.active_dialogs
+                .iter()
+                .any(|dialog| dialog.focus_handle.contains(handle, window))
+        });
         if let Some(sheet) = sheet
             && let Some(dialog) = self.active_dialogs.iter_mut().find(|d| !d.closing)
         {
             // A dialog stays open above the sheet and keeps the focus. One that
             // was opened from the sheet returns it to where the sheet would.
             let opener = dialog.previous_focused_handle.as_ref();
-            if opener
-                .and_then(|h| h.upgrade())
-                .is_none_or(|opener| sheet.focus_handle.contains(&opener, window))
+            if !opened_from_dialog
+                && opener
+                    .and_then(|h| h.upgrade())
+                    .is_none_or(|opener| sheet.focus_handle.contains(&opener, window))
             {
                 dialog.previous_focused_handle = sheet.previous_focused_handle;
             }
