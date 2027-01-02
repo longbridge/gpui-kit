@@ -601,6 +601,9 @@ hover. Do not reveal the only copy of a destructive or essential action on
 hover. Contextual row actions may become quieter at rest if the same commands
 remain available through selection, keyboard, or a context menu.
 
+`Select`, `Radio`, `Checkbox`, and `Switch` are deliberate exceptions to the
+hover row above: they look the same with the pointer over them as at rest.
+
 ### Prefer desktop command surfaces over hover toolbars
 
 Use command frequency and scope to choose where an action lives:
