@@ -772,6 +772,47 @@ mod tests {
         redraw(cx);
     }
 
+    /// An item with a submenu shows it beside the menu, and the arrow away from
+    /// it goes on to the next menu of the bar, as from any other item.
+    #[gpui::test]
+    fn the_arrow_away_from_a_submenu_goes_to_the_next_menu(cx: &mut TestAppContext) {
+        let (bar, cx) = open_bar(&["File", "Edit", "View"], cx);
+        let menu = |name: &'static str| {
+            let find = gpui::Menu::new("Find").items([gpui::MenuItem::action("Next", TestItem)]);
+            let items = [
+                gpui::MenuItem::action("Item", TestItem),
+                gpui::MenuItem::submenu(find),
+            ];
+            gpui::Menu::new(name).items(items).owned()
+        };
+        cx.update(|_, cx| {
+            GlobalState::global_mut(cx).set_app_menus(["File", "Edit", "View"].map(menu).into());
+        });
+        bar.update(cx, |bar, cx| bar.reload(cx));
+        redraw(cx);
+        bar.update_in(cx, |bar, window, cx| {
+            bar.set_selected_index(Some(1), window, cx)
+        });
+        redraw(cx);
+        let open =
+            |cx: &mut gpui::VisualTestContext| bar.read_with(cx, |bar, _| bar.selected_index);
+
+        // On the item, its submenu is not entered yet.
+        press("down", cx);
+        press("down", cx);
+        press("left", cx);
+        assert_eq!(open(cx), Some(0));
+
+        // In the submenu, the arrow only leaves it.
+        press("down", cx);
+        press("down", cx);
+        press("right", cx);
+        press("left", cx);
+        assert_eq!(open(cx), Some(0));
+        press("left", cx);
+        assert_eq!(open(cx), Some(2));
+    }
+
     #[gpui::test]
     fn an_alt_used_for_something_else_leaves_the_bar_alone(cx: &mut TestAppContext) {
         let (bar, cx) = open_bar(&["File", "Edit"], cx);
