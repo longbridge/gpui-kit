@@ -3,8 +3,8 @@
 use super::super::char_widths::CharWidths;
 use super::super::monospace::MonospaceWidths;
 use super::super::{
-    FontSpan, GraphemeEnds, TextWrapper, WrapDisplayPoint, WrapScratch, WrappingIndent, fast_wrap,
-    measured_wrap, measured_wrap_boundaries, monospace_wrap,
+    FontSpan, GraphemeEnds, TextWrapper, WRAP_PART_BYTES, WrapDisplayPoint, WrapScratch,
+    WrappingIndent, fast_wrap, measured_wrap, measured_wrap_boundaries, monospace_wrap,
 };
 use super::*;
 use crate::input::RopeExt as _;
@@ -275,6 +275,72 @@ fn wrapping_at_the_counted_width_does_not_measure_the_counted_lines_again(cx: &m
 }
 
 #[gpui::test]
+fn counting_rows_twice_at_a_new_width_sets_up_measuring_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let line = "a line long enough to wrap at a narrower width than this one";
+        let text = Rope::from([line; 20].join("\n"));
+        for start in [None, Some(px(540.))] {
+            let mut wrapper = TextWrapper::new(font("Arial"), px(14.), start);
+            wrapper.prepare_if_need(&text, cx);
+            WRAP_SETUPS.with(|count| count.set(0));
+            let setups = || WRAP_SETUPS.with(|count| count.get());
+
+            assert_eq!(wrapper.rows_at(px(100.), 11, cx), 11);
+            assert_eq!(wrapper.rows_at(px(100.), 11, cx), 11);
+            assert_eq!(wrapper.rows_at(px(100.), 5, cx), 5);
+            assert_eq!(setups(), 1, "from {start:?}");
+
+            let all = wrapper.rows_at(px(100.), usize::MAX, cx);
+            assert_eq!(setups(), 2, "the rest of the text was not counted yet");
+            assert_eq!(wrapper.rows_at(px(100.), usize::MAX, cx), all);
+            assert_eq!(setups(), 2, "from {start:?}");
+
+            wrapper.set_wrap_width(Some(px(100.)), cx);
+            assert_eq!(setups(), 2, "the counted lines are taken");
+            assert_eq!(wrapper.len(), all);
+            assert_cold(&wrapper, cx);
+        }
+    });
+}
+
+#[gpui::test]
+fn counting_rows_at_another_width_reuses_the_lines_counted_before(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = Rope::from(["some words that wrap at a narrow width"; 10].join("\n"));
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), None);
+        wrapper.prepare_if_need(&text, cx);
+        let rows = wrapper.rows_at(px(100.), usize::MAX, cx);
+        MEASURED_LINES.with(|count| count.set(0));
+        assert_eq!(wrapper.rows_at(px(100.01), usize::MAX, cx), rows);
+        assert_eq!(MEASURED_LINES.with(|count| count.get()), 0);
+        assert!(wrapper.rows_at(px(60.), usize::MAX, cx) > rows);
+        assert_eq!(MEASURED_LINES.with(|count| count.get()), 10);
+        wrapper.set_wrap_width(Some(px(60.)), cx);
+        assert_cold(&wrapper, cx);
+    });
+}
+
+#[gpui::test]
+fn a_new_width_wraps_a_long_text_in_parts(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let line = "a line with 中文 long enough to wrap at a narrow width\n";
+        let long_line = "中文 words ".repeat(2 * WRAP_PART_BYTES / 13);
+        let lines = line.repeat(WRAP_PART_BYTES / line.len());
+        let text = Rope::from(format!("{lines}{long_line}\n{lines}{lines}"));
+        for start in [None, Some(px(540.))] {
+            let mut wrapper = TextWrapper::new(font("Arial"), px(14.), start);
+            wrapper.prepare_if_need(&text, cx);
+            WRAP_SETUPS.with(|count| count.set(0));
+            wrapper.set_wrap_width(Some(px(100.)), cx);
+            let setups = WRAP_SETUPS.with(|count| count.get());
+            assert!((3..=4).contains(&setups), "{setups} parts from {start:?}");
+            assert!(!wrapper.has_stale_rows());
+            assert_cold(&wrapper, cx);
+        }
+    });
+}
+
+#[gpui::test]
 fn lines_counted_before_a_change_are_not_used_after_it(cx: &mut TestAppContext) {
     const ADDED: &str = "longer words than before ";
     type Change = fn(&mut TextWrapper, &mut App);
@@ -312,8 +378,9 @@ fn lines_counted_before_a_change_are_not_used_after_it(cx: &mut TestAppContext) 
         }),
     ];
     cx.update(|cx| {
-        let text =
-            Rope::from("    \tsome words that wrap at a narrow width\nand\tmore of them here");
+        let text = Rope::from(
+            "    \tsome words that wrap at a narrow width\nand\tmore\tof\tthem\there\tin\ttabs",
+        );
         for start in [None, Some(px(540.))] {
             for (name, change) in changes {
                 let mut wrapper = TextWrapper::new(font("Arial"), px(14.), start);
@@ -322,8 +389,10 @@ fn lines_counted_before_a_change_are_not_used_after_it(cx: &mut TestAppContext) 
                 assert!(wrapper.counted.is_some());
                 change(&mut wrapper, cx);
                 assert!(wrapper.counted.is_none(), "{name} from {start:?}");
+                let rows = wrapper.rows_at(px(90.), usize::MAX, cx);
                 wrapper.set_wrap_width(Some(px(90.)), cx);
                 assert_cold(&wrapper, cx);
+                assert_eq!(rows, wrapper.len(), "{name} from {start:?}");
             }
         }
     });
