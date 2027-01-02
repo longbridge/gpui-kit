@@ -11,6 +11,7 @@ pub use app_menu_bar::AppMenuBar;
 pub use context_menu::{ContextMenu, ContextMenuExt, ContextMenuState, ShowContextMenu};
 pub(crate) use context_menu::{KeyboardTrigger, open_at_position, open_from_keyboard};
 pub use dropdown_menu::DropdownMenu;
+pub(crate) use dropdown_menu::DropdownMenuPopover;
 pub(crate) use menu_item::MenuItemElement;
 pub(crate) use popup_menu::TYPE_SELECT_TIMEOUT;
 pub use popup_menu::{PopupMenu, PopupMenuItem};

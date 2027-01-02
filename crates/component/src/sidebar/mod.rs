@@ -512,7 +512,7 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
                                                 },
                                             ))
                                         })
-                                        .when(is_first, |this| this.pt_3())
+                                        .when(is_first || layout.icon_collapsed, |this| this.pt_3())
                                         .when(is_last, |this| this.pb_3())
                                         .into_any_element()
                                 }

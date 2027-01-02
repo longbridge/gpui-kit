@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use gpui_kit::component::red_500;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -37,8 +35,7 @@ enum SidebarOption {
 }
 
 pub struct SidebarStory {
-    active_items: HashMap<Item, bool>,
-    last_active_item: Item,
+    active_item: Item,
     active_subitem: Option<SubItem>,
     collapsed: bool,
     collapsible: SidebarCollapsible,
@@ -55,12 +52,8 @@ impl SidebarStory {
     }
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut active_items = HashMap::new();
-        active_items.insert(Item::Playground, true);
-
         Self {
-            active_items,
-            last_active_item: Item::Playground,
+            active_item: Item::Playground,
             active_subitem: None,
             collapsed: false,
             collapsible: SidebarCollapsible::Icon,
@@ -92,7 +85,7 @@ impl SidebarStory {
                                 div()
                                     .text_2xl()
                                     .font_semibold()
-                                    .child(self.last_active_item.label()),
+                                    .child(self.active_item.label()),
                             )
                             .child(
                                 div()
@@ -262,7 +255,7 @@ impl SidebarStory {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Item {
     Playground,
     Models,
@@ -329,13 +322,7 @@ impl Item {
     {
         let item = *self;
         move |this, _, _, cx| {
-            if this.active_items.contains_key(&item) {
-                this.active_items.remove(&item);
-            } else {
-                this.active_items.insert(item, true);
-            }
-
-            this.last_active_item = item;
+            this.active_item = item;
             this.active_subitem = None;
             cx.notify();
         }
@@ -402,8 +389,7 @@ impl SubItem {
                 item.label(),
                 subitem.label()
             );
-            this.active_items.insert(item, true);
-            this.last_active_item = item;
+            this.active_item = item;
             this.active_subitem = Some(subitem);
             cx.notify();
         }
@@ -546,15 +532,12 @@ impl Render for SidebarStory {
                         SidebarGroup::new("Platform").child(SidebarMenu::new().children(
                             groups[0].iter().enumerate().map(|(ix, item)| {
                                 let is_active =
-                                    self.last_active_item == *item && self.active_subitem == None;
+                                    self.active_item == *item && self.active_subitem == None;
                                 SidebarMenuItem::new(item.label())
                                     .icon(item.icon())
                                     .active(is_active)
                                     .default_open(ix == 0)
                                     .click_to_open(self.click_to_open_submenu)
-                                    .when(is_active, |this| {
-                                        this.border_1().border_color(Hsla::white())
-                                    })
                                     .when(ix == 0, |this| {
                                         this.context_menu({
                                             move |this, _, _| {
@@ -613,7 +596,7 @@ impl Render for SidebarStory {
                             .child(
                                 SidebarMenu::new().children(groups[1].iter().enumerate().map(
                                     |(ix, item)| {
-                                        let is_active = self.last_active_item == *item
+                                        let is_active = self.active_item == *item
                                             && self.active_subitem == None;
                                         SidebarMenuItem::new(item.label())
                                             .icon(item.icon())
@@ -656,6 +639,18 @@ impl Render for SidebarStory {
                             )
                             .when(!icon_collapsed, |this| {
                                 this.child(Icon::new(IconName::ChevronsUpDown).size_4())
+                            })
+                            .dropdown_menu_with_anchor(Anchor::BottomLeft, |menu, _, _| {
+                                menu.menu(
+                                    "Profile",
+                                    Box::new(SelectCompany(SharedString::from("profile"))),
+                                )
+                                .menu("Help", Box::new(SelectCompany(SharedString::from("help"))))
+                                .separator()
+                                .menu(
+                                    "Sign Out",
+                                    Box::new(SelectCompany(SharedString::from("sign-out"))),
+                                )
                             }),
                     ),
             )
@@ -692,17 +687,16 @@ impl Render for SidebarStory {
                                     .child("Breadcrumb")
                                     .child(BreadcrumbItem::new("Home").on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.last_active_item = Item::Playground;
+                                            this.active_item = Item::Playground;
                                             cx.notify();
                                         },
                                     )))
-                                    .child(
-                                        BreadcrumbItem::new(self.last_active_item.label())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.active_subitem = None;
-                                                cx.notify();
-                                            })),
-                                    )
+                                    .child(BreadcrumbItem::new(self.active_item.label()).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.active_subitem = None;
+                                            cx.notify();
+                                        }),
+                                    ))
                                     .when_some(self.active_subitem, |this, subitem| {
                                         this.child(BreadcrumbItem::new(subitem.label()))
                                     }),
