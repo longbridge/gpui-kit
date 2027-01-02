@@ -616,6 +616,9 @@ fn git_paths(value: &str) -> Option<(String, String, (&'static str, &'static str
                 })?;
             (old.to_owned(), new.to_owned(), prefixes)
         };
+    if old.is_empty() || new.is_empty() {
+        return None;
+    }
     Some((
         strip_prefix(old, prefixes.0),
         strip_prefix(new, prefixes.1),

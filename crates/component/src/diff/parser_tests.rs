@@ -111,6 +111,21 @@ fn quoted_git_paths_and_context_prefixes() {
 }
 
 #[test]
+fn git_headers_require_two_nonempty_paths() {
+    for header in [r#""a/f""#, r#""" "b/f""#, r#""a/f" """#, "a/f "] {
+        let patch = format!("diff --git {header}\nold mode 100644\nnew mode 100755\n");
+        let error = DiffFile::parse(&patch).err().expect("invalid Git header");
+        assert_eq!(error.line(), 1);
+        assert_eq!(error.message().as_str(), "invalid Git file header");
+    }
+    let patch = "diff --git \"a/file name\" \"b/file name\"\nold mode 100644\nnew mode 100755\n";
+    assert_eq!(
+        DiffFile::parse(patch).unwrap()[0].path().as_str(),
+        "file name"
+    );
+}
+
+#[test]
 fn format_patch_signature_ends_the_message() {
     let patch = "From 1a2b Mon Sep 17 00:00:00 2001\nSubject: [PATCH 1/2] Change\n\n---\n a.rs | 2 +-\n 1 file changed\n\ndiff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n-- \n2.47.0\n\nFrom 3c4d Mon Sep 17 00:00:00 2001\nSubject: [PATCH 2/2] Again\n\n---\n b.rs | 2 +-\n\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-before\n+after\n--\n2.47.0\n";
     let files = DiffFile::parse(patch).unwrap();
