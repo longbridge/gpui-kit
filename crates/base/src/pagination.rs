@@ -171,30 +171,15 @@ fn calculate_items(current: usize, total: usize, max_visible: usize) -> Vec<Pagi
     }
 
     let mut pages = vec![PaginationItem::Page(1)];
-    let side_pages = (max_visible - 3) / 2;
-    // Near either end the run of pages stays as long as in the middle: the
-    // pages the other side would show move to this side instead of being
-    // dropped.
-    let run = side_pages * 2;
-    let start = if current <= side_pages + 1 {
-        2
-    } else if current >= total - side_pages {
-        total - 1 - run
-    } else {
-        current - side_pages
-    };
+    // Reserve the first and last pages. When the run is even, show the
+    // extra page after the current one. Slide the whole run at either end.
+    let run = max_visible - 2;
+    let start = current.saturating_sub((run - 1) / 2).clamp(2, total - run);
+    let end = start + run - 1;
 
     if start > 2 {
         pages.push(PaginationItem::Ellipsis(2..start));
     }
-
-    let end = if current >= total - side_pages {
-        total - 1
-    } else if current <= side_pages + 1 {
-        2 + run
-    } else {
-        current + side_pages
-    };
 
     pages.extend((start..=end).map(PaginationItem::Page));
     if end < total - 1 {
@@ -240,6 +225,32 @@ mod tests {
                 PaginationItem::Page(7),
                 PaginationItem::Ellipsis(8..10),
                 PaginationItem::Page(10),
+            ]
+        );
+    }
+
+    #[test]
+    fn even_page_limits_fill_the_run_at_both_ends_and_in_the_middle() {
+        use PaginationItem::Page;
+        for current in 1..=20 {
+            let items = PaginationState::new(current, 20).visible_pages(10).items();
+            assert_eq!(
+                items.iter().filter(|item| matches!(item, Page(_))).count(),
+                10
+            );
+            assert!(items.contains(&Page(current)));
+        }
+        assert_eq!(
+            PaginationState::new(5, 10).visible_pages(6).items(),
+            vec![
+                Page(1),
+                PaginationItem::Ellipsis(2..4),
+                Page(4),
+                Page(5),
+                Page(6),
+                Page(7),
+                PaginationItem::Ellipsis(8..10),
+                Page(10)
             ]
         );
     }
