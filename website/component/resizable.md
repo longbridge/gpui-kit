@@ -77,6 +77,10 @@ gpui_kit::base::h_resizable("my-layout")
 
 The indicator's duration and easing come from the theme's motion tokens, and a system reduced-motion preference takes it straight to its target.
 
+### Keyboard
+
+Each handle of a group that can move is a Tab stop. With a handle focused, the arrow keys along its axis move it by 10px, and `Home` and `End` move it as far as the panels' size ranges allow. `on_resize` runs once for each key that moved the handle.
+
 ### Standalone Resize Handle
 
 An edge that no panel group owns — an application's own sidebar, say — can use `resize_handle` on its own. The handle owns the band, the cursor and the indicator; what a drag resizes is yours. Give it a payload with `on_drag`, follow that payload with `on_drag_move`, and put any other listener on the handle the same way:

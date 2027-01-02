@@ -1,15 +1,40 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    Along, AnyElement, App, AppContext, Axis, Bounds, Context, Element, ElementId, Empty, Entity,
-    EventEmitter, InteractiveElement as _, IntoElement, IsZero as _, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, RenderOnce, Style, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AccessibleAction, Along, AnyElement, App, AppContext, Axis, Bounds, Context, Element,
+    ElementId, Empty, Entity, EventEmitter, InteractiveElement as _, IntoElement, IsZero as _,
+    KeyDownEvent, Keystroke, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels,
+    Position, Render, RenderOnce, Role, StatefulInteractiveElement as _, Style, StyleRefinement,
+    Styled, Window, accesskit::ActionData, canvas, div, prelude::FluentBuilder, px, relative, size,
 };
 
-use crate::{AxisExt, ElementExt, StyledExt as _, h_flex, resizable::PANEL_MIN_SIZE, v_flex};
+use crate::{AxisExt, StyledExt as _, TestSupportExt as _, h_flex, v_flex};
 
-use super::{ResizableState, ResizeHandleRenderer, resizable_panel, resize_handle};
+use super::{PANEL_MIN_SIZE, ResizableState, ResizeHandleRenderer, resizable_panel, resize_handle};
+
+/// How far an arrow key moves a handle.
+const KEY_STEP: Pixels = px(10.);
+
+/// How far a key moves a handle: an arrow along its axis one [`KEY_STEP`],
+/// Home and End as far as the panels let it. `None` for any other key and for
+/// a key held with a modifier.
+///
+/// The arrows are physical, as a drag is: a group lays its panels out from the
+/// left in a right-to-left interface too.
+fn key_delta(keystroke: &Keystroke, axis: Axis) -> Option<Pixels> {
+    if keystroke.modifiers.modified() {
+        return None;
+    }
+    match (keystroke.key.as_str(), axis) {
+        ("left", Axis::Horizontal) | ("up", Axis::Vertical) => Some(-KEY_STEP),
+        ("right", Axis::Horizontal) | ("down", Axis::Vertical) => Some(KEY_STEP),
+        ("home", _) => Some(-Pixels::MAX),
+        ("end", _) => Some(Pixels::MAX),
+        _ => None,
+    }
+}
+
+type OnResize = Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>;
 
 pub enum ResizablePanelEvent {
     Resized,
@@ -31,7 +56,7 @@ pub struct ResizablePanelGroup {
     axis: Axis,
     size: Option<Pixels>,
     children: Vec<ResizablePanel>,
-    on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    on_resize: OnResize,
     handle_appearance: Option<ResizeHandleRenderer>,
 }
 
@@ -169,41 +194,10 @@ impl RenderOnce for ResizablePanelGroup {
                         panel.axis = self.axis;
                         panel.state = Some(state.clone());
                         panel.handle_appearance = self.handle_appearance.clone();
+                        panel.on_resize = Some(self.on_resize.clone());
                         panel
                     }),
             )
-            .on_prepaint({
-                let state = state.clone();
-                move |bounds, window, cx| {
-                    // The same bounds as last frame change nothing; updating
-                    // the state for them would mark it changed every frame.
-                    if state.read(cx).bounds == bounds {
-                        return;
-                    }
-                    state.update(cx, |state, cx| {
-                        let size_changed =
-                            state.bounds.size.along(self.axis) != bounds.size.along(self.axis);
-
-                        state.bounds = bounds;
-
-                        if size_changed {
-                            state.adjust_to_container_size(cx);
-                            // The adjustment lands after this frame's layout has
-                            // already been computed, and a notify raised during a
-                            // draw only records the view as dirty without scheduling
-                            // a frame for it. Defer the notify so it runs once the
-                            // draw has finished and can schedule the settling frame.
-                            // Otherwise that frame stays pending until some later
-                            // input repaints the window, and the divider appears to
-                            // jump on hover.
-                            let state = cx.entity();
-                            window.defer(cx, move |_, cx| {
-                                state.update(cx, |_, cx| cx.notify());
-                            });
-                        }
-                    })
-                }
-            })
             .child(ResizePanelGroupElement {
                 state: state.clone(),
                 axis: self.axis,
@@ -255,6 +249,7 @@ pub struct ResizablePanel {
     pub(super) visible: bool,
     style: StyleRefinement,
     handle_appearance: Option<ResizeHandleRenderer>,
+    on_resize: Option<OnResize>,
     fixed: bool,
 }
 
@@ -271,6 +266,7 @@ impl ResizablePanel {
             visible: true,
             style: StyleRefinement::default(),
             handle_appearance: None,
+            on_resize: None,
             fixed: false,
         }
     }
@@ -321,7 +317,7 @@ impl ParentElement for ResizablePanel {
 }
 
 impl RenderOnce for ResizablePanel {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if !self.visible {
             return div().id(("resizable-panel", self.panel_ix));
         }
@@ -329,6 +325,64 @@ impl RenderOnce for ResizablePanel {
         let state = self
             .state
             .expect("BUG: The `state` in ResizablePanel should be present.");
+        let previous_panel = state.read(cx).previous_visible_panel(self.panel_ix);
+
+        // The focus of the divider before this panel. There is nothing to do on
+        // one that cannot move, so that one is no Tab stop.
+        let divider_focus = previous_panel.and_then(|ix| {
+            let current = state.read(cx);
+            let can_move = current.can_move_handle(ix);
+            let focus = match current.handle_focus(ix) {
+                Some(focus) => focus,
+                None if can_move => state.update(cx, |state, cx| state.create_handle_focus(ix, cx)),
+                None => return None,
+            };
+            let focused = focus.is_focused(window);
+            (can_move || focused).then(|| (ix, focus.tab_stop(can_move), focused))
+        });
+        let focus_visible = divider_focus
+            .as_ref()
+            .is_some_and(|(.., focused)| *focused && window.last_input_was_keyboard());
+
+        // Keys only reach the divider that has the focus, and only assistive
+        // technology reads the rest. On other frames a divider is only somewhere
+        // the focus can go, and the element that measures the panel stands for it.
+        let (divider, tab_stop) = match divider_focus {
+            Some((ix, focus, focused)) if window.is_a11y_active() => {
+                (Some((ix, focus, focused)), None)
+            }
+            Some((ix, focus, focused)) => (None, Some((ix, focus, focused))),
+            None => (None, None),
+        };
+
+        let move_by = |ix: usize| {
+            let state = state.clone();
+            let on_resize = self.on_resize.clone();
+            move |delta: Pixels, window: &mut Window, cx: &mut App| {
+                let moved = state.update(cx, |state, cx| state.move_handle(ix, delta, window, cx));
+                if moved && let Some(on_resize) = &on_resize {
+                    on_resize(&state, window, cx);
+                }
+            }
+        };
+        // The panel's own node holds the focus of its divider on those frames, so
+        // the keys arrive here. Keys from its contents are not the divider's.
+        let keys = tab_stop
+            .as_ref()
+            .filter(|(.., focused)| *focused)
+            .map(|(ix, focus, _)| {
+                let (focus, axis, move_by) = (focus.clone(), self.axis, move_by(*ix));
+                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    if focus.is_focused(window)
+                        && let Some(delta) = key_delta(&event.keystroke, axis)
+                    {
+                        move_by(delta, window, cx);
+                        cx.stop_propagation();
+                    }
+                }
+            });
+        let tab_stop = tab_stop.map(|(_, focus, _)| focus);
+
         let panel_state = state
             .read(cx)
             .panels
@@ -337,7 +391,6 @@ impl RenderOnce for ResizablePanel {
         let size_range = self.size_range.clone();
         // A fixed panel needs a size to keep; without one it lays out as usual.
         let fixed = self.fixed && self.initial_size.is_some();
-        let previous_panel = state.read(cx).previous_visible_panel(self.panel_ix);
 
         div()
             .id(("resizable-panel", self.panel_ix))
@@ -353,6 +406,7 @@ impl RenderOnce for ResizablePanel {
             // panel's runtime size constraints (min/max + `flex_basis` driven
             // by `ResizableState`) authoritative.
             .refine_style(&self.style)
+            .when_some(keys, |this, keys| this.on_key_down(keys))
             .when(self.axis.is_vertical(), |this| {
                 this.min_h(size_range.start).max_h(size_range.end)
             })
@@ -380,27 +434,124 @@ impl RenderOnce for ResizablePanel {
             // the first frame of a resize already has its size. Not
             // `flex_none`, which also resets the basis set above.
             .when(fixed, |this| this.flex_grow_0().flex_shrink_0())
-            .on_prepaint({
-                let state = state.clone();
-                move |bounds, _, cx| {
-                    if !state.read(cx).panel_size_changes(
-                        self.panel_ix,
-                        bounds,
-                        &self.size_range,
-                        fixed,
-                    ) {
-                        return;
-                    }
-                    state.update(cx, |state, cx| {
-                        state.update_panel_size(self.panel_ix, bounds, self.size_range, fixed, cx)
+            .child(
+                canvas(
+                    {
+                        let state = state.clone();
+                        move |bounds, window, cx| {
+                            if let Some(focus) = &tab_stop {
+                                window.set_focus_handle(focus, cx);
+                            }
+                            if state.read(cx).panel_size_changes(
+                                self.panel_ix,
+                                bounds,
+                                &self.size_range,
+                                fixed,
+                            ) {
+                                state.update(cx, |state, cx| {
+                                    state.update_panel_size(
+                                        self.panel_ix,
+                                        bounds,
+                                        self.size_range,
+                                        fixed,
+                                        cx,
+                                    )
+                                });
+                                // This frame told assistive technology where the
+                                // divider was before this layout, and a notify
+                                // during a draw schedules no frame to correct it.
+                                if window.is_a11y_active() {
+                                    window.defer(cx, move |_, cx| {
+                                        state.update(cx, |_, cx| cx.notify())
+                                    });
+                                }
+                            }
+                            tab_stop
+                        }
+                    },
+                    |bounds, tab_stop, window, cx| {
+                        if let Some(focus) = tab_stop {
+                            div().track_focus(&focus).interactivity().paint(
+                                None,
+                                None,
+                                bounds,
+                                None,
+                                window,
+                                cx,
+                                |_, _, _| {},
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            // The focus of the divider, ahead of the contents it stands before, so
+            // Tab meets them in the order on the screen. The band itself has to
+            // paint over those contents and so comes after them.
+            .when_some(divider, |this, (ix, focus, focused)| {
+                let stop = div().absolute().track_focus(&focus);
+                let axis = self.axis;
+                let move_by = move_by(ix);
+                let stop = stop
+                    .id(("resizable-handle-focus", ix))
+                    .test_support()
+                    .map(|this| match axis {
+                        Axis::Horizontal => this.top_0().left_0().h_full().w(px(1.)),
+                        Axis::Vertical => this.top_0().left_0().w_full().h(px(1.)),
                     })
-                }
+                    .map(|handle| {
+                        let (position, range) = state.read(cx).handle_position(ix);
+                        handle
+                            .role(Role::Splitter)
+                            // The orientation of the line, not of its movement.
+                            .aria_orientation(match axis {
+                                Axis::Horizontal => Orientation::Vertical,
+                                Axis::Vertical => Orientation::Horizontal,
+                            })
+                            .aria_numeric_value(position.as_f32() as f64)
+                            .aria_min_numeric_value(range.start.as_f32() as f64)
+                            .aria_max_numeric_value(range.end.as_f32() as f64)
+                            .aria_numeric_value_step(KEY_STEP.as_f32() as f64)
+                            .on_a11y_action(AccessibleAction::Increment, {
+                                let move_by = move_by.clone();
+                                move |_, window, cx| move_by(KEY_STEP, window, cx)
+                            })
+                            .on_a11y_action(AccessibleAction::Decrement, {
+                                let move_by = move_by.clone();
+                                move |_, window, cx| move_by(-KEY_STEP, window, cx)
+                            })
+                            .on_a11y_action(AccessibleAction::SetValue, {
+                                let move_by = move_by.clone();
+                                let state = state.clone();
+                                move |data, window, cx| {
+                                    if let Some(ActionData::NumericValue(target)) = data
+                                        && target.is_finite()
+                                    {
+                                        let (position, _) = state.read(cx).handle_position(ix);
+                                        move_by(px(*target as f32) - position, window, cx);
+                                    }
+                                }
+                            })
+                    })
+                    .when(focused, |handle| {
+                        handle.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if let Some(delta) = key_delta(&event.keystroke, axis) {
+                                move_by(delta, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    });
+                this.child(stop)
             })
             .children(self.children)
             .when_some(previous_panel, |this, ix| {
                 let axis = self.axis;
                 this.child(
                     resize_handle(("resizable-handle", ix), self.axis)
+                        .focus_visible(focus_visible)
                         .when_some(self.handle_appearance.clone(), |handle, appearance| {
                             handle.with_appearance(appearance)
                         })
@@ -427,7 +578,7 @@ impl RenderOnce for ResizablePanel {
 
 struct ResizePanelGroupElement {
     state: Entity<ResizableState>,
-    on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    on_resize: OnResize,
     axis: Axis,
 }
 
@@ -450,19 +601,48 @@ impl Element for ResizePanelGroupElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        (window.request_layout(Style::default(), None, cx), ())
+        // Over the whole group and out of its flow, to measure it.
+        let mut style = Style::default();
+        style.position = Position::Absolute;
+        style.inset.top = px(0.).into();
+        style.inset.left = px(0.).into();
+        style.size = size(relative(1.).into(), relative(1.).into());
+        (window.request_layout(style, None, cx), ())
     }
 
     fn prepaint(
         &mut self,
         _: Option<&gpui::GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
-        _cx: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Self::PrepaintState {
-        ()
+        // The same bounds as last frame change nothing; updating the state for
+        // them would mark it changed every frame.
+        if self.state.read(cx).bounds == bounds {
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            let size_changed = state.bounds.size.along(self.axis) != bounds.size.along(self.axis);
+
+            state.bounds = bounds;
+
+            if size_changed {
+                state.adjust_to_container_size(cx);
+                // The adjustment lands after this frame's layout has already been
+                // computed, and a notify raised during a draw only records the view
+                // as dirty without scheduling a frame for it. Defer the notify so it
+                // runs once the draw has finished and can schedule the settling
+                // frame. Otherwise that frame stays pending until some later input
+                // repaints the window, and the divider appears to jump on hover.
+                let state = cx.entity();
+                window.defer(cx, move |_, cx| {
+                    state.update(cx, |_, cx| cx.notify());
+                });
+            }
+        })
     }
 
     fn paint(

@@ -487,7 +487,8 @@ struct Behavior {
     /// Whether a resizable panel is rendered at all. `None` keeps base's
     /// default, which is that it is.
     visible: Option<bool>,
-    /// Reports the panel sizes of a resizable group once a drag has ended.
+    /// Reports the panel sizes of a resizable group once a drag has ended or a key has
+    /// moved a handle.
     on_resize: Option<CallbackId>,
     /// Reports this element's laid-out size (border box) when it changes.
     on_size_change: Option<CallbackId>,
