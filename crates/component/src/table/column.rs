@@ -282,6 +282,8 @@ impl ColGroup {
 #[derive(Clone)]
 pub(crate) struct DragColumn {
     pub(crate) entity_id: EntityId,
+    /// Tells whether the column at `col_ix` is still the dragged one.
+    pub(crate) key: SharedString,
     pub(crate) name: SharedString,
     pub(crate) width: Pixels,
     pub(crate) col_ix: usize,
