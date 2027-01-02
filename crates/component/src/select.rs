@@ -537,9 +537,9 @@ where
 
         let committed_ix = self.state.selection.first().map(|(ix, _)| *ix);
         self.state.list.update(cx, |list, cx| {
-            if list.selected_index() != committed_ix {
-                list.set_selected_index(committed_ix, window, cx);
-            }
+            // Also when it is there already, or a search that is still running
+            // would move it to its first match.
+            list.set_selected_index(committed_ix, window, cx);
         });
     }
 
@@ -1061,6 +1061,100 @@ mod tests {
         searchable_list::{SearchableListDelegate as _, SearchableVec},
         select::{Select, SelectGroup, SelectState},
     };
+
+    /// Searches after a timer, as a remote search does.
+    struct RemoteItems(SearchableVec<&'static str>);
+
+    impl crate::searchable_list::SearchableListDelegate for RemoteItems {
+        type Item = &'static str;
+
+        fn items_count(&self, section: usize) -> usize {
+            self.0.items_count(section)
+        }
+
+        fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+            self.0.item(ix)
+        }
+
+        fn position<V>(&self, value: &V) -> Option<IndexPath>
+        where
+            Self::Item: crate::searchable_list::SearchableListItem<Value = V>,
+            V: PartialEq,
+        {
+            self.0.position(value)
+        }
+
+        fn perform_search(
+            &mut self,
+            query: &str,
+            window: &mut gpui::Window,
+            cx: &mut gpui::App,
+        ) -> gpui::Task<()> {
+            // The old rows stay until the new ones are there.
+            let (query, items) = (query.to_string(), REMOTE.with(|slot| slot.borrow().clone()));
+            window.spawn(cx, async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                _ = cx.update(|window, cx| {
+                    let Some(state) = items.and_then(|state| state.upgrade()) else {
+                        return;
+                    };
+                    state.update(cx, |state: &mut SelectState<RemoteItems>, cx| {
+                        state.state.list.update(cx, |list, cx| {
+                            let items = &mut list.delegate_mut().delegate.0;
+                            drop(items.perform_search(&query, window, cx));
+                        });
+                    });
+                });
+            })
+        }
+    }
+
+    thread_local! {
+        static REMOTE: std::cell::RefCell<Option<gpui::WeakEntity<SelectState<RemoteItems>>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Closing clears the search. Its rows come later, and highlighting the first
+    /// of them would report it as selected.
+    #[gpui::test]
+    fn closing_during_a_remote_search_selects_nothing(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            let items = RemoteItems(SearchableVec::new(vec!["Rust", "Go"]));
+            cx.new(|cx| SelectState::new(items, None, window, cx).searchable(true))
+        });
+        REMOTE.with(|slot| *slot.borrow_mut() = Some(state.downgrade()));
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(true, cx);
+                state.state.list.update(cx, |list, cx| {
+                    list.set_query("nothing", window, cx);
+                });
+            });
+        });
+        wait(cx);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.toggle_menu(&gpui::ClickEvent::default(), window, cx);
+            });
+        });
+        wait(cx);
+        state.read_with(cx, |state, cx| {
+            let items = &state.state.list.read(cx).delegate().delegate;
+            assert_eq!(items.items_count(0), 2);
+            assert_eq!(state.selected_index(cx), None);
+        });
+    }
 
     /// An option as tall as its lines, or a paragraph that wraps, counting how
     /// often it is rendered.

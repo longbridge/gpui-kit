@@ -192,6 +192,9 @@ pub struct ListState<D: ListDelegate> {
     options: ListOptions,
     delegate: D,
     last_query: Option<String>,
+    /// Whether the highlighted row is the one the running search picked, which
+    /// picks again once its rows are there.
+    highlighted_by_search: bool,
     scroll_handle: VirtualListScrollHandle,
     rows_cache: RowsCache,
     /// The selected item, or with [`Self::multiple`] the lead item the
@@ -251,6 +254,7 @@ where
             rows_cache: RowsCache::default(),
             query_input,
             last_query: None,
+            highlighted_by_search: false,
             selected_index: None,
             selection: SelectionModel::new(),
             selection_rows_count: 0,
@@ -630,6 +634,7 @@ where
             return;
         }
 
+        self.highlighted_by_search = false;
         if self.is_multiple() {
             self.select_only(ix, window, cx);
         } else {
@@ -650,6 +655,7 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.highlighted_by_search = false;
         if self.is_multiple() {
             self.select_only(ix, window, cx);
             return;
@@ -854,16 +860,8 @@ where
             self.selected_index = None;
             self.selection_changed(changed, cx);
         } else if highlight_first {
-            // The row cache is a frame behind the delegate: a search may have
-            // emptied or refilled the list since the last render. Ask the
-            // delegate which row exists now, rather than the cache, so that
-            // Enter confirms the first match instead of a row that is gone.
-            // Like the arrow keys, this passes over a disabled row.
-            let rows = ListRows::new(&self.delegate, cx);
-            let first = rows
-                .next_enabled(None, true)
-                .and_then(|row| rows.index_path(row));
-            self._set_selected_index(first, window, cx);
+            self.highlight_first_match(window, cx);
+            self.highlighted_by_search = !search.is_ready();
         } else {
             self._set_selected_index(None, window, cx);
         }
@@ -871,7 +869,11 @@ where
         self._search_task = cx.spawn_in(window, async move |this, window| {
             search.await;
 
-            _ = this.update_in(window, |this, _, _| {
+            _ = this.update_in(window, |this, window, cx| {
+                // The rows of a search that took a while are only here now.
+                if std::mem::take(&mut this.highlighted_by_search) {
+                    this.highlight_first_match(window, cx);
+                }
                 // Heights of the previous results would misplace the first
                 // rows the list returns to.
                 this.item_heights = None;
@@ -887,6 +889,19 @@ where
                 this.set_searching(false, window, cx);
             });
         });
+    }
+
+    /// Highlights the first row that is not disabled, as the arrow keys would.
+    fn highlight_first_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The row cache is a frame behind the delegate: a search may have
+        // emptied or refilled the list since the last render. Ask the
+        // delegate which row exists now, rather than the cache, so that
+        // Enter confirms the first match instead of a row that is gone.
+        let rows = ListRows::new(&self.delegate, cx);
+        let first = rows
+            .next_enabled(None, true)
+            .and_then(|row| rows.index_path(row));
+        self._set_selected_index(first, window, cx);
     }
 
     fn set_searching(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -978,6 +993,7 @@ where
             return;
         }
 
+        self.highlighted_by_search = false;
         self.selected_index = Some(ix);
         self.delegate.set_selected_index(Some(ix), window, cx);
         self.scroll_to_selected_item(window, cx);
@@ -1432,6 +1448,7 @@ where
                         this.click_item(e, ix, window, cx);
                         return;
                     }
+                    this.highlighted_by_search = false;
                     this.selected_index = Some(ix);
                     this.on_action_confirm(
                         &Confirm {
@@ -2943,6 +2960,118 @@ mod search_tests {
         search("rus", cx);
         search("ru", cx);
         assert_eq!(shown(cx), "ru");
+    }
+
+    /// Its rows are those of the last search that finished.
+    struct RemoteSearch {
+        rows: Vec<&'static str>,
+        selected: Option<IndexPath>,
+    }
+
+    impl ListDelegate for RemoteSearch {
+        type Item = ListItem;
+
+        fn items_count(&self, _: usize, _: &App) -> usize {
+            self.rows.len()
+        }
+
+        fn is_item_disabled(&self, ix: IndexPath, _: &App) -> bool {
+            self.rows[ix.row] == "disabled"
+        }
+
+        fn perform_search(
+            &mut self,
+            query: &str,
+            _: &mut Window,
+            cx: &mut Context<ListState<Self>>,
+        ) -> Task<()> {
+            let rows = match query {
+                "rus" | "rust" => vec!["disabled", "rustc", "rustup"],
+                "rustup" => vec!["rustup"],
+                _ => vec![],
+            };
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                _ = this.update(cx, |this, _| this.delegate_mut().rows = rows);
+            })
+        }
+
+        fn render_item(
+            &mut self,
+            ix: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(ix.row))
+        }
+
+        fn set_selected_index(
+            &mut self,
+            ix: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+            self.selected = ix;
+        }
+    }
+
+    /// Enter confirms the first match, also when the matches come after the query.
+    #[gpui::test]
+    fn the_first_match_is_highlighted_once_a_search_finishes(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let list = cx.update(|window, cx| {
+            let delegate = RemoteSearch {
+                rows: vec![],
+                selected: None,
+            };
+            cx.new(|cx| ListState::new(delegate, window, cx).searchable(true))
+        });
+        let search = |query: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                list.update(cx, |list, cx| list.set_query(query, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            list.read_with(cx, |list, _| {
+                assert_eq!(list.delegate().selected, list.selected_index());
+                list.selected_index().map(|ix| ix.row)
+            })
+        };
+
+        // From no rows at all, past a disabled one.
+        search("rust", cx);
+        assert_eq!(selected(cx), Some(1));
+        // To fewer rows than were shown while searching.
+        search("rustup", cx);
+        assert_eq!(selected(cx), Some(0));
+        search("nothing", cx);
+        assert_eq!(selected(cx), None);
+
+        // A row chosen while the search runs stays chosen.
+        search("rust", cx);
+        assert_eq!(selected(cx), Some(1));
+        search("rus", cx);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.select_item(IndexPath::new(2), window, cx)
+            });
+        });
+        assert_eq!(selected(cx), Some(2));
+
+        search("nothing", cx);
+        assert_eq!(selected(cx), None);
+        search("rust", cx);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(2)), window, cx)
+            });
+        });
+        assert_eq!(selected(cx), Some(2));
     }
 }
 
