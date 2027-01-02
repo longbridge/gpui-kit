@@ -15,7 +15,7 @@ use crate::text::node::{
     Paragraph, Span, Table, TableRow, TextMark, VerticalAlign,
 };
 
-const BLOCK_ELEMENTS: [&str; 36] = [
+const BLOCK_ELEMENTS: [&str; 37] = [
     "html",
     "body",
     "head",
@@ -23,6 +23,7 @@ const BLOCK_ELEMENTS: [&str; 36] = [
     "article",
     "aside",
     "blockquote",
+    "center",
     "details",
     "summary",
     "dialog",
@@ -533,7 +534,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             }
             // A block where only inline content fits, as in a table cell, keeps
             // its text on lines of its own.
-            _ if matches!(name.local.as_ref(), "li" | "pre" | "center" | "tr")
+            _ if matches!(name.local.as_ref(), "li" | "pre" | "tr")
                 || BLOCK_ELEMENTS.contains(&name.local.as_ref()) =>
             {
                 paragraph.end_line();
@@ -831,7 +832,9 @@ fn parse_node(
                     }
                     consume_paragraph(&mut inner, paragraph);
 
-                    let align = block_align(attrs);
+                    let align = block_align(attrs).or_else(|| {
+                        (name.local == local_name!("center")).then_some(TextAlign::Center)
+                    });
                     let indent = name.local == local_name!("dd");
                     if !inner.is_empty() && (align.is_some() || indent) {
                         children.push(BlockNode::Root {
@@ -1385,6 +1388,36 @@ mod tests {
             .into_iter()
             .map(|(text, align, _)| (text, align))
             .collect()
+    }
+
+    /// `<center>` is a centered `<div>`, so the blocks in it stay blocks.
+    #[test]
+    fn test_blocks_in_a_center_element() {
+        let center = Some(TextAlign::Center);
+        assert_eq!(
+            aligned_texts("<center><h1>Title</h1><p>Sub</p></center><p>Body</p>"),
+            vec![
+                ("Title".to_string(), center),
+                ("Sub".to_string(), center),
+                ("Body".to_string(), None),
+            ]
+        );
+        assert_eq!(
+            aligned_texts("Before<center>Text</center>"),
+            vec![("Before".to_string(), None), ("Text".to_string(), center)]
+        );
+
+        let document = super::parse(
+            "<center><h1>Title</h1>\
+             <table><tr><td>Name</td><td>Age</td></tr></table>\
+             <ul><li>One</li><li>Two</li></ul></center>",
+            &mut NodeContext::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            document.to_markdown(),
+            "# Title\n\n| Name | Age |\n| :-- | :-- |\n\n- One\n- Two"
+        );
     }
 
     #[test]

@@ -1794,12 +1794,14 @@ fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>
     }
 }
 
-/// How an HTML block leaves a `<div>` open for the blocks after it.
+/// How an HTML block leaves a `<div>` or `<center>` open for the blocks after it.
 enum HtmlBlockDiv {
-    /// Opens a `<div>` it does not close, with the alignment of its `align`.
+    /// Opens one it does not close, with its alignment.
     Open(Option<TextAlign>),
-    /// Is the `</div>` closing one.
+    /// Is the `</div>` or `</center>` closing one.
     Close,
+    /// Has the `</center>` closing one after content of its own.
+    CloseAfterContent,
 }
 
 fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
@@ -1808,16 +1810,30 @@ fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
     };
     let value = html.value.trim();
     let lower = value.to_ascii_lowercase();
-    if lower == "</div>" {
+    if lower == "</div>" || lower == "</center>" {
         return Some(HtmlBlockDiv::Close);
     }
-    if !lower.starts_with("<div") || lower.contains("</div") {
+    if lower.contains("</center>") && !lower.contains("<center") {
+        return Some(match lower.starts_with("</center>") {
+            true => HtmlBlockDiv::Close,
+            false => HtmlBlockDiv::CloseAfterContent,
+        });
+    }
+    let is_center = lower.starts_with("<center");
+    let (open, close) = match is_center {
+        true => ("<center", "</center"),
+        false => ("<div", "</div"),
+    };
+    if !lower.starts_with(open) || lower.contains(close) {
         return None;
     }
     let tag_end = value.find('>')?;
-    let attrs = value[4..tag_end].trim_end_matches('/');
+    let attrs = value[open.len()..tag_end].trim_end_matches('/');
     if !attrs.is_empty() && !attrs.starts_with(char::is_whitespace) {
         return None;
+    }
+    if is_center {
+        return Some(HtmlBlockDiv::Open(Some(TextAlign::Center)));
     }
     let align = inline_html_attr(attrs, "align").and_then(|align| {
         match align.trim().to_ascii_lowercase().as_str() {
@@ -1861,16 +1877,17 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
                 Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
                 node => ast_to_node(source, node, cx),
             };
+            if let Some(HtmlBlockDiv::Close | HtmlBlockDiv::CloseAfterContent) = div {
+                open_divs.pop();
+            }
             match div {
                 Some(HtmlBlockDiv::Open(align)) => {
                     open_divs.push(align);
                     block
                 }
-                Some(HtmlBlockDiv::Close) => {
-                    open_divs.pop();
-                    block
-                }
-                None => match align {
+                Some(HtmlBlockDiv::Close) => block,
+                // The content before the closing tag is still inside.
+                Some(HtmlBlockDiv::CloseAfterContent) | None => match align {
                     Some(align) => {
                         let span = block.span();
                         BlockNode::Root {
@@ -2242,6 +2259,22 @@ mod tests {
             vec![
                 ("Title".to_string(), center),
                 ("Subtitle".to_string(), center),
+                ("Body".to_string(), None),
+            ]
+        );
+
+        let source = "<center>\n\n# Title\n\n</center>\n\nBody";
+        assert_eq!(
+            top_level_aligns(source),
+            vec![("Title".to_string(), center), ("Body".to_string(), None)]
+        );
+        // The closing tag shares its block with other HTML.
+        let source = "<center>\n\n# Title\n\n<p>Text</p>\n</center>\n\nBody";
+        assert_eq!(
+            top_level_aligns(source),
+            vec![
+                ("Title".to_string(), center),
+                ("Text".to_string(), center),
                 ("Body".to_string(), None),
             ]
         );
