@@ -81,7 +81,7 @@ impl Render for StatusBarStory {
                                             window.push_notification("Switch branch", cx);
                                         }),
                                 )
-                                .left(Separator::vertical().h_3())
+                                .left(Separator::vertical())
                                 .left(
                                     h_flex()
                                         .items_center()
@@ -119,7 +119,7 @@ impl Render for StatusBarStory {
                                             window.push_notification("Go to Line/Column", cx);
                                         }),
                                 )
-                                .right(Separator::vertical().h_3())
+                                .right(Separator::vertical())
                                 .right(
                                     Button::new("encoding")
                                         .ghost()
@@ -175,6 +175,31 @@ impl Render for StatusBarStory {
                                         }),
                                 ),
                         ),
+                    ),
+            )
+            .child(
+                section("Separators")
+                    .description(
+                        "Vertical separators sit between the side labels and the centered content. The left one has custom width and height, the right one a custom height. The last bar has only a right group, pinned to the end.",
+                    )
+                    .max_w(px(760.))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_6()
+                            .child(
+                                StatusBar::new()
+                                    .left("Left")
+                                    .left(Separator::vertical().w(px(24.)).h(px(16.)))
+                                    .child("Center")
+                                    .right(Separator::vertical().h(px(20.)))
+                                    .right("Right"),
+                            )
+                            .child(
+                                StatusBar::new()
+                                    .right(Separator::vertical())
+                                    .right("Right only"),
+                            ),
                     ),
             )
             // Layout cases for verifying the dynamic centering behavior.
