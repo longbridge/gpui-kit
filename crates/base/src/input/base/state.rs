@@ -4127,12 +4127,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .any(|change| change.token_delta.is_some());
 
         if !self.is_multi_line() {
+            // The recorded texts are already masked and valid at the end of the step,
+            // but not between its changes: a composition marks text before its commit
+            // masks it. So they are put back as they are, as one change.
             let emit_events = self.emit_events;
-            if token_aware {
-                self.emit_events = false;
-                self.last_input_edits.clear();
-            }
-            self.replaying_history = token_aware;
+            self.emit_events = false;
+            self.last_input_edits.clear();
+            self.replaying_history = true;
             self.undo_manager.set_ignoring(true);
             for change in &replay.changes {
                 let (range, text) = if undo {
@@ -4147,20 +4148,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.restore_selections(replay.selections);
             self.mode
                 .restore_auto_closed_pairs(replay.auto_closed_pairs.unwrap_or_default());
-            if token_aware {
-                // Token replay bypasses IME normalization; a stale marked range
-                // would otherwise describe text that no longer exists.
-                self.ime_marked_range = None;
-            }
+            // The replay bypasses IME normalization; a stale marked range
+            // would otherwise describe text that no longer exists.
+            self.ime_marked_range = None;
             self.undo_manager.set_ignoring(false);
             self.replaying_history = false;
             self.emit_events = emit_events;
-            if token_aware {
-                if emit_events {
-                    self.emit_change(cx);
-                } else {
-                    self.last_input_edits.clear();
-                }
+            if emit_events {
+                self.emit_change(cx);
+            } else {
+                self.last_input_edits.clear();
             }
             cx.notify();
             return;
@@ -10521,6 +10518,54 @@ mod tests {
                 assert_eq!(state.value(), "12,345");
             });
         });
+    }
+
+    /// Digits typed through an input method are marked before they are committed,
+    /// and only the commit groups the number.
+    #[gpui::test]
+    fn test_number_input_undo_of_a_composition_with_mask(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| {
+            state.mask_pattern(MaskPattern::Number {
+                separator: Some(','),
+                fraction: None,
+            })
+        });
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let changes = changes.clone();
+            cx.subscribe(&input, move |input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    changes
+                        .borrow_mut()
+                        .push(input.read(cx).value().to_string());
+                }
+            })
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("123", window, cx);
+                state.replace_and_mark_text_in_range(None, "4", Some(1..1), window, cx);
+                state.replace_text_in_range(None, "4", window, cx);
+                assert_eq!(state.value(), "1,234");
+            });
+        });
+        changes.borrow_mut().clear();
+        for (undo, value) in [(true, "123"), (false, "1,234"), (true, "123")] {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    if undo {
+                        state.undo(&Undo, window, cx);
+                    } else {
+                        state.redo(&Redo, window, cx);
+                    }
+                    assert_eq!(state.value(), value);
+                });
+            });
+            assert_eq!(changes.take(), [value], "one change for the whole step");
+        }
     }
 
     #[gpui::test]
