@@ -492,6 +492,17 @@ impl DatePickerState {
     fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !open {
             self.focus_back_if_need(window, cx);
+            // A range with only its first day chosen is given up.
+            if self.calendar.read(cx).date() != self.date {
+                let date = self.date;
+                self.calendar.update(cx, |calendar, cx| {
+                    calendar.set_date(date, window, cx);
+                    // The calendar refuses a value with a disabled day.
+                    if calendar.date() != date && matches!(date, Date::Range(..)) {
+                        calendar.set_date(Date::Range(None, None), window, cx);
+                    }
+                });
+            }
         }
         self.open = open;
         self.deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
@@ -1009,6 +1020,58 @@ mod tests {
             Default::default(),
         );
         assert!(!is_open(cx), "a press outside");
+    }
+
+    /// A range with only its first day chosen is given up when the calendar
+    /// closes: the calendar shows the picker's value again, and the next click
+    /// starts a new range.
+    #[gpui::test]
+    fn closing_drops_a_range_with_one_day_chosen(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| DatePickerState::range(window, cx)),
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let calendar = cx.update(|_, cx| state.read(cx).calendar.clone());
+        let day = |day| jiff::civil::date(2026, 9, day);
+
+        for value in [
+            Date::Range(None, None),
+            Date::Range(Some(day(7)), Some(day(9))),
+        ] {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_date(value, window, cx);
+                    state.set_open(true, window, cx);
+                });
+                calendar.update(cx, |calendar, _| calendar.select_date(day(15)));
+                assert_eq!(calendar.read(cx).date(), Date::Range(Some(day(15)), None));
+
+                state.update(cx, |state, cx| state.on_escape(&Cancel, window, cx));
+                assert_eq!(state.read(cx).date(), value);
+                assert_eq!(calendar.read(cx).date(), value);
+            });
+        }
+
+        // The calendar refuses a value with a disabled day, and shows none.
+        let disabled = Rc::new(Matcher::interval(Some(day(10)), None));
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.disabled_matcher = Some(disabled.clone());
+                state.set_open(true, window, cx);
+            });
+            calendar.update(cx, |calendar, _| {
+                calendar.set_disabled_matcher_shared(Some(disabled));
+                calendar.select_date(day(15));
+            });
+            assert_eq!(calendar.read(cx).date(), Date::Range(Some(day(15)), None));
+
+            state.update(cx, |state, cx| state.on_escape(&Cancel, window, cx));
+            let value = Date::Range(Some(day(7)), Some(day(9)));
+            assert_eq!(state.read(cx).date(), value);
+            assert_eq!(calendar.read(cx).date(), Date::Range(None, None));
+        });
     }
 
     struct InPopover {
