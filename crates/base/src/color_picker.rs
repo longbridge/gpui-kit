@@ -19,8 +19,10 @@ use crate::{
 
 const CONTEXT: &str = "ColorPicker";
 
-/// The hex values this picker's text field accepts while being typed.
-const HEX_PATTERN: &str = r"^#[0-9a-fA-F]{0,8}$";
+/// The hex values this picker's text field accepts while being typed. As in
+/// [`parse_hex`], the `#` can be left out, which many tools do when they copy a
+/// color.
+const HEX_PATTERN: &str = r"^#?[0-9a-fA-F]{0,8}$";
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -1088,6 +1090,20 @@ mod tests {
         });
         assert!(!state.read_with(cx, |state, _| state.is_open()));
         assert_eq!(changes.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn the_hex_field_accepts_a_color_without_the_hash(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        cx.update(|window, cx| {
+            let input = state.read(cx).hex_input().clone();
+            input.update(cx, |input, cx| input.insert("FF8800", window, cx));
+        });
+
+        state.read_with(cx, |state, cx| {
+            assert_eq!(state.hex_input().read(cx).value().as_str(), "FF8800");
+            assert_eq!(state.preview().map(hex_string).as_deref(), Some("#FF8800"));
+        });
     }
 
     #[gpui::test]
