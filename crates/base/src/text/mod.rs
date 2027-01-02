@@ -20,6 +20,8 @@ mod node;
 mod range_highlight;
 pub(crate) mod selection;
 mod selection_adapter;
+#[cfg(test)]
+mod selection_ends_tests;
 mod state;
 mod stream_fade;
 mod style;

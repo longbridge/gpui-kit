@@ -1482,6 +1482,22 @@ impl TextSelectionHandle {
         self.0.entity_id()
     }
 
+    /// The content keys of the window selection's anchor and cursor, as far as
+    /// they are in this participant. A press has them before it selects
+    /// anything, when there is no snapshot yet.
+    pub(crate) fn content_keys(&self, cx: &App) -> [Option<TextSelectionContentKey>; 2] {
+        let Some(state) = self.window_selection(cx) else {
+            return [None; 2];
+        };
+        let state = state.read(cx);
+        [&state.anchor, &state.cursor].map(|end| {
+            let end = end.as_ref()?;
+            (end.entity_id() == Some(self.entity_id()))
+                .then_some(end.content_key)
+                .flatten()
+        })
+    }
+
     /// Returns the current geometry selection snapshot for this participant.
     pub fn snapshot(&self, cx: &App) -> Option<TextSelectionSnapshot> {
         self.0.read(cx).snapshot()

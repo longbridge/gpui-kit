@@ -514,7 +514,7 @@ impl TextViewState {
 
     /// Return the selected text, in the view's [`SelectionFormat`].
     pub fn selected_text(&self) -> String {
-        self.selected_text_in(None)
+        self.selected_text_in(None, [false; 2])
     }
 
     /// Return the original Markdown source byte range corresponding to the
@@ -560,12 +560,17 @@ impl TextViewState {
     }
 
     /// Return the selected text, with `blocks` bounding which top-level blocks
-    /// the selection covers.
+    /// the selection covers, and `empty_ends` telling of which of its two ends
+    /// it takes nothing.
     ///
     /// The range comes from the selection endpoints, which know their block
     /// even after it scrolls out of view; see
     /// [`ParsedDocument::selected_text`](crate::text::document::ParsedDocument).
-    pub(super) fn selected_text_in(&self, blocks: Option<RangeInclusive<usize>>) -> String {
+    pub(super) fn selected_text_in(
+        &self,
+        blocks: Option<RangeInclusive<usize>>,
+        empty_ends: [bool; 2],
+    ) -> String {
         let format = self.effective_format();
 
         if self.select_all {
@@ -586,7 +591,9 @@ impl TextViewState {
             return text.clone();
         }
 
-        self.parsed_content.document.selected_text(format, blocks)
+        self.parsed_content
+            .document
+            .selected_text(format, blocks, empty_ends)
     }
 
     /// Force a full re-measure of the block list after the document has been
@@ -1045,6 +1052,15 @@ impl TextViewState {
         }
 
         count.checked_sub(1)
+    }
+
+    /// Whether the top-level block at `ix` shows in the last layout of a view
+    /// that scrolls itself, the only one whose blocks leave its layout.
+    pub(super) fn is_block_in_view(&self, ix: usize) -> bool {
+        let bottom = self.list_state.viewport_bounds().bottom();
+        self.list_state
+            .bounds_for_item(ix)
+            .is_some_and(|bounds| bounds.top() < bottom)
     }
 
     #[doc(hidden)]

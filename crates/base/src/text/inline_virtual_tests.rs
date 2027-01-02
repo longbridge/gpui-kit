@@ -100,7 +100,9 @@ fn inline_virtual_resource_growth_remeasures_all_blocks_and_preserves_copy(
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
     settle(cx);
     let copy_before = root.read_with(cx, |root, cx| {
-        root.view.read(cx).selected_text_in(Some(0..=BLOCKS - 1))
+        root.view
+            .read(cx)
+            .selected_text_in(Some(0..=BLOCKS - 1), [false; 2])
     });
     assert!(
         copy_before.contains("第12段 x² y² English"),
@@ -118,7 +120,7 @@ fn inline_virtual_resource_growth_remeasures_all_blocks_and_preserves_copy(
         root.read_with(cx, |root, cx| root
             .view
             .read(cx)
-            .selected_text_in(Some(0..=BLOCKS - 1))),
+            .selected_text_in(Some(0..=BLOCKS - 1), [false; 2])),
         copy_before
     );
     root.update(cx, |root, cx| {
@@ -127,7 +129,9 @@ fn inline_virtual_resource_growth_remeasures_all_blocks_and_preserves_copy(
     });
     settle(cx);
     let source = root.read_with(cx, |root, cx| {
-        root.view.read(cx).selected_text_in(Some(0..=BLOCKS - 1))
+        root.view
+            .read(cx)
+            .selected_text_in(Some(0..=BLOCKS - 1), [false; 2])
     });
     assert!(source.contains("第12段 $x$ $y$ English"));
 }
