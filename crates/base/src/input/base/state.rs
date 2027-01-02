@@ -2128,9 +2128,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to(
             move |s, sel| {
                 if mirrored {
-                    s.next_end_of_word_at(sel.cursor_offset())
+                    s.visible_word_end_after(sel.cursor_offset())
                 } else {
-                    s.previous_start_of_word_at(sel.cursor_offset())
+                    s.visible_word_start_before(sel.cursor_offset())
                 }
             },
             cx,
@@ -2148,9 +2148,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to(
             move |s, sel| {
                 if mirrored {
-                    s.previous_start_of_word_at(sel.cursor_offset())
+                    s.visible_word_start_before(sel.cursor_offset())
                 } else {
-                    s.next_end_of_word_at(sel.cursor_offset())
+                    s.visible_word_end_after(sel.cursor_offset())
                 }
             },
             cx,
@@ -5024,6 +5024,18 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         }
         offset
+    }
+
+    /// The start of the word before `offset`, or the end of the line before a
+    /// fold that hides it.
+    pub(super) fn visible_word_start_before(&self, offset: usize) -> usize {
+        self.clamp_offset_to_visible_backward(self.previous_start_of_word_at(offset))
+    }
+
+    /// The end of the word after `offset`, or the start of the line after a
+    /// fold that hides it.
+    pub(super) fn visible_word_end_after(&self, offset: usize) -> usize {
+        self.clamp_offset_to_visible_forward(self.next_end_of_word_at(offset))
     }
 
     /// Clip a cursor/selection offset without splitting a CRLF newline. This does
@@ -14155,6 +14167,41 @@ mod tests {
             })
         });
         assert_eq!(folded(&mut cx), vec![5]);
+    }
+
+    /// Moving and selecting by word step over a fold, as moving by character
+    /// does, instead of leaving the caret in text that is not shown.
+    #[gpui::test]
+    fn test_word_movement_steps_over_a_fold(cx: &mut TestAppContext) {
+        use crate::input::FoldRange;
+
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        let text = "fn one {\n    two();\n    three();\n}\nfour";
+        let header_end = text.find('\n').unwrap();
+        let closing = text.find('}').unwrap();
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.apply_highlighter_fold_candidates(vec![FoldRange::new(0, 3)], cx);
+                state.display_map.set_folded(0, true);
+
+                state.set_selected_range(header_end..header_end, cx);
+                state.move_to_next_word(&MoveToNextWord, window, cx);
+                assert_eq!(state.selected_range(), closing..closing);
+                state.move_to_previous_word(&MoveToPreviousWord, window, cx);
+                assert_eq!(state.selected_range(), header_end..header_end);
+
+                state.select_to_next_word(&SelectToNextWordEnd, window, cx);
+                assert_eq!(state.selected_range(), header_end..closing);
+                state.set_selected_range(closing..closing, cx);
+                state.select_to_previous_word(&SelectToPreviousWordStart, window, cx);
+                assert_eq!(state.selected_range(), header_end..closing);
+                assert!(state.display_map.is_folded_at(0));
+            });
+        });
     }
 
     /// Unfolding at a position opens exactly the folds hiding it.
