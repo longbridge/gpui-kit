@@ -1311,10 +1311,15 @@ fn longest_backtick_run(code: &str) -> usize {
 }
 
 /// `code` between backticks: more of them than any run inside it, which would
-/// end the span early, and padded when it starts or ends with one.
+/// end the span early, and padded when it starts or ends with one. Code between
+/// spaces or line breaks, which a parser reads as spaces, is padded as well: it
+/// takes one space off both ends, unless there is nothing else.
 fn code_span(code: &str) -> String {
     let delimiter = "`".repeat(longest_backtick_run(code) + 1);
-    let padding = if code.starts_with('`') || code.ends_with('`') {
+    let spaces = [' ', '\n'];
+    let between_spaces =
+        code.starts_with(spaces) && code.ends_with(spaces) && !code.trim_matches(spaces).is_empty();
+    let padding = if code.starts_with('`') || code.ends_with('`') || between_spaces {
         " "
     } else {
         ""
@@ -6777,6 +6782,37 @@ mod tests {
             copy(TextMark::default().bold().code(), 0..8),
             "see **`the `**"
         );
+    }
+
+    #[test]
+    fn reconstruct_markdown_keeps_the_spaces_around_code() {
+        // What the copy pastes as.
+        let pasted = |markdown: &str| {
+            let document =
+                crate::text::format::markdown::parse(markdown, &mut NodeContext::default())
+                    .unwrap();
+            let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                panic!("expected a paragraph, got {:?}", document.blocks);
+            };
+            paragraph.text()
+        };
+        for (code, markdown) in [
+            ("  commit ", "`   commit  `"),
+            (" commit ", "`  commit  `"),
+            (" commit", "` commit`"),
+            ("commit ", "`commit `"),
+            (" ", "` `"),
+            // A line break, as `<br>` in HTML code, is read as a space.
+            ("\ncommit\n", "` \ncommit\n `"),
+            (" a\n", "`  a\n `"),
+        ] {
+            let marks = vec![(0..code.len(), TextMark::default().code())];
+            let copied = reconstruct_markdown(code, &marks, 0..code.len());
+            assert_eq!(copied, markdown);
+            assert_eq!(pasted(&copied), code);
+        }
+        // Nothing is taken off where there are only spaces and line breaks.
+        assert_eq!(code_span(" \n "), "` \n `");
     }
 
     #[test]
