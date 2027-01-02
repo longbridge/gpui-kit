@@ -1,4 +1,4 @@
-use crate::input::InputModeKind;
+use crate::input::{InputModeKind, rope_ext::is_word_char};
 use aho_corasick::AhoCorasick;
 use gpui::{Context, SharedString, Window};
 use ropey::Rope;
@@ -228,7 +228,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// A match is a whole word when the character immediately before it and
     /// the character immediately after it are not word characters
-    /// (`char::is_alphanumeric()` or `_`). The bounds are evaluated on whole
+    /// (alphanumeric characters, `_`, or nonspacing marks). The bounds use whole
     /// Unicode characters, so a match adjacent to an accented letter or a CJK
     /// character is not a whole word. In a regular expression search the word
     /// characters are the ones `\w` matches.
@@ -501,8 +501,8 @@ impl SearchMatcher {
     /// [`SearchMatcher::update_query`] changes the query, so a search UI only
     /// sets it when the user toggles the option. A match is kept when the
     /// characters around it on both sides are not word characters
-    /// (`char::is_alphanumeric()` or `_`, and for a regular expression the ones
-    /// `\w` matches).
+    /// (alphanumeric characters, `_`, or nonspacing marks for a literal
+    /// search, and the characters matched by `\w` for a regular expression).
     pub fn set_whole_word(&mut self, whole_word: bool) {
         if self.whole_word == whole_word {
             return;
@@ -746,7 +746,7 @@ fn compile_pattern(query: &str, case_insensitive: bool, whole_word: bool) -> Opt
 pub(super) fn has_whole_word_boundaries(text: &str, range: &Range<usize>) -> bool {
     let before = text[..range.start].chars().next_back();
     let after = text[range.end..].chars().next();
-    !before.is_some_and(is_word_character) && !after.is_some_and(is_word_character)
+    !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
 }
 
 /// Put braces around the group numbers in a replacement, `$1` as `${1}`, so that
@@ -781,10 +781,6 @@ fn delimit_group_numbers(replacement: &str, groups: usize) -> String {
     }
     result.push_str(rest);
     result
-}
-
-fn is_word_character(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
 }
 
 impl Iterator for SearchMatcher {
@@ -937,6 +933,15 @@ mod tests {
 
         // The same boundaries hold when the query itself is non-ASCII.
         assert_eq!(whole_word_ranges("猫 猫猫 猫", "猫"), vec![0..3, 11..14]);
+    }
+
+    #[test]
+    fn whole_word_search_keeps_combining_marks_with_their_base() {
+        // The accent in the first word is a separate code point.
+        let text = "cafe\u{301} cafe";
+        assert_eq!(whole_word_ranges(text, "cafe"), vec![7..11]);
+        assert_eq!(whole_word_ranges(text, "cafe\u{301}"), vec![0..6]);
+        assert!(whole_word_ranges("a\u{301}b", "b").is_empty());
     }
 
     #[test]

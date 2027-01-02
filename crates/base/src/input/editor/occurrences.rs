@@ -334,6 +334,7 @@ mod tests {
         let mut check = |steps: &[&str]| check(&editor, cx, all, steps);
 
         check(&["id ids\ni|d (id)", "«id» ids\n«id» («id»)"]);
+        check(&["ca|fe cafe\u{301} cafe", "«cafe» cafe\u{301} «cafe»"]);
         check(&["«id» ids grid", "«id» «id»s gr«id»"]);
         check(&["«a» «b» a", "«a» «b» a"]);
         // Matches never overlap a selection.
