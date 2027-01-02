@@ -143,6 +143,8 @@ let input = cx.new(|cx|
 
 ### 输入掩码
 
+用 `9` 匹配 ASCII 数字，`A` 匹配 ASCII 字母，`#` 匹配字母或数字（均限 ASCII），`*` 匹配任意字符。掩码会将其他字符作为分隔符原样插入。例如，`AAA-###-999` 会将 `ABC4D5678` 格式化为 `ABC-4D5-678`。
+
 ```rust
 let input = cx.new(|cx|
     InputState::new(window, cx)
@@ -151,7 +153,7 @@ let input = cx.new(|cx|
 
 let input = cx.new(|cx|
     InputState::new(window, cx)
-        .mask_pattern("AAA-###-AAA")
+        .mask_pattern("AAA-###-999")
 );
 
 use gpui_kit::component::input::MaskPattern;
