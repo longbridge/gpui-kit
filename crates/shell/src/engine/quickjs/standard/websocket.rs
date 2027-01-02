@@ -348,6 +348,7 @@ fn handle_command(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
     reads: &mut VecDeque<PendingRead>,
     messages: &mut VecDeque<IncomingMessage>,
+    ended: &mut Option<String>,
 ) -> bool {
     match command {
         Command::Read(reply) => {
@@ -358,6 +359,14 @@ fn handle_command(
             }
             true
         }
+        Command::Write(_, reply) if let Some(error) = ended => {
+            reply.settle(Err(error.clone()));
+            !messages.is_empty()
+        }
+        Command::Close(reply) if let Some(error) = ended => {
+            reply.settle(Err(error.clone()));
+            false
+        }
         Command::Write(message, reply) => {
             let result = socket
                 .send(message)
@@ -365,9 +374,12 @@ fn handle_command(
             let alive = result.is_ok();
             reply.settle(result);
             if !alive {
-                fail_reads(reads, "WebSocket connection is closed".to_owned());
+                let error = "WebSocket connection is closed".to_owned();
+                fail_reads(reads, error.clone());
+                // The rest of a message that was given up on must not go out
+                // with a later one. What the peer sent can still be read.
+                *ended = Some(error);
             }
-            // What the peer sent before can still be read.
             alive || !messages.is_empty()
         }
         Command::Close(reply) => {
@@ -389,14 +401,15 @@ fn handle_command(
 fn run_actor(mut socket: WebSocket<MaybeTlsStream<TcpStream>>, receiver: Receiver<Command>) {
     let mut reads = VecDeque::new();
     let mut messages = VecDeque::new();
-    // Why the socket has nothing more to read. The messages that came before
+    // Why the socket is not used any more. The messages that came before
     // that are still handed out first.
     let mut ended = None;
     loop {
         if reads.is_empty() {
             match receiver.recv_timeout(READ_SLICE) {
                 Ok(command) => {
-                    if !handle_command(command, &mut socket, &mut reads, &mut messages) {
+                    if !handle_command(command, &mut socket, &mut reads, &mut messages, &mut ended)
+                    {
                         break;
                     }
                 }
@@ -408,7 +421,8 @@ fn run_actor(mut socket: WebSocket<MaybeTlsStream<TcpStream>>, receiver: Receive
         loop {
             match receiver.try_recv() {
                 Ok(command) => {
-                    if !handle_command(command, &mut socket, &mut reads, &mut messages) {
+                    if !handle_command(command, &mut socket, &mut reads, &mut messages, &mut ended)
+                    {
                         return;
                     }
                 }

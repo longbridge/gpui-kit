@@ -346,6 +346,34 @@ export default class Probe extends View {
 }
 "#;
 
+const WEBSOCKET_STALLED_WRITE_UNREAD_PROBE: &str = r#"
+import { div, View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { WebSocket } from "websocket";
+
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      const seen = [];
+      const attempt = async (operation) => {
+        try { seen.push(await operation()); } catch (error) { seen.push(error.message); }
+      };
+      const socket = await WebSocket.connect("__URL__");
+      // The message of the peer arrives and is not read yet.
+      await cx.sleep(200);
+      await attempt(() => socket.write("x".repeat(8 * 1024 * 1024)));
+      await attempt(() => socket.write("later"));
+      await attempt(() => socket.read());
+      await attempt(() => socket.read());
+      this.state = `done:${seen.join("|")}`;
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
 const WEBSOCKET_QUEUE_LIMIT_PROBE: &str = r#"
 import { div, View } from "gpui-kit";
 import { v_flex } from "gpui-base";
@@ -1067,6 +1095,49 @@ fn websocket_write_rejects_when_the_peer_stops_reading(cx: &mut TestAppContext) 
     assert!(
         rendered.contains("rejected:WebSocket write timed out"),
         "a stalled WebSocket write must reject before the server is released: {rendered}"
+    );
+}
+
+/// A write that timed out ends the connection, also with a message left to
+/// read: the peer has half of what was written, and the rest must not follow.
+#[gpui::test]
+fn websocket_is_not_written_to_after_a_write_timed_out(cx: &mut TestAppContext) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("WebSocket listener");
+    let address = listener.local_addr().expect("listener address");
+    let (release, release_receiver) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("WebSocket connection");
+        let mut socket = tungstenite::accept(stream).expect("WebSocket handshake");
+        socket
+            .send(Message::Text("hello".into()))
+            .expect("server message");
+        let _ = release_receiver.recv_timeout(Duration::from_secs(5));
+    });
+
+    let source =
+        WEBSOCKET_STALLED_WRITE_UNREAD_PROBE.replace("__URL__", &format!("ws://{address}/unread"));
+    let (_runtime, view, mut context) = probe(cx, &source);
+    context.run_until_parked();
+    let mut rendered = String::new();
+    for _ in 0..80 {
+        thread::sleep(Duration::from_millis(25));
+        context.executor().advance_clock(Duration::from_millis(25));
+        context.run_until_parked();
+        draw(&mut context, &view);
+        rendered = snapshot(&mut context, &view);
+        if rendered.contains("done:") {
+            break;
+        }
+    }
+
+    let _ = release.send(());
+    server.join().expect("WebSocket server");
+    assert!(
+        rendered.contains(
+            "done:WebSocket write timed out|WebSocket connection is closed\
+             |hello|WebSocket connection is closed"
+        ),
+        "{rendered}"
     );
 }
 
