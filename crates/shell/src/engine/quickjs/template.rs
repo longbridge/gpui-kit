@@ -57,7 +57,7 @@ use crate::engine::quickjs::js_error;
 use rquickjs::{Coerced, Ctx, Function, Persistent, Result as JsResult, Value};
 use smallvec::SmallVec;
 
-use super::{CallbackEntry, ShellRuntime};
+use super::{CallbackEntry, ShellRuntime, WellFormed};
 use crate::{
     runtime::ApplicationGeneration,
     scope,
@@ -504,7 +504,8 @@ fn text_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> JsResult<String> {
              or a boolean",
         ));
     }
-    Ok(value.clone().get::<Coerced<String>>()?.0)
+    let text = value.get::<Coerced<rquickjs::String>>()?.0;
+    Ok(text.into_value().get::<WellFormed>()?.0)
 }
 
 #[cfg(test)]

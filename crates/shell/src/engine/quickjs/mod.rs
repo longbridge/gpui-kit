@@ -980,6 +980,28 @@ impl<'js> FromJs<'js> for NestedViewClass {
     }
 }
 
+/// A script's string as Rust text, with each lone surrogate replaced by U+FFFD.
+///
+/// A script counts in UTF-16, so `slice` can cut an emoji in two and keep a
+/// half, which the plain conversion to `String` refuses.
+struct WellFormed(String);
+
+impl<'js> FromJs<'js> for WellFormed {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
+        let string = rquickjs::String::from_js(ctx, value)?;
+        match string.to_string() {
+            Ok(text) => Ok(Self(text)),
+            Err(JsError::Utf8(_)) => {
+                let prototype: Object =
+                    ctx.globals().get::<_, Object>("String")?.get("prototype")?;
+                let well_formed: Function = prototype.get("toWellFormed")?;
+                Ok(Self(well_formed.call((This(string),))?))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 struct NestedViewProps(Persistent<Value<'static>>);
 
 impl<'js> FromJs<'js> for NestedViewProps {
@@ -7753,7 +7775,7 @@ impl ShellRuntime {
             let text_view_runtime = runtime.clone();
             globals.set(
                 "__text_view",
-                Func::from(move |ctx: Ctx<'_>, id: String, text: String, format: String| -> JsResult<SpecId> {
+                Func::from(move |ctx: Ctx<'_>, id: String, WellFormed(text): WellFormed, format: String| -> JsResult<SpecId> {
                     let format = match format.as_str() {
                         "html" => crate::spec::TextViewFormat::Html,
                         "markdown" => crate::spec::TextViewFormat::Markdown,
@@ -9441,9 +9463,11 @@ fn text_constructor(
 ) -> JsResult<()> {
     globals.set(
         name,
-        Func::from(move |ctx: Ctx<'_>, value: String| -> JsResult<SpecId> {
-            Ok(upgrade(&runtime, &ctx)?.push_node(build(value)))
-        }),
+        Func::from(
+            move |ctx: Ctx<'_>, WellFormed(value): WellFormed| -> JsResult<SpecId> {
+                Ok(upgrade(&runtime, &ctx)?.push_node(build(value)))
+            },
+        ),
     )
 }
 
@@ -9740,12 +9764,12 @@ fn list_constructor(
 /// A retained child view counts, the way an `Entity<V>` is itself renderable in
 /// GPUI: a view whose whole job is to hold one child should be able to say so
 /// by returning it, rather than wrapping it in a container it does not want.
-fn element_id(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<SpecId> {
+fn element_id<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> JsResult<SpecId> {
     // A string is an element, so a view whose whole output is a word may say so
     // — `render` returns `impl IntoElement` in GPUI, and `&str` implements it.
     if value.as_string().is_some() {
         let make: rquickjs::Function = ctx.globals().get("__text")?;
-        return make.call((value.get::<String>()?,));
+        return make.call((value.clone(),));
     }
     let Some(object) = value.as_object() else {
         return Err(js_error::type_error(
@@ -9862,8 +9886,8 @@ fn component_data_from_js<'js>(
         }
         return Ok(ComponentDataValue::Number(v));
     }
-    if let Some(v) = value.as_string() {
-        let v = v.to_string()?;
+    if value.is_string() {
+        let WellFormed(v) = value.get()?;
         budget.string_bytes = budget.string_bytes.saturating_add(v.len());
         if budget.string_bytes > MAX_COMPONENT_DATA_STRING_BYTES {
             return Err(js_error::range_error(
@@ -10689,8 +10713,8 @@ fn bridge(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<Bridged> {
         Bridged::Bool(flag)
     } else if let Some(number) = value.as_number() {
         Bridged::Number(number)
-    } else if let Some(text) = value.as_string() {
-        Bridged::Str(text.to_string()?)
+    } else if value.is_string() {
+        Bridged::Str(value.get::<WellFormed>()?.0)
     } else if let Some(background) = value
         .as_object()
         .map(|object| background_object(ctx, object))

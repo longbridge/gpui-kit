@@ -5,7 +5,7 @@
 //! `RangeError` naming the label rather than a decoder that quietly reads the
 //! bytes as something they are not.
 
-use crate::engine::quickjs::js_error;
+use crate::engine::quickjs::{WellFormed, js_error};
 use std::cell::{Cell, RefCell};
 
 use rquickjs::{
@@ -279,15 +279,7 @@ fn buffer_source<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Vec<u8>> {
 /// U+FFFD — the USVString conversion `TextEncoder` is specified to apply.
 fn usv_string<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<String> {
     let string = Coerced::<rquickjs::String>::from_js(ctx, value)?.0;
-    match string.to_string() {
-        Ok(text) => Ok(text),
-        Err(rquickjs::Error::Utf8(_)) => {
-            let prototype: Object = ctx.globals().get::<_, Object>("String")?.get("prototype")?;
-            let well_formed: Function = prototype.get("toWellFormed")?;
-            well_formed.call::<_, String>((This(string),))
-        }
-        Err(error) => Err(error),
-    }
+    Ok(WellFormed::from_js(ctx, string.into_value())?.0)
 }
 
 #[cfg(test)]
