@@ -251,21 +251,15 @@ impl MaskPattern {
 
         match self {
             Self::Pattern { tokens, .. } => {
-                if let Some(token) = tokens.get(pos) {
+                // A mask can insert several separators before the next input, as in "(999) 999".
+                for token in tokens.iter().skip(pos) {
                     if token.is_match(ch) {
                         return true;
                     }
-
-                    if token.is_sep() {
-                        // If next token is match, it's valid
-                        if let Some(next_token) = tokens.get(pos + 1) {
-                            if next_token.is_match(ch) {
-                                return true;
-                            }
-                        }
+                    if !token.is_sep() {
+                        break;
                     }
                 }
-
                 false
             }
             Self::Number { .. } => true,
@@ -673,6 +667,18 @@ mod tests {
         let unmasked_text = mask.unmask(&masked_text);
         assert_eq!(unmasked_text, "123456A(111)");
         assert_eq!(mask.is_valid(&masked_text), true);
+    }
+
+    #[test]
+    fn valid_at_skips_consecutive_separators_but_stops_at_the_next_input() {
+        let mask = MaskPattern::new("(999) 9A");
+        assert_eq!(mask.mask("1234"), "(123) 4");
+        // At the closing parenthesis, either separator or the next digit is valid.
+        assert!(mask.is_valid_at(')', 4));
+        assert!(mask.is_valid_at(' ', 4));
+        assert!(mask.is_valid_at('4', 4));
+        assert!(!mask.is_valid_at('A', 4));
+        assert!(!mask.is_valid_at('4', 8));
     }
 
     #[test]
