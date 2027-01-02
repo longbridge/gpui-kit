@@ -298,7 +298,144 @@ fn attr_width_height(
     (width, height)
 }
 
-fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
+/// The rows of a table while it is parsed, and the cells in them that span
+/// more than one column or row.
+#[derive(Default)]
+struct TableRows {
+    rows: Vec<TableRow>,
+    /// In the order of the cells.
+    spans: Vec<CellSpan>,
+    /// The index in `rows` that each `<thead>`, `<tbody>` or `<tfoot>` after
+    /// the first span starts at.
+    sections: Vec<usize>,
+}
+
+struct CellSpan {
+    row: usize,
+    cell: usize,
+    columns: usize,
+    rows: usize,
+}
+
+/// How far to the right a cell can cover the rows below it. Each row looks at
+/// all the columns covered.
+const MAX_COVERED_COLUMNS: usize = 1000;
+
+/// How many empty cells the spans of a table make at most, for each of its
+/// rows. A few bytes of HTML can span any number of columns.
+const MAX_EMPTY_CELLS_PER_ROW: usize = 64;
+
+impl TableRows {
+    /// Starts a `<thead>`, `<tbody>` or `<tfoot>`, where no cell reaches into.
+    fn start_section(&mut self) {
+        if !self.spans.is_empty() {
+            self.sections.push(self.rows.len());
+        }
+    }
+
+    /// Notes what the cell at index `cell` of the next row spans.
+    fn add_span(&mut self, cell: usize, attrs: &RefCell<Vec<html5ever::Attribute>>) {
+        let (mut columns, mut rows) = (1, 1);
+        for attr in attrs.borrow().iter() {
+            let span = || attr.value.trim().parse::<usize>().ok();
+            // The limits are those of the HTML standard.
+            if attr.name.local == local_name!("colspan") {
+                columns = span().unwrap_or(1).clamp(1, 1000);
+            } else if attr.name.local == local_name!("rowspan") {
+                rows = match span() {
+                    Some(0) => usize::MAX,
+                    rows => rows.unwrap_or(1).min(65534),
+                };
+            }
+        }
+        if columns > 1 || rows > 1 {
+            self.spans.push(CellSpan {
+                row: self.rows.len(),
+                cell,
+                columns,
+                rows,
+            });
+        }
+    }
+
+    /// The rows, with empty cells where a span moves the cells after it.
+    fn finish(self) -> Vec<TableRow> {
+        if self.spans.is_empty() {
+            return self.rows;
+        }
+
+        // The column that each cell starts at, and the one after each row.
+        let mut starts = vec![];
+        let mut ends = Vec::with_capacity(self.rows.len());
+        // How many more rows a cell above still covers, by column.
+        let mut covered: Vec<usize> = vec![];
+        let mut spans = self.spans.into_iter().peekable();
+        let mut sections = self.sections.into_iter().peekable();
+        for (row_ix, row) in self.rows.iter().enumerate() {
+            while sections.next_if_eq(&row_ix).is_some() {
+                covered.clear();
+            }
+            let mut column = 0;
+            for cell_ix in 0..row.children.len() {
+                column = next_free_column(&covered, column);
+                starts.push(column);
+                let span = spans.next_if(|span| (span.row, span.cell) == (row_ix, cell_ix));
+                let (columns, rows) = span.map_or((1, 1), |span| (span.columns, span.rows));
+                let end = column + columns;
+                let covered_end = end.min(MAX_COVERED_COLUMNS);
+                if rows > 1 && column < covered_end {
+                    covered.resize(covered.len().max(covered_end), 0);
+                    for covered in &mut covered[column..covered_end] {
+                        *covered = rows.max(*covered);
+                    }
+                }
+                column = end;
+            }
+            ends.push(next_free_column(&covered, column));
+            for rows in &mut covered {
+                *rows = rows.saturating_sub(1);
+            }
+        }
+
+        // A column that no cell starts at shows nothing.
+        let mut columns = starts.clone();
+        columns.sort_unstable();
+        columns.dedup();
+        let mut empty_cells = self.rows.len() * MAX_EMPTY_CELLS_PER_ROW;
+        let mut fill_up_to = |row: &mut TableRow, column: usize| {
+            let index = columns.partition_point(|start| *start < column);
+            let missing = index.saturating_sub(row.children.len()).min(empty_cells);
+            empty_cells -= missing;
+            let len = row.children.len() + missing;
+            row.children.resize_with(len, Default::default);
+        };
+        let mut starts = starts.into_iter();
+        self.rows
+            .into_iter()
+            .zip(ends)
+            .filter(|(cells, _)| !cells.children.is_empty())
+            .map(|(cells, end)| {
+                let mut row = TableRow::default();
+                for (cell, column) in cells.children.into_iter().zip(&mut starts) {
+                    fill_up_to(&mut row, column);
+                    row.children.push(cell);
+                }
+                fill_up_to(&mut row, end);
+                row
+            })
+            .collect()
+    }
+}
+
+/// The first column from `column` on that no cell above covers.
+fn next_free_column(covered: &[usize], mut column: usize) -> usize {
+    while covered.get(column).is_some_and(|rows| *rows > 0) {
+        column += 1;
+    }
+    column
+}
+
+fn parse_table_row(table: &mut TableRows, node: &Rc<Node>) {
     let mut row = TableRow::default();
     let mut count = 0;
     for child in node.children.borrow().iter() {
@@ -312,13 +449,18 @@ fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
                 // their columns, as a Markdown table's empty cells do.
                 count += 1;
                 parse_table_cell(&mut row, child, attrs);
+                if !attrs.borrow().is_empty() {
+                    table.add_span(row.children.len() - 1, attrs);
+                }
             }
             _ => {}
         }
     }
 
-    if count > 0 {
-        table.children.push(row);
+    // A row without cells is one that a cell above can cover.
+    let is_row = |node: &Node| matches!(&node.data, NodeData::Element { name, .. } if name.local == local_name!("tr"));
+    if count > 0 || (!table.spans.is_empty() && is_row(node)) {
+        table.rows.push(row);
     }
 }
 
@@ -710,7 +852,7 @@ fn parse_node(
                 let mut children = vec![];
                 consume_paragraph(&mut children, paragraph);
 
-                let mut table = Table::default();
+                let mut rows = TableRows::default();
                 // A footer is drawn after the body wherever it sits in the
                 // source, as a browser lays out `table-footer-group` rows.
                 let mut footers = vec![];
@@ -720,8 +862,9 @@ fn parse_node(
                             if name.local == local_name!("tbody")
                                 || name.local == local_name!("thead") =>
                         {
+                            rows.start_section();
                             for sub_child in child.children.borrow().iter() {
-                                parse_table_row(&mut table, &sub_child);
+                                parse_table_row(&mut rows, &sub_child);
                             }
                         }
                         NodeData::Element { ref name, .. }
@@ -730,18 +873,22 @@ fn parse_node(
                             footers.push(child.clone());
                         }
                         _ => {
-                            parse_table_row(&mut table, &child);
+                            parse_table_row(&mut rows, &child);
                         }
                     }
                 }
                 for footer in footers {
+                    rows.start_section();
                     for row in footer.children.borrow().iter() {
-                        parse_table_row(&mut table, row);
+                        parse_table_row(&mut rows, row);
                     }
                 }
                 consume_paragraph(&mut children, paragraph);
 
-                let table = BlockNode::Table(table);
+                let table = BlockNode::Table(Table {
+                    children: rows.finish(),
+                    ..Default::default()
+                });
                 if children.len() > 0 {
                     children.push(table);
                     Some(BlockNode::Root {
@@ -1308,6 +1455,93 @@ mod tests {
             ),
             vec![vec!["A", "", "C"], vec!["", "", ""], vec!["x"]]
         );
+    }
+
+    #[test]
+    fn test_cells_after_a_spanning_table_cell_keep_their_column() {
+        // A cell that goes on in the rows below it.
+        assert_eq!(
+            table_cells(
+                "<table><tr><th>Team</th><th>Name</th><th>Age</th></tr>\
+                 <tr><td rowspan=\"2\">A</td><td>Bob</td><td>30</td></tr>\
+                 <tr><td>Eve</td><td>25</td></tr>\
+                 <tr><td>B</td><td>Kim</td><td>41</td></tr></table>"
+            ),
+            vec![
+                vec!["Team", "Name", "Age"],
+                vec!["A", "Bob", "30"],
+                vec!["", "Eve", "25"],
+                vec!["B", "Kim", "41"],
+            ]
+        );
+        // A heading over two columns.
+        assert_eq!(
+            table_cells(
+                "<table><tr><th colspan=2>Name</th><th>Age</th></tr>\
+                 <tr><td>Bob</td><td>Ray</td><td>30</td></tr></table>"
+            ),
+            vec![vec!["Name", "", "Age"], vec!["Bob", "Ray", "30"]]
+        );
+        // Both, and a span up to the end of its section.
+        assert_eq!(
+            table_cells(
+                "<table><thead><tr><th rowspan=0 colspan=2>A</th><th>B</th></tr>\
+                 <tr><th>C</th></tr></thead>\
+                 <tbody><tr><td>1</td><td>2</td><td>3</td></tr></tbody></table>"
+            ),
+            vec![vec!["A", "", "B"], vec!["", "", "C"], vec!["1", "2", "3"]]
+        );
+        // A span that no row has cells under adds no empty column.
+        assert_eq!(
+            table_cells(
+                "<table><tr><td colspan=100>All</td></tr>\
+                 <tr><td colspan=3>1</td><td colspan=3>2</td></tr></table>"
+            ),
+            vec![vec!["All", ""], vec!["1", "2"]]
+        );
+        // The places a span covers at the end of a row.
+        assert_eq!(
+            table_cells(
+                "<table><tr><th>Id</th><th colspan=2>Name</th></tr>\
+                 <tr><td>1</td><td>Bob</td><td rowspan=2>Ray</td></tr>\
+                 <tr><td>2</td><td>Kim</td></tr></table>"
+            ),
+            vec![
+                vec!["Id", "Name", ""],
+                vec!["1", "Bob", "Ray"],
+                vec!["2", "Kim", ""],
+            ]
+        );
+        // A covered row without cells of its own shows nothing, but counts.
+        assert_eq!(
+            table_cells(
+                "<table><tr><td rowspan=2>A</td><td>B</td></tr><tr></tr>\
+                 <tr><td>C</td><td>D</td></tr></table>"
+            ),
+            vec![vec!["A", "B"], vec!["C", "D"]]
+        );
+        // Of two cells that cover the same place, the one that ends last.
+        assert_eq!(
+            table_cells(
+                "<table><tr><td>A</td><td rowspan=3>B</td><td>C</td></tr>\
+                 <tr><td colspan=2 rowspan=1>D</td><td>E</td></tr>\
+                 <tr><td>F</td><td>G</td></tr></table>"
+            ),
+            vec![vec!["A", "B", "C"], vec!["D", "", "E"], vec!["F", "", "G"]]
+        );
+    }
+
+    /// A short source can't make a table of any size.
+    #[test]
+    fn test_empty_cells_of_spanning_table_cells_are_limited() {
+        let cells = |row: &str| {
+            let first = "<td rowspan=0>1</td>".repeat(500);
+            let html = format!("<table><tr>{first}</tr>{}</table>", row.repeat(500));
+            table_cells(&html).iter().map(Vec::len).sum::<usize>()
+        };
+        for row in ["<tr><td>1</td></tr>", "<tr><td colspan=1000>1</td></tr>"] {
+            assert_eq!(cells(row), 500 + 500 + 501 * super::MAX_EMPTY_CELLS_PER_ROW);
+        }
     }
 
     /// The text of the one paragraph `html` parses to.
