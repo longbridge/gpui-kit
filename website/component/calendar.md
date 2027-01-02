@@ -140,18 +140,20 @@ Calendar::new(&state)
 
 ### Custom Disabled Dates
 
+Jiff's `date.day()` counts from 1. To disable the first five days of every month, include day 5 in the comparison.
+
 ```rust
-// Disable first 5 days of each month
+let first_five = Matcher::custom(|date| date.day() <= 5);
 let state = cx.new(|cx| {
-    CalendarState::new(window, cx)
-        .disabled_matcher(Matcher::custom(|date| {
-            date.day0() < 5 // day0() returns 0-based day
-        }))
+    CalendarState::new(window, cx).disabled_matcher(first_five)
 });
 
 Calendar::new(&state)
+```
 
-// Disable all Mondays
+To disable Mondays instead, check the weekday.
+
+```rust
 let state = cx.new(|cx| {
     CalendarState::new(window, cx)
         .disabled_matcher(Matcher::custom(|date| {
@@ -160,8 +162,13 @@ let state = cx.new(|cx| {
 });
 
 Calendar::new(&state)
+```
 
-// Disable past dates
+To disable past dates, compare each day with today's date.
+
+```rust
+use jiff::ZonedDateTime;
+
 let state = cx.new(|cx| {
     CalendarState::new(window, cx)
         .disabled_matcher(Matcher::custom(|date| {

@@ -107,6 +107,19 @@ let state = cx.new(|cx| {
 
 ### 自定义禁用规则
 
+Jiff 的 `date.day()` 从 1 开始计数。要禁用每月的前五天，判断条件需要包含 5 号。
+
+```rust
+let first_five = Matcher::custom(|date| date.day() <= 5);
+let state = cx.new(|cx| {
+    CalendarState::new(window, cx).disabled_matcher(first_five)
+});
+
+Calendar::new(&state)
+```
+
+要改为禁用每周一，可以判断星期几。
+
 ```rust
 let state = cx.new(|cx| {
     CalendarState::new(window, cx)
@@ -114,6 +127,23 @@ let state = cx.new(|cx| {
             date.weekday() == jiff::civil::Weekday::Monday
         }))
 });
+
+Calendar::new(&state)
+```
+
+要禁用过去的日期，可以将每一天与今天的日期进行比较。
+
+```rust
+use jiff::ZonedDateTime;
+
+let state = cx.new(|cx| {
+    CalendarState::new(window, cx)
+        .disabled_matcher(Matcher::custom(|date| {
+            *date < ZonedDateTime::now().date()
+        }))
+});
+
+Calendar::new(&state)
 ```
 
 ## 月份与年份导航
