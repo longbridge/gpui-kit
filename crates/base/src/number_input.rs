@@ -522,6 +522,12 @@ pub fn step_value(
         StepAction::Decrement => current.unwrap_or(0.) - step,
     };
     let mut digits = fraction_digits(value).max(fraction_digits(&step.to_string()));
+    // The exponent can move the decimal point past the typed digits, as in 1e-3.
+    if value.contains(['e', 'E'])
+        && let Some(current) = current
+    {
+        digits = digits.max(fraction_digits(&current.to_string()));
+    }
     if let Some(min) = min
         && new_value < min
     {
@@ -849,6 +855,18 @@ mod tests {
         assert_eq!(value_after(&harness, "pagedown", cx), "5");
         assert_eq!(calls.take(), [StepAction::Decrement; 10]);
         assert!(events.take().is_empty());
+    }
+
+    #[test]
+    fn stepping_preserves_fractions_written_with_an_exponent() {
+        assert_eq!(
+            step_value("1e-3", StepAction::Increment, 1., None, None).as_deref(),
+            Some("1.001")
+        );
+        assert_eq!(
+            step_value("1.25E-2", StepAction::Decrement, 0.01, None, None).as_deref(),
+            Some("0.0025")
+        );
     }
 
     #[test]
