@@ -2405,9 +2405,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_pending_intent(intent);
 
         let was_silent = self.silent_replace_text;
+        let revision = self.document_revision;
         self.silent_replace_text = silent;
         self.replace_text_in_range(None, "", window, cx);
         self.silent_replace_text = was_silent;
+        if self.document_revision == revision {
+            // Validation refused the edit, so the text that was to go is still
+            // there. Left selected, the next key would replace it.
+            self.selections.replace_all(cursors.clone());
+        }
         self.undo_manager
             .record_selections(cursors, self.selections.iter().copied().collect());
         self.undo_manager.commit_transaction();
@@ -11768,6 +11774,41 @@ mod tests {
                 assert_eq!(state.value(), "123");
                 state.replace_text_in_range(None, "a", window, cx);
                 assert_eq!(state.value(), "123");
+            });
+        });
+    }
+
+    /// A delete that validation refuses leaves the caret alone, so that the next
+    /// key types there instead of replacing the text that could not be deleted.
+    #[gpui::test]
+    fn test_a_refused_delete_keeps_the_caret(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| {
+            state
+                .pattern(regex::Regex::new(r"^-?\d+$").unwrap())
+                .default_value("-5")
+        });
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                // "-" alone is not a number.
+                state.set_selected_range(2..2, cx);
+                state.backspace(&Backspace, window, cx);
+                assert_eq!(state.value(), "-5");
+                assert_eq!(state.selected_range(), 2..2);
+                state.set_selected_range(1..1, cx);
+                state.delete(&Delete, window, cx);
+                assert_eq!(state.value(), "-5");
+                assert_eq!(state.selected_range(), 1..1);
+
+                state.set_selected_range(2..2, cx);
+                state.backspace(&Backspace, window, cx);
+                state.replace_text_in_range(None, "3", window, cx);
+                assert_eq!(state.value(), "-53");
+                state.backspace(&Backspace, window, cx);
+                assert_eq!(state.value(), "-5");
+                assert_eq!(state.selected_range(), 2..2);
             });
         });
     }
