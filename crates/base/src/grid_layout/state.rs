@@ -523,23 +523,39 @@ impl GridLayoutState {
                 ..from
             })
         };
-        let Some(mut target) = step(area) else {
+        let Some(target) = step(area.clone()) else {
             return false;
         };
         self.keyboard_active = true;
-        let mut moved = self.move_item(&target.id, target.col, target.row, cx);
+        let place =
+            |to: &GridArea| layout::move_item(&self.areas, &to.id, to.col, to.row, self.rules());
+        let mut next = place(&target);
         // Compaction pulls an item that does not clear its neighbor straight
-        // back, so a step into a neighbor goes on until the two trade places.
-        let end = self.areas.iter().map(|area| area.row + area.row_span).max();
-        while !moved && self.compaction.is_some() && !self.prevent_collision {
-            let Some(next) = step(target).filter(|next| {
-                next.row <= end.unwrap_or(0) && next.col + next.col_span <= self.columns
-            }) else {
-                break;
-            };
-            moved = self.move_item(&next.id, next.col, next.row, cx);
-            target = next;
+        // back, so a step against it goes on until the item gets past.
+        let against = match self.compaction {
+            Some(Axis::Vertical) => rows > 0,
+            Some(Axis::Horizontal) => cols > 0,
+            None => false,
+        };
+        if against && !self.prevent_collision && next.as_ref().is_none_or(|it| *it == self.areas) {
+            let end = self
+                .areas
+                .iter()
+                .filter(|it| it.id != area.id && it.col < area.col_end() && area.col < it.col_end())
+                .map(GridArea::row_end)
+                .max()
+                .unwrap_or(0);
+            next = std::iter::successors(step(target), |from| step(from.clone()))
+                .take_while(|to| (rows == 0 || to.row <= end) && to.col_end() <= self.columns)
+                .filter_map(|to| place(&to))
+                .find(|areas| {
+                    areas.iter().any(|it| {
+                        it.id == area.id
+                            && (it.col > area.col && cols > 0 || it.row > area.row && rows > 0)
+                    })
+                });
         }
+        let moved = self.commit(next, cx);
         cx.notify();
         moved
     }
@@ -741,6 +757,42 @@ mod tests {
                 // And the way back takes one press too.
                 assert!(state.nudge_selected(-cols, -rows, cx));
                 assert_eq!(order(state, compaction), "ab");
+            });
+        }
+    }
+
+    /// A step that only shuffles the items around the selected one, or that a
+    /// locked item blocks, is not taken further.
+    #[gpui::test]
+    fn arrow_keys_do_not_move_other_items_instead(cx: &mut TestAppContext) {
+        for (areas, rows) in [
+            (
+                vec![
+                    area("a", 4, 0, 1, 3),
+                    area("b", 0, 0, 3, 3),
+                    area("c", 4, 7, 1, 1),
+                    area("d", 3, 8, 4, 2),
+                    area("e", 2, 3, 4, 4),
+                ],
+                1,
+            ),
+            (
+                vec![
+                    area("a", 2, 4, 3, 4),
+                    area("b", 4, 2, 2, 2).locked(true),
+                    area("c", 2, 0, 3, 1),
+                ],
+                -1,
+            ),
+        ] {
+            let state = cx.update(|cx| cx.new(|cx| GridLayoutState::new(cx).default_areas(areas)));
+            state.update(cx, |state, cx| {
+                let before = state.areas().to_vec();
+                state.set_selected_item(Some("a".into()), cx);
+                let moved = state.nudge_selected(0, rows, cx);
+                let row = |areas: &[GridArea]| areas.iter().find(|it| it.id == "a").unwrap().row;
+                assert_eq!(moved, row(state.areas()) > row(&before));
+                assert_eq!(moved, state.areas() != before);
             });
         }
     }
