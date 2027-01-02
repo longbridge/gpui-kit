@@ -323,6 +323,28 @@ fn truncated_unified_hunks_stop_before_the_next_file_headers() {
 }
 
 #[test]
+fn zero_count_hunk_sides_keep_their_place() {
+    for options in [
+        DiffParseOptions::new(),
+        DiffParseOptions::new().truncated_hunks(true),
+    ] {
+        for hunks in [
+            "@@ -5,2 +5,2 @@\n a\n b\n@@ -5,0 +7 @@\n+late\n",
+            "@@ -5,2 +5,2 @@\n a\n b\n@@ -7 +5,0 @@\n-late\n",
+            "@@ -5,0 +6 @@\n+new\n@@ -4 +7 @@\n old\n",
+        ] {
+            let patch = format!("--- a/a\n+++ b/a\n{hunks}");
+            let error = DiffFile::parse_with(&patch, options)
+                .err()
+                .expect("unordered hunks");
+            assert_eq!(error.message().as_str(), "overlapping or unordered hunks");
+        }
+        let adjacent = "--- a/a\n+++ b/a\n@@ -5 +5 @@\n a\n@@ -5,0 +6 @@\n+new\n@@ -6 +7 @@\n b\n";
+        assert!(DiffFile::parse_with(adjacent, options).is_ok());
+    }
+}
+
+#[test]
 fn empty_truncated_hunks_preserve_order_on_both_sides() {
     let options = DiffParseOptions::new().truncated_hunks(true);
     for next in ["@@ -1 +1 @@", "@@ -10 +1 @@", "@@ -1 +10 @@"] {
