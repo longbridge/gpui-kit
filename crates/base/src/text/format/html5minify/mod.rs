@@ -625,7 +625,10 @@ where
         self.write_qualified_name(&attr.name)?;
 
         let value = attr.value.as_ref();
-        let value = if self.collapse_whitespace {
+        // Alternative text and tooltips are read back as strings. Keep their
+        // spaces and line breaks through the second HTML parse.
+        let collapse = self.collapse_whitespace && !matches!(&*attr.name.local, "alt" | "title");
+        let value = if collapse {
             value.trim_matches(is_ascii_whitespace)
         } else {
             value
@@ -653,9 +656,9 @@ where
             // would end it or start a character reference must be escaped.
             self.write(b, reserved_entity)
         } else if double {
-            self.write_attribute_value(b, b"'", reserved_entity_with_apos)
+            self.write_attribute_value(b, b"'", reserved_entity_with_apos, collapse)
         } else {
-            self.write_attribute_value(b, b"\"", reserved_entity)
+            self.write_attribute_value(b, b"\"", reserved_entity, collapse)
         }
     }
 
@@ -664,15 +667,16 @@ where
         v: T,
         quote: &[u8],
         f: EntityFn,
+        collapse: bool,
     ) -> io::Result<()> {
         self.w.write_all(quote)?;
 
         let b = v.as_ref();
 
-        if self.collapse_whitespace {
+        if collapse {
             self.write_collapse_whitespace(b, f, Some(false))
         } else {
-            self.w.write_all(b)
+            self.write(b, f)
         }?;
 
         self.w.write_all(quote)
