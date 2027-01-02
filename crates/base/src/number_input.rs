@@ -517,13 +517,16 @@ pub fn step_value(
     if current.is_none() && action == StepAction::Decrement && min.is_some() {
         return None;
     }
-    let mut new_value = match action {
-        StepAction::Increment => current.unwrap_or(0.) + step,
-        StepAction::Decrement => current.unwrap_or(0.) - step,
+    let delta = match action {
+        StepAction::Increment => step,
+        StepAction::Decrement => -step,
     };
+    let mut new_value = current.unwrap_or(0.) + delta;
     let mut digits = fraction_digits(value).max(fraction_digits(&step.to_string()));
     // The exponent can move the decimal point past the typed digits, as in 1e-3.
+    // If the input rounded away entirely, those extra places would only pad the step.
     if value.contains(['e', 'E'])
+        && new_value != delta
         && let Some(current) = current
     {
         digits = digits.max(fraction_digits(&current.to_string()));
@@ -866,6 +869,18 @@ mod tests {
         assert_eq!(
             step_value("1.25E-2", StepAction::Decrement, 0.01, None, None).as_deref(),
             Some("0.0025")
+        );
+    }
+
+    #[test]
+    fn stepping_does_not_pad_the_result_when_the_input_rounds_away() {
+        assert_eq!(
+            step_value("1e-20", StepAction::Increment, 1., None, None).as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            step_value("1e-20", StepAction::Decrement, 0.5, None, None).as_deref(),
+            Some("-0.5")
         );
     }
 

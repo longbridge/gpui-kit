@@ -110,8 +110,8 @@ struct File {
     modified: SideBuilder,
     pairs: Vec<LinePair>,
     hunks: Vec<Hunk>,
-    /// Empty truncated hunks still constrain the next hunk's position.
-    last_hunk_start: Option<(usize, usize)>,
+    /// Exclusive ends on both sides, including empty insertion points.
+    last_hunk_end: Option<(usize, usize)>,
     extended_headers: Vec<SharedString>,
     binary: bool,
     headers: bool,
@@ -321,13 +321,9 @@ fn parse_hunk(
     // A zero-count side names the line before its insertion point.
     let first_original = old_start + usize::from(old_count == 0);
     let first_modified = new_start + usize::from(new_count == 0);
-    let last_line = |side: &SideBuilder| side.lines.last().map(|(number, _)| *number);
-    if options.truncated_hunks
-        && file
-            .last_hunk_start
-            .is_some_and(|(old, new)| first_original < old || first_modified < new)
-        || last_line(&file.original).is_some_and(|number| number >= old_start) && old_count > 0
-        || last_line(&file.modified).is_some_and(|number| number >= new_start) && new_count > 0
+    if file
+        .last_hunk_end
+        .is_some_and(|(old, new)| first_original < old || first_modified < new)
     {
         return Err(DiffParseError::new(
             ix + 1,
@@ -454,7 +450,8 @@ fn parse_hunk(
         first_original..first_original + old_used,
         truncated,
     ));
-    file.last_hunk_start = Some((first_original, first_modified));
+    // A truncated hunk only consumes the lines that were actually read.
+    file.last_hunk_end = Some((first_original + old_used, first_modified + new_used));
     Ok(ix)
 }
 
@@ -525,6 +522,10 @@ fn hunk_header(line: &str, number: usize) -> Result<(usize, usize, usize, usize)
     }
     fn range(value: &str) -> Option<(usize, usize)> {
         let (start, count) = value.split_once(',').unwrap_or((value, "1"));
+        // usize accepts a leading '+', but the side marker was already consumed.
+        if start.starts_with('+') || count.starts_with('+') {
+            return None;
+        }
         let start = start.parse::<usize>().ok()?;
         let count = count.parse::<usize>().ok()?;
         if count > 0 && start == 0 || start.checked_add(count.max(1)).is_none() {

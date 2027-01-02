@@ -153,6 +153,8 @@ let input = cx.new(|cx|
 
 ### Input Masking
 
+Use `9` for an ASCII digit, `A` for an ASCII letter, `#` for either, and `*` for any character. The mask inserts other characters as literal separators. For example, `AAA-###-999` formats `ABC4D5678` as `ABC-4D5-678`.
+
 ```rust
 // Phone number mask
 let input = cx.new(|cx|
@@ -160,10 +162,9 @@ let input = cx.new(|cx|
         .mask_pattern("(999)-999-9999")
 );
 
-// Custom pattern: AAA-###-AAA (A=letter, #=digit, 9=digit optional)
 let input = cx.new(|cx|
     InputState::new(window, cx)
-        .mask_pattern("AAA-###-AAA")
+        .mask_pattern("AAA-###-999")
 );
 
 // Number with thousands separator

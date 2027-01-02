@@ -5272,13 +5272,10 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Set the mask pattern for formatting the input text.
     ///
-    /// The pattern can contain:
-    /// - 9: Any digit or dot
-    /// - A: Any letter
-    /// - *: Any character
-    /// - Other characters will be treated as literal mask characters
-    ///
-    /// Example: "(999)999-999" for phone numbers
+    /// In a string pattern, `9` accepts an ASCII digit, `A` an ASCII letter,
+    /// `#` either one, and `*` any character. Other characters are literal
+    /// separators. For example, `AAA-###-999` formats `ABC4D5678` as
+    /// `ABC-4D5-678`. See [`MaskPattern::new`] for more examples.
     pub fn mask_pattern(mut self, pattern: impl Into<MaskPattern>) -> Self {
         self.mask_pattern = pattern.into();
         self.mask_pattern_set = true;

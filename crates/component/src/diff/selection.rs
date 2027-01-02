@@ -229,6 +229,13 @@ fn is_word_character(character: char) -> bool {
     ) && (character.is_alphanumeric()
         || bidi_class(character) == BidiClass::NSM);
 
+    // Match Base's Devanagari words, including spacing vowel signs and
+    // non-spacing marks, but leave punctuation such as the danda separate.
+    let devanagari = matches!(character, '\u{0900}'..='\u{097F}')
+        && (character.is_alphanumeric()
+            || bidi_class(character) == BidiClass::NSM
+            || matches!(character, '\u{0903}' | '\u{093B}' | '\u{093E}'..='\u{0940}' | '\u{0949}'..='\u{094C}' | '\u{094E}'..='\u{094F}'));
+
     // Greek and Greek Extended letters, digits and combining marks. Their
     // punctuation, such as the Greek question mark, still breaks words.
     let greek = matches!(character, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}')
@@ -249,6 +256,7 @@ fn is_word_character(character: char) -> bool {
         || character.is_ascii_alphanumeric()
         || latin_or_cyrillic
         || hebrew_or_arabic
+        || devanagari
         || greek
         || matches!(
             character,
