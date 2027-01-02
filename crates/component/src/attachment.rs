@@ -484,16 +484,10 @@ impl RenderOnce for Attachment {
                     .gap(metrics.gap)
                     .p(metrics.card_padding),
             })
-            .when_some(self.media, |this, media| this.child(media))
-            .when_some(self.content, |this, content| this.child(content))
-            // A thin bar along the bottom edge tracks the upload, hugging the
-            // card's rounded corners.
-            .when_some(progress_bar, |this, percent| {
-                this.child(upload_bar(percent, radius, tokens.colors.primary))
-            })
             .when_some(self.id.zip(self.on_click), |this, (id, on_click)| {
-                // The click layer is painted before the actions slot, so the
-                // actions' hitboxes stay on top and their buttons keep working.
+                // The click layer is painted before the slots, so the
+                // hitboxes of the actions and the retry control stay on top and
+                // their buttons keep working.
                 this.child(
                     div()
                         .id(id)
@@ -502,6 +496,13 @@ impl RenderOnce for Attachment {
                         .when_some(click_focus, |this, handle| this.track_focus(&handle))
                         .on_click(move |event, window, cx| on_click(event, window, cx)),
                 )
+            })
+            .when_some(self.media, |this, media| this.child(media))
+            .when_some(self.content, |this, content| this.child(content))
+            // A thin bar along the bottom edge tracks the upload, hugging the
+            // card's rounded corners.
+            .when_some(progress_bar, |this, percent| {
+                this.child(upload_bar(percent, radius, tokens.colors.primary))
             })
             .when_some(self.actions, |this, actions| this.child(actions))
             .refine_style(&self.style)
@@ -639,6 +640,8 @@ fn remove_button(id: ElementId, on_remove: ControlHandler, cx: &App) -> Button {
         .border_1()
         .border_color(tokens.colors.border)
         .shadow_sm()
+        // Do not also arm the card's click layer below.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| on_remove(event, window, cx))
 }
 
@@ -659,6 +662,8 @@ fn retry_button(id: ElementId, on_retry: ControlHandler, cx: &App) -> Button {
         .rounded(cx.theme().radius_full())
         .bg(tokens.colors.background)
         .shadow_sm()
+        // Do not also arm the card's click layer below.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| on_retry(event, window, cx))
 }
 
@@ -1047,6 +1052,10 @@ impl RenderOnce for AttachmentContent {
                                     .link()
                                     .xsmall()
                                     .label(t!("Attachment.Retry"))
+                                    // Do not also arm the card's click layer below.
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .on_click(move |event, window, cx| on_retry(event, window, cx)),
                             )
                             .into_any_element(),
@@ -1902,6 +1911,77 @@ mod tests {
             });
             cx.simulate_event(KeyUpEvent { keystroke });
             assert_eq!(retries.get(), 2);
+        }
+
+        /// The built-in controls act on their own: removing or retrying an
+        /// attachment does not open it too.
+        #[gpui::test]
+        fn the_remove_and_retry_controls_do_not_click_the_card(cx: &mut TestAppContext) {
+            #[derive(Clone, Default)]
+            struct Clicks {
+                card: Rc<Cell<usize>>,
+                remove: Rc<Cell<usize>>,
+                retry: Rc<Cell<usize>>,
+            }
+            struct Harness {
+                clicks: Clicks,
+                preview: bool,
+            }
+            impl Render for Harness {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    let count = |clicks: &Rc<Cell<usize>>| {
+                        let clicks = clicks.clone();
+                        move |_: &ClickEvent, _: &mut Window, _: &mut App| {
+                            clicks.set(clicks.get() + 1)
+                        }
+                    };
+                    let card = Attachment::new()
+                        .id("card")
+                        .status(AttachmentStatus::Failed)
+                        .on_click(count(&self.clicks.card))
+                        .on_remove(count(&self.clicks.remove))
+                        .on_retry(count(&self.clicks.retry));
+                    div().flex().child(if self.preview {
+                        card.media(AttachmentMedia::new())
+                    } else {
+                        card.content(
+                            AttachmentContent::new()
+                                .title(AttachmentTitle::new("report.pdf"))
+                                .description(AttachmentDescription::new("Failed")),
+                        )
+                    })
+                }
+            }
+
+            cx.update(crate::init);
+            for preview in [true, false] {
+                let clicks = Clicks::default();
+                let (_, cx) = cx.add_window_view({
+                    let clicks = clicks.clone();
+                    move |_, _| Harness { clicks, preview }
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let counts = || (clicks.card.get(), clicks.remove.get(), clicks.retry.get());
+                // The remove control shows while the pointer is over the card.
+                cx.simulate_mouse_move(point(px(20.), px(30.)), None, Modifiers::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let button = |name: &str, cx: &mut VisualTestContext| {
+                    let nodes = cx.update(|window, _| gpui_base::test_support::snapshots(window));
+                    let is_button = |node: &&gpui_base::test_support::ElementSnapshot| {
+                        node.label() == Some(name)
+                    };
+                    nodes.iter().find(is_button).unwrap().bounds()
+                };
+
+                let retry = button("Retry", cx).center();
+                cx.simulate_click(retry, Modifiers::default());
+                assert_eq!(counts(), (0, 0, 1), "preview: {preview}");
+                let remove = button("Remove", cx).center();
+                cx.simulate_click(remove, Modifiers::default());
+                assert_eq!(counts(), (0, 1, 1), "preview: {preview}");
+                cx.simulate_click(point(px(6.), px(12.)), Modifiers::default());
+                assert_eq!(counts(), (1, 1, 1), "preview: {preview}");
+            }
         }
 
         #[gpui::test]
