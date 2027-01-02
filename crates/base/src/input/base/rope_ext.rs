@@ -64,7 +64,7 @@ impl<'a> Iterator for RopeLines<'a> {
 
     #[inline]
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        self.row = self.row.saturating_add(n);
+        self.row = self.row.saturating_add(n).min(self.end_row);
         self.next()
     }
 
@@ -799,6 +799,19 @@ mod tests {
             .map(|r| r.to_string())
             .collect();
         assert_eq!(lines, vec!["World\r", "This is a test 中文"]);
+    }
+
+    #[test]
+    fn skipping_past_the_last_line_leaves_an_exact_empty_iterator() {
+        let rope = Rope::from("one\ntwo\nthree");
+        let mut lines = rope.iter_lines();
+        assert_eq!(lines.nth(1).unwrap().to_string(), "two");
+        assert_eq!(lines.len(), 1);
+        assert!(lines.nth(2).is_none());
+        assert_eq!(lines.size_hint(), (0, Some(0)));
+        assert!(lines.nth(usize::MAX).is_none());
+        assert_eq!(lines.len(), 0);
+        assert!(lines.next().is_none());
     }
 
     #[test]
