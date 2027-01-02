@@ -217,6 +217,23 @@ fn native_word_selection_matches_base_for_rtl_and_korean_text() {
 }
 
 #[test]
+fn native_word_selection_matches_base_for_devanagari_text() {
+    let text = "नमस्ते। दुनिया";
+    for (clicked, expected) in [
+        ("म", "नमस्ते"),
+        ("\u{094D}", "नमस्ते"),
+        ("\u{093F}", "दुनिया"),
+        ("।", "।"),
+    ] {
+        let offset = text.find(clicked).unwrap();
+        assert_eq!(
+            word_range(text, offset).map(|range| &text[range]),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn native_word_selection_matches_base_for_greek_text() {
     // The Greek cases gpui_base::text_boundary pins for its own selector: a
     // double-click selects the same text in a diff as in an input.
