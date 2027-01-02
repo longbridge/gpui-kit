@@ -1800,6 +1800,8 @@ enum HtmlBlockDiv {
     Open(Option<TextAlign>),
     /// Is the `</div>` or `</center>` closing one.
     Close,
+    /// Has the `</center>` closing one after content of its own.
+    CloseAfterContent,
 }
 
 fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
@@ -1810,6 +1812,12 @@ fn html_block_div(node: &Node) -> Option<HtmlBlockDiv> {
     let lower = value.to_ascii_lowercase();
     if lower == "</div>" || lower == "</center>" {
         return Some(HtmlBlockDiv::Close);
+    }
+    if lower.contains("</center>") && !lower.contains("<center") {
+        return Some(match lower.starts_with("</center>") {
+            true => HtmlBlockDiv::Close,
+            false => HtmlBlockDiv::CloseAfterContent,
+        });
     }
     let is_center = lower.starts_with("<center");
     let (open, close) = match is_center {
@@ -1869,16 +1877,17 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
                 Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
                 node => ast_to_node(source, node, cx),
             };
+            if let Some(HtmlBlockDiv::Close | HtmlBlockDiv::CloseAfterContent) = div {
+                open_divs.pop();
+            }
             match div {
                 Some(HtmlBlockDiv::Open(align)) => {
                     open_divs.push(align);
                     block
                 }
-                Some(HtmlBlockDiv::Close) => {
-                    open_divs.pop();
-                    block
-                }
-                None => match align {
+                Some(HtmlBlockDiv::Close) => block,
+                // The content before the closing tag is still inside.
+                Some(HtmlBlockDiv::CloseAfterContent) | None => match align {
                     Some(align) => {
                         let span = block.span();
                         BlockNode::Root {
@@ -2258,6 +2267,16 @@ mod tests {
         assert_eq!(
             top_level_aligns(source),
             vec![("Title".to_string(), center), ("Body".to_string(), None)]
+        );
+        // The closing tag shares its block with other HTML.
+        let source = "<center>\n\n# Title\n\n<p>Text</p>\n</center>\n\nBody";
+        assert_eq!(
+            top_level_aligns(source),
+            vec![
+                ("Title".to_string(), center),
+                ("Text".to_string(), center),
+                ("Body".to_string(), None),
+            ]
         );
 
         // A `<div>` without `align` keeps the outer one.
