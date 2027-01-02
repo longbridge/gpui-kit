@@ -1213,6 +1213,9 @@ impl Element for TextView {
                 line_spans.clear();
             }
         }
+        let view = state.read(cx);
+        view.clip.set(window.content_mask().bounds);
+        view.has_skippable_rows.set(None);
         // Descendants read the view through the state stack during prepaint
         // (in addition to the paint-time push below): `Inline`s report their
         // line spans when `max_lines` is set, and table cells look for the

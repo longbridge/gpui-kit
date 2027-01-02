@@ -2,6 +2,7 @@ use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::{
+    cell::Cell,
     collections::HashMap,
     ops::{Range, RangeInclusive},
     pin::Pin,
@@ -30,11 +31,12 @@ use crate::{
         document::{ParsedDocument, document_column},
         editor_host::CaretAffinity,
         format, hit_test,
+        inline::InlineState,
         node::{DocumentRenderConfig, LinkMark, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
         },
-        selection_adapter::TextViewSelectionAdapter,
+        selection_adapter::{CopyProjection, OffscreenLayout, TextViewSelectionAdapter},
         stream_fade::{StreamFadeTracker, TextViewMotion},
         text_view::ImageSourceFn,
     },
@@ -136,6 +138,11 @@ pub struct TextViewState {
     /// Line spans reported by `Inline` during prepaint (collected only while
     /// [`Self::max_lines`] is set); cleared by `TextView` at each frame start.
     pub(super) line_spans: Arc<Mutex<Vec<LineSpan>>>,
+    /// The part of the window this view shows in, as of its last prepaint.
+    pub(super) clip: Cell<Bounds<Pixels>>,
+    /// Whether the document has the rows it takes to skip offscreen text,
+    /// once a text of this prepaint asked.
+    pub(super) has_skippable_rows: Cell<Option<bool>>,
     /// Whether the last painted frame clipped content due to `max_lines`.
     pub(super) clamped: bool,
     pub(super) text_view_style: Arc<TextViewStyle>,
@@ -244,6 +251,8 @@ impl TextViewState {
             scrollable: false,
             max_lines: None,
             line_spans: Arc::default(),
+            clip: Cell::default(),
+            has_skippable_rows: Cell::default(),
             clamped: false,
             // Measure all blocks (not just visible ones) so the scrollbar
             // thumb size stays stable. Without this, off-screen blocks count
@@ -1070,10 +1079,23 @@ impl TextViewState {
     /// Only skip offscreen text that cannot contribute to the selection.
     /// A drag may start or end in whitespace. Keep the whole flow at either
     /// end and let the same text runs as on screen decide what is selected.
-    pub(super) fn can_skip_offscreen_text(&self, bounds: Bounds<Pixels>, cx: &App) -> bool {
+    pub(super) fn can_skip_offscreen_text(
+        &self,
+        bounds: Bounds<Pixels>,
+        line_height: Pixels,
+        cx: &App,
+    ) -> bool {
+        // Not the content mask of the text itself: a list item and a table
+        // cell clip their text, which leaves an empty mask at its own place
+        // and does not say how far out of view it is.
+        let clip = self.clip.get();
+        if bounds.bottom() >= clip.top() - line_height
+            && bounds.top() <= clip.bottom() + line_height
+        {
+            return false;
+        }
         if self.scrollable
             || self.hit_testable
-            || self.parsed_content.document.blocks.len() < 32
             || self.max_lines.is_some()
             || self.pending_reveal.is_some()
             || self.has_view_selection()
@@ -1081,10 +1103,45 @@ impl TextViewState {
         {
             return false;
         }
+        let has_rows = self.has_skippable_rows.get().unwrap_or_else(|| {
+            let has_rows = self.parsed_content.document.has_rows(32);
+            self.has_skippable_rows.set(Some(has_rows));
+            has_rows
+        });
+        if !has_rows {
+            return false;
+        }
         if let Some((a, b)) = self.selection_points(cx) {
             return bounds.bottom() < a.y.min(b.y) || bounds.top() > a.y.max(b.y);
         }
         !self.selection_adapter.has_selection_snapshot(cx)
+    }
+
+    /// Keeps the source of text that was not painted, for a drag that crosses
+    /// all of it and copies before the next paint.
+    pub(super) fn register_offscreen_text(
+        &self,
+        source: &Arc<Mutex<InlineState>>,
+        bounds: Bounds<Pixels>,
+        cx: &App,
+    ) {
+        if self.selectable {
+            self.selection_adapter.register_copy_projection(
+                CopyProjection::OffscreenText {
+                    source: Arc::downgrade(source),
+                    bounds,
+                },
+                cx,
+            );
+        }
+    }
+
+    /// Keeps how text that was not painted is laid out, for Select All in the
+    /// menu of a touch selection to find where the view's text starts and ends.
+    pub(super) fn register_offscreen_layout(&self, layout: OffscreenLayout) {
+        if self.selectable {
+            self.selection_adapter.register_offscreen_layout(layout);
+        }
     }
 
     /// Whether this view has a view-local selection (select-all, multi-click, or override),
@@ -4685,6 +4742,189 @@ A [centered][g] one.
             );
         }
 
+        /// One block of `rows` rows, in each shape a block has rows in, with
+        /// and without inline code.
+        fn one_block(rows: usize) -> Vec<String> {
+            let lines = |line: &dyn Fn(usize) -> String| (0..rows).map(line).collect::<String>();
+            vec![
+                lines(&|i| format!("- row{i} end\n")),
+                lines(&|i| format!("- row{i} `c{i}` end\n")),
+                lines(&|i| match i % 4 {
+                    0 => format!("1. row{i} end\n"),
+                    _ => format!("   - row{i} `c{i}` end\n"),
+                }),
+                lines(&|i| format!("> - row{i} end\n")),
+                "| A | B |\n| --- | --- |\n".to_owned()
+                    + &lines(&|i| format!("| row{i} | `c{i}` end |\n")),
+            ]
+        }
+
+        #[gpui::test]
+        fn a_clipped_block_skips_the_text_of_its_offscreen_rows(cx: &mut TestAppContext) {
+            for (long, short) in one_block(40).into_iter().zip(one_block(8)) {
+                let handle = ScrollHandle::new();
+                let (state, cx) = window(&long, Container::Div(handle.clone()), cx);
+                let runs = |cx: &mut VisualTestContext| {
+                    state.read_with(cx, |s, _| s.selection_adapter.text_run_count())
+                };
+                assert!(runs(cx) < 20, "{} runs of {long}", runs(cx));
+                // The rows scrolled into view show, and only those.
+                handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+                cx.update(|window, _| window.refresh());
+                draw(cx);
+                assert!(runs(cx) < 20, "{} runs of {long}", runs(cx));
+                state.read_with(cx, |s, _| {
+                    let rows = s.selection_adapter.text_bounds();
+                    let (first, last) = (rows[0], rows[rows.len() - 1]);
+                    assert!(first.top() < px(20.) && last.bottom() > px(70.), "{rows:?}");
+                });
+                cx.simulate_accessibility_activation();
+                draw(cx);
+                assert!(runs(cx) >= 40, "{} runs of {long}", runs(cx));
+
+                let (state, cx) = window(&short, Container::Div(ScrollHandle::new()), cx);
+                let runs = state.read_with(cx, |s, _| s.selection_adapter.text_run_count());
+                assert!(runs >= 8, "{runs} runs of {short}");
+            }
+        }
+
+        #[gpui::test]
+        fn a_clipped_block_copies_its_offscreen_rows(cx: &mut TestAppContext) {
+            use gpui::{Modifiers, MouseButton, MouseMoveEvent, PlatformInput, point};
+            for block in one_block(40) {
+                // A drag from a cell would stay in it.
+                let source = format!("Title\n\n{block}");
+                let handle = ScrollHandle::new();
+                let (state, cx) = window(&source, Container::Div(handle.clone()), cx);
+                let start =
+                    state.read_with(cx, |s, _| s.selection_adapter.text_position("Title", 1));
+                let end = point(px(150.), handle.max_offset().y + handle.bounds().bottom());
+                cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+                let immediate = cx.update(|window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: end,
+                            pressed_button: Some(MouseButton::Left),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    crate::TextSelection::selected_text(window, cx)
+                });
+                draw(cx);
+                let copied =
+                    cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+                assert_eq!(immediate, copied);
+                assert!(copied.starts_with("itle"), "{copied:?}");
+                for i in 0..40 {
+                    assert!(copied.contains(&format!("row{i}")), "row{i} of {copied:?}");
+                }
+
+                // Back to the title: nothing of the rows stays selected.
+                cx.simulate_mouse_move(
+                    start + point(px(15.), px(0.)),
+                    MouseButton::Left,
+                    Modifiers::default(),
+                );
+                draw(cx);
+                let copied =
+                    cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+                assert!(!copied.contains("row"), "{copied:?}");
+            }
+        }
+
+        #[gpui::test]
+        fn a_touch_select_all_takes_in_offscreen_text(cx: &mut TestAppContext) {
+            let paragraphs: String = (0..40).map(|i| format!("row{i} `c{i}` end\n\n")).collect();
+            let mut sources = one_block(40);
+            let rows: String = (0..40)
+                .map(|i| format!("| row{i} | `c{i}` end |\n"))
+                .collect();
+            sources.push(format!("| `A` | B |\n| :-: | --: |\n{rows}"));
+            // An image alone is no text to select to.
+            sources.push(format!("![](a.png)\n\n{paragraphs}![](a.png)"));
+            // Links paint out of view too, also in a flow that is not painted.
+            let link = "a [link](https://example.com) `b` end\n\n";
+            sources.push(format!("{link}{paragraphs}{link}"));
+            sources.push(paragraphs);
+            for source in sources {
+                let handle = ScrollHandle::new();
+                let (state, cx) = window(&source, Container::Div(handle.clone()), cx);
+                let runs = |cx: &mut VisualTestContext| {
+                    state.read_with(cx, |s, _| s.selection_adapter.text_run_count())
+                };
+                let scroll_to = |part: f32, cx: &mut VisualTestContext| {
+                    handle.set_offset(gpui::point(px(0.), -handle.max_offset().y * part));
+                    cx.update(|window, _| window.refresh());
+                    draw(cx);
+                };
+                let select_all = |cx: &mut VisualTestContext| {
+                    let immediate = cx.update(|window, cx| {
+                        crate::TextSelection::select_all(window, cx);
+                        crate::TextSelection::selected_text(window, cx)
+                    });
+                    draw(cx);
+                    let copied =
+                        cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+                    assert_eq!(immediate, copied);
+                    state.update(cx, |state, cx| state.select_all(cx));
+                    let all = state.read_with(cx, |state, _| state.selected_text());
+                    assert_eq!(copied.trim(), all.trim());
+                };
+                let long_press = |cx: &mut VisualTestContext| {
+                    let word = state.read_with(cx, |s, _| {
+                        let rows = s.selection_adapter.text_bounds();
+                        *rows.iter().find(|row| row.top() > px(20.)).unwrap()
+                    });
+                    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+                        cx.simulate_event(gpui::LongPressEvent {
+                            phase,
+                            start_position: word.center(),
+                            position: word.center(),
+                        });
+                        draw(cx);
+                    }
+                    cx.update(|window, cx| {
+                        assert!(crate::TextSelection::touch_selection(window, cx).is_some());
+                    });
+                };
+
+                // Only what shows paints, with one end in view or none.
+                for part in [0., 1., 0.5] {
+                    scroll_to(part, cx);
+                    long_press(cx);
+                    assert!(runs(cx) < 20, "{} runs of {source}", runs(cx));
+                    select_all(cx);
+                    state.update(cx, |state, cx| state.clear_selection(cx));
+                    draw(cx);
+                }
+
+                // The text grows, and ends with what came last.
+                long_press(cx);
+                state.update(cx, |state, cx| {
+                    state.push_str("\n\nrow40 `c` end\n\nrow41 `c` end", cx)
+                });
+                cx.run_until_parked();
+                assert!(runs(cx) < 20, "{} runs of {source}", runs(cx));
+                select_all(cx);
+
+                // What comes after Select All is not selected.
+                state.update(cx, |state, cx| state.clear_selection(cx));
+                draw(cx);
+                long_press(cx);
+                cx.update(|window, cx| crate::TextSelection::select_all(window, cx));
+                draw(cx);
+                state.update(cx, |state, cx| state.push_str("\n\nrow42 `c` end", cx));
+                cx.run_until_parked();
+                let copied =
+                    cx.update(|window, cx| crate::TextSelection::selected_text(window, cx));
+                assert!(
+                    copied.contains("row41") && !copied.contains("row42"),
+                    "{copied:?}"
+                );
+            }
+        }
+
         #[gpui::test]
         fn a_clipped_reply_keeps_the_full_path_for_short_text_and_accessibility(
             cx: &mut TestAppContext,
@@ -4804,15 +5044,27 @@ A [centered][g] one.
             cx.update(|window, _| window.refresh());
             draw(cx);
             assert_eq!(scroll.max_offset().y, loaded);
+            let far = Bounds::new(
+                gpui::point(px(0.), px(10_000.)),
+                gpui::size(px(140.), px(20.)),
+            );
+            let skips = |cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, cx| {
+                    let state = root.state.read(cx);
+                    state.can_skip_offscreen_text(far, px(20.), cx)
+                })
+            };
+            // The image reflowed the reply, which holds on to its selection.
+            root.update(cx, |root, cx| {
+                root.state.update(cx, |state, cx| state.clear_selection(cx));
+            });
+            assert!(skips(cx));
             root.update(cx, |root, cx| {
                 root.clamp = true;
                 cx.notify();
             });
             draw(cx);
-            assert!(root.read_with(cx, |root, cx| {
-                let state = root.state.read(cx);
-                !state.can_skip_offscreen_text(state.bounds(), cx)
-            }));
+            assert!(!skips(cx));
         }
 
         #[gpui::test]

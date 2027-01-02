@@ -1207,6 +1207,9 @@ fn unit_carets(
 type FocusCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 type ClearHandler = Rc<dyn Fn(&mut App)>;
 type CopyCallback = Rc<dyn Fn(&mut App) -> String>;
+/// Where a participant's first text starts and where its last one ends, each
+/// in the middle of its row and only if that text was not painted.
+type TextEnds = (Option<Point<Pixels>>, Option<Point<Pixels>>);
 type ContentKeyResolver = Rc<dyn Fn(Point<Pixels>, &App) -> Option<TextSelectionContentKey>>;
 
 /// The document a participant that copies through its own callback reads.
@@ -1288,6 +1291,7 @@ struct SelectableTextState {
     on_focus: Option<FocusCallback>,
     clear: Option<ClearHandler>,
     copy: Option<CopyCallback>,
+    offscreen_ends: Option<Rc<dyn Fn() -> TextEnds>>,
     content: Option<ParticipantContent>,
     content_key_resolver: Option<ContentKeyResolver>,
 }
@@ -1306,6 +1310,7 @@ impl SelectableTextState {
             on_focus: None,
             clear: None,
             copy: None,
+            offscreen_ends: None,
             content: None,
             content_key_resolver: None,
         }
@@ -1485,6 +1490,13 @@ impl TextSelectionHandle {
     /// Returns the current geometry selection snapshot for this participant.
     pub fn snapshot(&self, cx: &App) -> Option<TextSelectionSnapshot> {
         self.0.read(cx).snapshot()
+    }
+
+    /// Whether the window's selection is what Select All of a touch selection
+    /// selected.
+    pub(crate) fn is_touch_select_all(&self, cx: &App) -> bool {
+        self.window_selection(cx)
+            .is_some_and(|state| state.read(cx).touch_select_all)
     }
 
     /// Records the anchor cell during prepaint, before any participant paints.
@@ -1673,6 +1685,18 @@ impl TextSelectionHandle {
     /// Sets a participant-specific copy projection.
     pub fn copy_with(&self, callback: impl Fn(&mut App) -> String + 'static, cx: &mut App) {
         self.0.update(cx, |state, _| state.copy_with(callback));
+    }
+
+    /// Sets how to find the ends of the participant's text where it lays text
+    /// out that it does not paint, which its runs leave out.
+    pub(crate) fn offscreen_ends_with(
+        &self,
+        callback: impl Fn() -> TextEnds + 'static,
+        cx: &mut App,
+    ) {
+        self.0.update(cx, |state, _| {
+            state.offscreen_ends = Some(Rc::new(callback));
+        });
     }
 
     /// Describes the document the copy projection reads, so that it can still
@@ -2912,30 +2936,35 @@ impl WindowSelectionState {
         let Some((participant, registration)) = self.anchor_registration() else {
             return;
         };
-        // From the participant's text runs, not its painted line bounds:
-        // those are clipped to the viewport, and a message taller than the
-        // screen would only select what is on it.
+        // From the participant's text runs, or from how it laid out text it
+        // did not paint, not from its painted line bounds: those are clipped
+        // to the viewport, and a message taller than the screen would only
+        // select what is on it.
         let (anchor, cursor) = {
-            let runs = &participant.read(cx).runs.borrow();
-            let (Some(first), Some(last)) = (
-                runs.iter().min_by_key(|run| run.document_order),
-                runs.iter().max_by_key(|run| run.document_order),
-            ) else {
-                return;
+            let state = participant.read(cx);
+            let runs = state.runs.borrow();
+            let position = |run: &TextSelectionRun, index| {
+                let position = run.layout.position_for_index(index)?;
+                Some(position + point(px(0.), run.layout.line_height() / 2.))
             };
+            let (start, end) = (state.offscreen_ends.as_ref())
+                .map_or((None, None), |offscreen_ends| offscreen_ends());
             let (Some(start), Some(end)) = (
-                first.layout.position_for_index(0),
-                last.layout.position_for_index(last.text.len()),
+                start.or_else(|| {
+                    let first = runs.iter().min_by_key(|run| run.document_order)?;
+                    position(first, 0)
+                }),
+                end.or_else(|| {
+                    let last = runs.iter().max_by_key(|run| run.document_order)?;
+                    position(last, last.text.len())
+                }),
             ) else {
                 return;
             };
             // Just inside the first and the last glyph, mid-line, so both
             // land on text.
-            let inset = px(1.);
-            (
-                point(start.x + inset, start.y + first.layout.line_height() / 2.),
-                point(end.x - inset, end.y + last.layout.line_height() / 2.),
-            )
+            let inset = point(px(1.), px(0.));
+            (start + inset, end - inset)
         };
         let content_key_resolver = participant.read(cx).content_key_resolver.clone();
         let to_endpoint = |window_point: Point<Pixels>| {

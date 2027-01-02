@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use super::node::VerticalAlign;
-use super::state::ParagraphRows;
+use super::state::{ParagraphRows, TextViewState};
 use crate::text::text_view::{LinkClickHandlerFn, linked_image};
 
 use super::{
@@ -27,6 +27,7 @@ use super::{
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
     range_highlight::{RangePaint, RevealAt},
+    selection_adapter::OffscreenLayout,
 };
 
 const IMAGE_LEN: usize = 1;
@@ -311,7 +312,7 @@ struct InlineFlowTypography {
 }
 
 #[derive(Default)]
-struct InlineFlowLayout {
+pub(super) struct InlineFlowLayout {
     fragments: Vec<PositionedFragment>,
     /// Each line's number of fragments and the width of its text, laid out
     /// from the left for `text_align` to move within the flow's bounds.
@@ -319,6 +320,36 @@ struct InlineFlowLayout {
     empty_lines: Vec<(usize, Bounds<Pixels>)>,
     size: Size<Pixels>,
     wrap_width: Option<Pixels>,
+}
+
+impl InlineFlowLayout {
+    /// Where the text of a flow at `bounds` starts and ends, in the middle of
+    /// its first and its last row.
+    pub(super) fn text_ends(
+        &self,
+        align: TextAlign,
+        bounds: Bounds<Pixels>,
+    ) -> Option<(gpui::Point<Pixels>, gpui::Point<Pixels>)> {
+        let lefts = self.lines.iter().flat_map(|(count, width)| {
+            let left = aligned_row_left(align, bounds.size.width, *width).max(Pixels::ZERO);
+            std::iter::repeat_n(left, *count)
+        });
+        let mut texts = lefts
+            .zip(&self.fragments)
+            .filter_map(|(left, fragment)| match fragment {
+                PositionedFragment::Text { origin, size, .. } => Some(Bounds::new(
+                    bounds.origin + point(left, px(0.)) + *origin,
+                    *size,
+                )),
+                _ => None,
+            });
+        let first = texts.next()?;
+        let last = texts.last().unwrap_or(first);
+        Some((
+            point(first.left(), first.center().y),
+            point(last.right(), last.center().y),
+        ))
+    }
 }
 
 enum PositionedFragment {
@@ -698,13 +729,14 @@ impl Element for InlineFlow {
     ) -> Self::PrepaintState {
         // Only the offscreen path checks individual fragments. A link
         // still needs its tab stop, even in a paragraph outside the mask.
-        let clip = window.content_mask().bounds;
-        let margin = request_layout.typography.line_height;
-        let skip = (bounds.bottom() < clip.top() - margin || bounds.top() > clip.bottom() + margin)
-            && self.editor_key.is_none()
+        let line_height = request_layout.typography.line_height;
+        let skip = self.editor_key.is_none()
             && !window.is_a11y_active()
             && crate::GlobalState::global(cx)
-                .read_text_view_state(|view| view.read(cx).can_skip_offscreen_text(bounds, cx))
+                .read_text_view_state(|view| {
+                    view.read(cx)
+                        .can_skip_offscreen_text(bounds, line_height, cx)
+                })
                 .unwrap_or(false);
         if skip {
             self.prepaint_fragments::<true>(bounds, request_layout, window, cx)
@@ -718,13 +750,20 @@ impl Element for InlineFlow {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        request_layout: &mut Self::RequestLayoutState,
         (prepaint, skipped): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         let mut preserve_selection = false;
         let mut hit_test_view = None;
+        let register_layout = |state: &TextViewState| {
+            if let Some(layout) = &request_layout.node_layouts.borrow().painted {
+                let align = request_layout.typography.text_style.text_align;
+                let layout = OffscreenLayout::Flow(layout.clone(), align, bounds);
+                state.register_offscreen_layout(layout);
+            }
+        };
         crate::GlobalState::global(cx).read_text_view_state(|view| {
             let state = view.read(cx);
             preserve_selection = state.preserve_inline_selection;
@@ -734,18 +773,13 @@ impl Element for InlineFlow {
             }
             // A drag can cross an entire offscreen flow and copy before
             // the next paint. Retain its source without laying out each fragment.
-            if *skipped && state.is_selectable() {
+            if *skipped {
                 for item in &self.items {
                     if let InlineFlowItem::Text { state: source, .. } = item {
-                        state.selection_adapter.register_copy_projection(
-                            super::selection_adapter::CopyProjection::OffscreenText {
-                                source: Arc::downgrade(source),
-                                bounds,
-                            },
-                            cx,
-                        );
+                        state.register_offscreen_text(source, bounds, cx);
                     }
                 }
+                register_layout(state);
             }
         });
         for item in &self.items {
@@ -762,7 +796,7 @@ impl Element for InlineFlow {
             background,
             overlays,
             image,
-        } in prepaint
+        } in prepaint.iter_mut()
         {
             if let Some(((bounds, span), view)) = image.as_ref().zip(hit_test_view.as_ref()) {
                 view.read(cx)
@@ -784,6 +818,10 @@ impl Element for InlineFlow {
             for (bounds, color) in overlays {
                 window.paint_quad(gpui::fill(*bounds, *color));
             }
+        }
+        if *skipped && !prepaint.is_empty() {
+            crate::GlobalState::global(cx)
+                .read_text_view_state(|view| register_layout(view.read(cx)));
         }
     }
 }

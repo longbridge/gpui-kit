@@ -1,5 +1,6 @@
 mod selection_paint;
 
+use super::selection_adapter::OffscreenLayout;
 use super::state::ParagraphRows;
 #[cfg(target_family = "wasm")]
 use async_channel::bounded;
@@ -1463,8 +1464,9 @@ impl Inline {
 impl Element for Inline {
     type RequestLayoutState = ();
     /// The element's hitbox, and one over each row of its text, where the
-    /// text cursor shows.
-    type PrepaintState = (Hitbox, Vec<Hitbox>);
+    /// text cursor shows. Only the layout for text that is not painted,
+    /// because it is out of view and not selected.
+    type PrepaintState = Result<(Hitbox, Vec<Hitbox>), TextLayout>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1548,21 +1550,41 @@ impl Element for Inline {
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
         self.report_to_editor();
 
-        // Report this element's laid-out extent so an ancestor TextView with
-        // `max_lines` can snap its clip to a whole-line boundary. The state
-        // stack only holds an entry during prepaint when that view set
-        // `max_lines`, so this is a no-op otherwise.
-        if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
-            let state = text_view_state.read(cx);
-            if state.max_lines.is_some()
-                && let Ok(mut line_spans) = state.line_spans.lock()
-            {
-                line_spans.push(LineSpan {
-                    top: bounds.top(),
-                    bottom: bounds.bottom(),
-                    line_height: window.line_height(),
-                });
-            }
+        // A flow decides for its own fragments, which have a source. A link
+        // still needs its tab stop.
+        let skippable = self.selection_source.is_none()
+            && self.links.is_empty()
+            && self.reveal.is_none()
+            && !window.is_a11y_active();
+        let (text_cursor, skip) = GlobalState::global(cx)
+            .read_text_view_state(|view| {
+                let state = view.read(cx);
+                // Report this element's laid-out extent so an ancestor TextView
+                // with `max_lines` can snap its clip to a whole-line boundary.
+                if state.max_lines.is_some()
+                    && let Ok(mut line_spans) = state.line_spans.lock()
+                {
+                    line_spans.push(LineSpan {
+                        top: bounds.top(),
+                        bottom: bounds.bottom(),
+                        line_height: window.line_height(),
+                    });
+                }
+                (
+                    state.is_selectable() || state.text_cursor_requested(),
+                    skippable
+                        && state.can_skip_offscreen_text(
+                            bounds,
+                            self.styled_text.layout().line_height(),
+                            cx,
+                        ),
+                )
+            })
+            .unwrap_or_default();
+        if skip && self.state.lock().is_ok_and(|s| s.editor_key.is_none()) {
+            let layout = self.styled_text.layout().clone();
+            self.retain_styled_text(cx);
+            return Err(layout);
         }
 
         self.request_reveal(window);
@@ -1570,12 +1592,6 @@ impl Element for Inline {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         // As in a browser, the text cursor shows over the text itself, not
         // over the blank space beside a line or around a paragraph.
-        let text_cursor = GlobalState::global(cx)
-            .text_view_state()
-            .is_some_and(|view| {
-                let view = view.read(cx);
-                view.is_selectable() || view.text_cursor_requested()
-            });
         let text_hitboxes = if text_cursor {
             let mask_bounds = window.content_mask().bounds;
             let rows = match self.cursor_bounds {
@@ -1602,7 +1618,7 @@ impl Element for Inline {
         self.prepaint_link_tooltip(&hitbox, window, cx);
         self.prepaint_link_targets(bounds, window, cx);
         self.retain_styled_text(cx);
-        (hitbox, text_hitboxes)
+        Ok((hitbox, text_hitboxes))
     }
 
     fn paint(
@@ -1619,7 +1635,23 @@ impl Element for Inline {
         #[cfg(feature = "test-support")]
         crate::test_support::record_text(self.text.clone(), false, bounds, window);
         let current_view = window.current_view();
-        let (hitbox, text_hitboxes) = prepaint;
+        let (hitbox, text_hitboxes) = match prepaint {
+            Ok(hitboxes) => hitboxes,
+            Err(layout) => {
+                GlobalState::global(cx).read_text_view_state(|view| {
+                    let view = view.read(cx);
+                    if !view.preserve_inline_selection
+                        && let Ok(mut state) = self.state.lock()
+                    {
+                        state.selection = None;
+                        state.selection_rows = None;
+                    }
+                    view.register_offscreen_text(&self.state, bounds, cx);
+                    view.register_offscreen_layout(OffscreenLayout::Text(layout.clone()));
+                });
+                return;
+            }
+        };
         if !self.reclaim_styled_text() {
             // Cannot happen (only this element takes what it handed over,
             // and a live state is never swept); skip the frame rather than
