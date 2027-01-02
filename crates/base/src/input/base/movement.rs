@@ -173,6 +173,37 @@ impl<M: InputModeKind> InputBaseState<M> {
                     // last glyph of the target row, so the caret stays on that row.
                     new_affinity = line_end_affinity;
                 }
+            } else if let Some(line) = self.display_map.line(next_point.row)
+                && line.lines_len() > 1
+                && let Some(wrap_width) = last_layout.wrap_width
+            {
+                // Not in visible range, so no glyphs to compare with. The row and the
+                // ones beside it tell how many characters about fill the wrap width.
+                let rows = &line.wrapped_lines;
+                let row_ix = next_display_point.local_row.min(rows.len() - 1);
+                let row_text = |ix: usize| {
+                    self.text
+                        .slice(line_start_offset + rows[ix].start..line_start_offset + rows[ix].end)
+                };
+                let len = if row_ix == 0 && column <= rows[0].len() {
+                    // The first row starts with the line, so the column is the same.
+                    column
+                } else {
+                    // The rows after the first are drawn behind the indent of the line.
+                    let indent = |ix: usize| if ix > 0 { line.indent as usize } else { 0 };
+                    let fitting = (row_ix.saturating_sub(1)..rows.len().min(row_ix + 2))
+                        .map(|ix| row_text(ix).chars().count() + indent(ix))
+                        .max()
+                        .unwrap_or(0) as f32;
+                    let column = (preferred_x / wrap_width * fitting).round() as usize;
+                    row_text(row_ix)
+                        .chars()
+                        .take(column.saturating_sub(indent(row_ix)))
+                        .map(char::len_utf8)
+                        .sum()
+                };
+                new_offset = line_start_offset + rows[row_ix].start + len;
+                new_affinity = len == rows[row_ix].len() && row_ix + 1 < rows.len();
             } else {
                 // Not in visible range, use column directly.
                 let max_line_len = self.text.slice_line(next_point.row).len();
