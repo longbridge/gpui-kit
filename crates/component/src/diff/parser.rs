@@ -525,6 +525,10 @@ fn hunk_header(line: &str, number: usize) -> Result<(usize, usize, usize, usize)
     }
     fn range(value: &str) -> Option<(usize, usize)> {
         let (start, count) = value.split_once(',').unwrap_or((value, "1"));
+        // usize accepts a leading '+', but the side marker was already consumed.
+        if start.starts_with('+') || count.starts_with('+') {
+            return None;
+        }
         let start = start.parse::<usize>().ok()?;
         let count = count.parse::<usize>().ok()?;
         if count > 0 && start == 0 || start.checked_add(count.max(1)).is_none() {
