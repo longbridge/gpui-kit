@@ -247,18 +247,16 @@ fn style_attrs(css_text: &str) -> HashMap<String, String> {
 /// When is percentage, it will be converted to relative length.
 /// Else, it will be converted to pixels.
 fn value_to_length(value: &str) -> Option<DefiniteLength> {
-    if value.ends_with("%") {
+    let parse = |value: &str| {
         value
-            .trim_end_matches("%")
             .parse::<f32>()
             .ok()
-            .map(|v| relative(v / 100.))
+            .filter(|v| v.is_finite() && *v >= 0.)
+    };
+    if let Some(percent) = value.strip_suffix('%') {
+        parse(percent).map(|v| relative(v / 100.))
     } else {
-        value
-            .trim_end_matches("px")
-            .parse()
-            .ok()
-            .map(|v| px(v).into())
+        parse(value.strip_suffix("px").unwrap_or(value)).map(|v| px(v).into())
     }
 }
 
@@ -1687,6 +1685,22 @@ mod tests {
         assert_eq!(super::value_to_length("100%"), Some(relative(1.)));
         assert_eq!(super::value_to_length("56%"), Some(relative(0.56)));
         assert_eq!(super::value_to_length("240"), Some(px(240.).into()));
+    }
+
+    #[test]
+    fn invalid_image_dimensions_fall_back_to_style() {
+        let html =
+            r#"<img src="a.png" width="NaN" height="50%%" style="width: 80%; height: 24px">"#;
+        let document = super::parse(html, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected an image paragraph");
+        };
+        let image = paragraph.children[0].as_image().unwrap();
+        assert_eq!(image.width, Some(relative(0.8)));
+        assert_eq!(image.height, Some(px(24.).into()));
+        for value in ["-1", "-5%", "1e50px", "12pxpx"] {
+            assert_eq!(super::value_to_length(value), None, "{value}");
+        }
     }
 
     #[test]
