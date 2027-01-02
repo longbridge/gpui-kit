@@ -861,6 +861,7 @@ where
             self.selection_changed(changed, cx);
         } else if highlight_first {
             self.highlight_first_match(window, cx);
+            self.highlighted_by_search = !search.is_ready();
         } else {
             self._set_selected_index(None, window, cx);
         }
@@ -869,12 +870,8 @@ where
             search.await;
 
             _ = this.update_in(window, |this, window, cx| {
-                // The rows of a search that took a while are only here now. One
-                // that the user chose meanwhile stays, if it is still there.
-                let rows = ListRows::new(&this.delegate, cx);
-                let is_gone = |ix| rows.row_of(ix).is_none();
-                let chosen = this.selected_index.filter(|_| !this.is_multiple());
-                if this.highlighted_by_search || chosen.is_some_and(is_gone) {
+                // The rows of a search that took a while are only here now.
+                if std::mem::take(&mut this.highlighted_by_search) {
                     this.highlight_first_match(window, cx);
                 }
                 // Heights of the previous results would misplace the first
@@ -905,7 +902,6 @@ where
             .next_enabled(None, true)
             .and_then(|row| rows.index_path(row));
         self._set_selected_index(first, window, cx);
-        self.highlighted_by_search = true;
     }
 
     fn set_searching(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3066,14 +3062,6 @@ mod search_tests {
             });
         });
         assert_eq!(selected(cx), Some(2));
-        // Unless it is not there any more.
-        search("rustup", cx);
-        cx.update(|window, cx| {
-            list.update(cx, |list, cx| {
-                list.select_item(IndexPath::new(2), window, cx)
-            });
-        });
-        assert_eq!(selected(cx), Some(0));
 
         search("nothing", cx);
         assert_eq!(selected(cx), None);

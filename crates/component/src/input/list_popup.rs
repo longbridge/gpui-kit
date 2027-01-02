@@ -902,6 +902,27 @@ mod tests {
         assert!(f.started.borrow().is_empty());
     }
 
+    /// A row chosen from the old results may be gone when the new ones come. Another
+    /// one is not chosen in its place: Enter keeps the text.
+    #[gpui::test]
+    fn results_without_the_chosen_row_highlight_no_other(cx: &mut TestAppContext) {
+        let mut f = mount(
+            cx,
+            Mode {
+                latency: Duration::from_millis(200),
+                ..Mode::default()
+            },
+        );
+        f.typed("cpu");
+        f.wait(300);
+        f.typed(".l");
+        f.keys("down down down");
+        f.wait(300);
+        f.keys("enter");
+        assert_eq!(f.value(), "cpu.l");
+        assert_eq!(f.entered.get(), 1);
+    }
+
     #[gpui::test]
     fn results_after_submit_do_not_open_the_popup(cx: &mut TestAppContext) {
         let mut f = mount(
