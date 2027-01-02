@@ -185,16 +185,23 @@ impl<M: InputModeKind> InputBaseState<M> {
                     self.text
                         .slice(line_start_offset + rows[ix].start..line_start_offset + rows[ix].end)
                 };
-                let fitting = (row_ix.saturating_sub(1)..rows.len().min(row_ix + 2))
-                    .map(|ix| row_text(ix).chars().count())
-                    .max()
-                    .unwrap_or(0) as f32;
-                let column = (preferred_x / wrap_width * fitting).round() as usize;
-                let len: usize = row_text(row_ix)
-                    .chars()
-                    .take(column)
-                    .map(char::len_utf8)
-                    .sum();
+                let len = if row_ix == 0 && column <= rows[0].len() {
+                    // The first row starts with the line, so the column is the same.
+                    column
+                } else {
+                    // The rows after the first are drawn behind the indent of the line.
+                    let indent = |ix: usize| if ix > 0 { line.indent as usize } else { 0 };
+                    let fitting = (row_ix.saturating_sub(1)..rows.len().min(row_ix + 2))
+                        .map(|ix| row_text(ix).chars().count() + indent(ix))
+                        .max()
+                        .unwrap_or(0) as f32;
+                    let column = (preferred_x / wrap_width * fitting).round() as usize;
+                    row_text(row_ix)
+                        .chars()
+                        .take(column.saturating_sub(indent(row_ix)))
+                        .map(char::len_utf8)
+                        .sum()
+                };
                 new_offset = line_start_offset + rows[row_ix].start + len;
                 new_affinity = len == rows[row_ix].len() && row_ix + 1 < rows.len();
             } else {

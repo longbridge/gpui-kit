@@ -15366,6 +15366,69 @@ mod tests {
         }
     }
 
+    /// Page Down to a wrapped line below the view keeps the column, as to a line
+    /// that does not wrap.
+    #[gpui::test]
+    fn test_page_down_to_a_wrapped_line_below_the_view_keeps_the_column(cx: &mut TestAppContext) {
+        struct Panel(Entity<EditorState>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(crate::input::Editor::new(&self.0))
+            }
+        }
+        cx.update(crate::init);
+        let text = format!("{}{}", "x\n".repeat(99), "abcdefghijklmnopq ".repeat(20));
+        let mut input = None;
+        let window = cx.open_window(size(px(400.), px(300.)), |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = EditorState::new(window, cx);
+                state.set_soft_wrap(true, window, cx);
+                state.set_value(text, window, cx);
+                state
+            });
+            input = Some(state.clone());
+            Panel(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+        cx.run_until_parked();
+
+        let page = input.read_with(&cx, |state, _| {
+            let layout = state.last_layout.as_ref().unwrap();
+            assert!(layout.line(99).is_none(), "the line is below the view");
+            (state.input_bounds.size.height / layout.line_height) as usize
+        });
+        // A line of the same letters above, one page before the wrapped one.
+        let from = (99 - page) * 2;
+        input.update(&mut cx, |state, cx| {
+            state.set_selected_range(from..from, cx);
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "abcdefghijklmnop", window, cx)
+            });
+        });
+        for column in [5, 10, 15] {
+            input.update(&mut cx, |state, cx| {
+                state.set_selected_range(0..0, cx);
+            });
+            cx.run_until_parked();
+            input.update(&mut cx, |state, cx| {
+                state.set_selected_range(from + column..from + column, cx);
+            });
+            cx.run_until_parked();
+            input.read_with(&cx, |state, _| {
+                assert!(state.last_layout.as_ref().unwrap().line(99).is_none());
+            });
+            cx.simulate_keystrokes("pagedown");
+            input.read_with(&cx, |state, _| {
+                let caret = state.text.offset_to_point(state.cursor());
+                assert_eq!((caret.row, caret.column), (99, column));
+            });
+        }
+    }
+
     #[gpui::test]
     fn test_multi_cursor_platform_word_selection_dispatch(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
