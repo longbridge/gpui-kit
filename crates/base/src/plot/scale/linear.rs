@@ -44,7 +44,8 @@ impl<T: PlotValue> Scale<T> for ScaleLinear<T> {
 
         let ratio = ((*value - self.domain_start) / self.domain_diff).to_f32()?;
 
-        Some(ratio * self.range_diff + self.range_start)
+        let position = ratio * self.range_diff + self.range_start;
+        position.is_finite().then_some(position)
     }
 }
 
@@ -89,6 +90,16 @@ mod tests {
             let scale = ScaleLinear::new(domain, [0., 100.]);
             assert_eq!(scale.tick(&5.), Some(50.));
         }
+    }
+
+    #[test]
+    fn non_finite_positions_have_no_tick() {
+        let scale = ScaleLinear::new([0., 1.], [0., 100.]);
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f32::MAX as f64] {
+            assert_eq!(scale.tick(&value), None);
+        }
+        // Finite positions outside the range still extrapolate.
+        assert_eq!(scale.tick(&2.), Some(200.));
     }
 
     #[test]
