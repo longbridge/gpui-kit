@@ -62,9 +62,9 @@ Each handle of a panel group that can move is a Tab stop. Clicking or dragging a
 
 | Key | Action |
 | --- | --- |
-| <kbd>←</kbd> <kbd>→</kbd> | Move the handle of a horizontal group by 10px |
-| <kbd>↑</kbd> <kbd>↓</kbd> | Move the handle of a vertical group by 10px |
-| <kbd>Home</kbd> <kbd>End</kbd> | Move the handle as far as the panels' size ranges allow |
+| `←` `→` | Move the handle of a horizontal group by 10px |
+| `↑` `↓` | Move the handle of a vertical group by 10px |
+| `Home` `End` | Move the handle as far as the panels' size ranges allow |
 
 A key resizes by the same rules as a drag, and calls `on_resize` once if it moved the handle. Assistive technology sees a splitter whose value is the handle's position in pixels from the start of the group, with the range it can move in.
 

@@ -79,7 +79,7 @@ The indicator's duration and easing come from the theme's motion tokens, and a s
 
 ### Keyboard
 
-Each handle of a group that can move is a Tab stop. With a handle focused, the arrow keys along its axis move it by 10px, and <kbd>Home</kbd> and <kbd>End</kbd> move it as far as the panels' size ranges allow. `on_resize` runs once for each key that moved the handle.
+Each handle of a group that can move is a Tab stop. With a handle focused, the arrow keys along its axis move it by 10px, and `Home` and `End` move it as far as the panels' size ranges allow. `on_resize` runs once for each key that moved the handle.
 
 ### Standalone Resize Handle
 
