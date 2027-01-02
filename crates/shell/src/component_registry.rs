@@ -806,6 +806,7 @@ pub struct MaterializeRequest<'a> {
         Rc<crate::runtime::ApplicationGeneration>,
         gpui::WeakEntity<crate::ScriptView>,
     )>,
+    snapshot: Option<&'a crate::RenderSnapshot>,
 }
 
 pub(crate) type Children = SmallVec<[AnyElement; 8]>;
@@ -862,6 +863,7 @@ impl<'a> MaterializeRequest<'a> {
             selected: init.selected,
             on_click: init.on_click,
             application_owner: init.application_owner,
+            snapshot: None,
         }
     }
 
@@ -887,6 +889,12 @@ impl<'a> MaterializeRequest<'a> {
 
     pub fn payload(&self) -> &ComponentPayload {
         self.payload
+    }
+
+    /// The snapshot being materialized, which the callbacks resolved from this
+    /// request hold on to.
+    pub(crate) fn attach_snapshot(&mut self, snapshot: Option<&'a crate::RenderSnapshot>) {
+        self.snapshot = snapshot;
     }
 
     pub(crate) fn attach_render_authority(&mut self, window: &'a mut Window, cx: &'a mut App) {
@@ -1241,6 +1249,7 @@ impl<'a> MaterializeRequest<'a> {
         Ok(ComponentCallback {
             runtime: Rc::downgrade(self.runtime),
             id: *callback,
+            _snapshot: self.snapshot.cloned(),
         })
     }
 
@@ -1349,6 +1358,10 @@ impl<T: Any> ComponentState<T> {
 pub struct ComponentCallback {
     runtime: Weak<crate::ShellRuntime>,
     id: u64,
+    /// The snapshot that registered the handler, which is retired with it. A
+    /// menu or a dialog can stay open while the view renders again and again,
+    /// and its handlers have to last as long as it does.
+    _snapshot: Option<crate::RenderSnapshot>,
 }
 
 #[derive(Clone)]
@@ -1674,6 +1687,7 @@ impl ComponentCallback {
         Self {
             runtime: Rc::downgrade(runtime),
             id,
+            _snapshot: None,
         }
     }
 
@@ -2556,6 +2570,7 @@ mod tests {
         let callback = ComponentCallback {
             runtime: Weak::new(),
             id: 0,
+            _snapshot: None,
         };
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);

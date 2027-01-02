@@ -7,9 +7,10 @@ use std::{
     ops::Deref as _,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 
 struct TempApp(PathBuf);
 
@@ -202,6 +203,88 @@ export default class LazyHoverCard extends View {
     let opened = tree(&mut context, &view);
     assert!(opened.contains("text \"Lazy profile 1\""), "{opened}");
     assert!(opened.contains("text \"Hover:true\""), "{opened}");
+}
+
+/// A view that renders again retires the handlers of its earlier renders. A
+/// menu or a dialog that is open meanwhile was built from one of those, and
+/// what the user picks in it still reaches the script.
+#[gpui::test]
+fn an_open_overlay_keeps_its_handlers_while_the_view_renders_again(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_shell::components::init(cx);
+    });
+    let app = TempApp::new(
+        r#"
+import { div, View } from "gpui-kit";
+import { AlertDialog, DropdownMenu } from "gpui-component";
+export default class Clock extends View {
+  init(_props, cx) {
+    this.ticks = 0;
+    this.choice = "none";
+    this.timer = cx.timer.every(1000, (cx) => { this.ticks += 1; cx.notify(); });
+  }
+  render() {
+    return div().pt(100)
+      .child(new DropdownMenu("actions", "Actions").w(160)
+        .item("Rename", cx => { this.choice = "rename"; cx.notify(); }))
+      .child(new AlertDialog("delete", "Delete", () => {}).w(160).title("Delete it?")
+        .on_ok(cx => { this.choice = "delete"; cx.notify(); }))
+      .child(`Ticks:${this.ticks} Choice:${this.choice}`);
+  }
+}
+"#,
+    );
+    let runtime = gpui_shell::components::new_isolated_runtime().expect("runtime");
+    let loaded = runtime.load_application(&app.0, "main.js").expect("load");
+    let mounted = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = mounted.clone();
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime
+            .mount_application(&loaded, window, cx)
+            .expect("mount");
+        *slot.borrow_mut() = Some(view.clone());
+        let host = cx.new(|_| Host(view));
+        gpui_component::Root::new(host, window, cx)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = mounted.borrow().clone().unwrap();
+    let wait = |context: &mut VisualTestContext| {
+        for _ in 0..3 {
+            context.executor().advance_clock(Duration::from_secs(1));
+            context.run_until_parked();
+            draw(context);
+        }
+    };
+    draw(&mut context);
+    draw(&mut context);
+
+    context.simulate_click(point(px(80.), px(120.)), Modifiers::default());
+    draw(&mut context);
+    wait(&mut context);
+    context.simulate_click(point(px(80.), px(165.)), Modifiers::default());
+    draw(&mut context);
+    let selected = tree(&mut context, &view);
+    assert!(
+        selected.contains("text \"Ticks:3 Choice:rename\""),
+        "{selected}"
+    );
+
+    context.simulate_click(point(px(80.), px(148.)), Modifiers::default());
+    draw(&mut context);
+    wait(&mut context);
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    context.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    context.simulate_event(gpui::KeyUpEvent { keystroke });
+    draw(&mut context);
+    let confirmed = tree(&mut context, &view);
+    assert!(
+        confirmed.contains("text \"Ticks:6 Choice:delete\""),
+        "{confirmed}"
+    );
 }
 
 #[gpui::test]
