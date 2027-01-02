@@ -152,7 +152,8 @@ fn parse_frontmatter(value: &str) -> Option<Frontmatter> {
     let mut current: Option<Entry> = None;
 
     for line in value.lines() {
-        let trimmed = line.trim();
+        // Only spaces and tabs are YAML separation whitespace.
+        let trimmed = line.trim_matches([' ', '\t']);
         if trimmed.is_empty() {
             if current.as_ref().is_some_and(|entry| {
                 matches!(entry.style, ScalarStyle::Folded | ScalarStyle::Literal)
@@ -177,7 +178,7 @@ fn parse_frontmatter(value: &str) -> Option<Frontmatter> {
             if !raw_value.is_empty() && !raw_value.starts_with([' ', '\t']) {
                 return None;
             }
-            let key = key.trim();
+            let key = key.trim_matches([' ', '\t']);
             if !is_plain_key(key) {
                 return None;
             }
@@ -186,7 +187,7 @@ fn parse_frontmatter(value: &str) -> Option<Frontmatter> {
                 entries.push(entry);
             }
 
-            let raw_value = raw_value.trim();
+            let raw_value = raw_value.trim_matches([' ', '\t']);
             let (value, style) = match raw_value {
                 ">-" => (String::new(), ScalarStyle::Folded),
                 "|-" => (String::new(), ScalarStyle::Literal),
@@ -266,6 +267,15 @@ mod tests {
             frontmatter.entries[1].value.as_ref(),
             "Contributing to `crates/ui`."
         );
+    }
+
+    #[test]
+    fn keeps_non_breaking_spaces_in_frontmatter_values() {
+        let parsed =
+            parse_frontmatter("title: \u{a0}Title\u{a0} \nnotes: |-\n  first\n  \u{a0}\n  last")
+                .expect("frontmatter mapping");
+        assert_eq!(parsed.entries[0].value.as_ref(), "\u{a0}Title\u{a0}");
+        assert_eq!(parsed.entries[1].value.as_ref(), "first\n\u{a0}\nlast");
     }
 
     #[test]
