@@ -934,12 +934,24 @@ impl NotificationList {
             self.autohide_ids.remove(&id);
         }
 
-        self.notifications.push(
+        let replaced = self.notifications.push(
             id,
             notification,
             ToastOptions { timeout },
             cx.background_executor().now(),
         );
+        // One the user closed only had its exit animation left, at the end of
+        // which `advance` would have completed the close.
+        if let Some(note) = replaced {
+            // Deferred: a callback of this very notification may be pushing.
+            window.defer(cx, move |window, cx| {
+                note.update(cx, |note, cx| {
+                    if note.transition_status == ToastTransitionStatus::Ending {
+                        note.complete_close(window, cx);
+                    }
+                });
+            });
+        }
         self.start_advancing(window, cx);
         cx.notify();
     }
@@ -2034,6 +2046,52 @@ mod tests {
                 "the notification pushed from on_close should be mounted: {remaining:?}"
             );
         });
+    }
+
+    /// A notification the user closed is over, also when the application pushes
+    /// the next one with its id before the exit animation has ended.
+    #[gpui::test]
+    fn a_closed_notification_that_is_replaced_reports_its_close(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (list, cx) = cx.add_window_view(|window, cx| NotificationList::new(window, cx));
+        let closed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let push = |percent: usize, cx: &mut VisualTestContext| {
+            let closed = closed.clone();
+            let note = Notification::info(format!("{percent}%"))
+                .id::<FooKind>()
+                .autohide(false)
+                .on_close(move |_, _| closed.borrow_mut().push(percent));
+            list.update_in(cx, |list, window, cx| list.push(note, window, cx));
+            cx.run_until_parked();
+        };
+
+        // Progress replaces the notification without closing it.
+        push(10, cx);
+        push(20, cx);
+        assert!(closed.borrow().is_empty());
+
+        list.update_in(cx, |list, window, cx| {
+            list.close(TypeId::of::<FooKind>(), window, cx)
+        });
+        push(30, cx);
+        assert_eq!(*closed.borrow(), [20]);
+        flush_dismiss(cx);
+        assert_eq!(*closed.borrow(), [20], "the new one is still open");
+
+        // Its own callbacks can replace it too.
+        list.update_in(cx, |list, window, cx| {
+            list.close(TypeId::of::<FooKind>(), window, cx)
+        });
+        let note = list.read_with(cx, |list, _| {
+            let (_, note, _) = list.notifications.iter().next().unwrap();
+            note.clone()
+        });
+        note.update_in(cx, |_, window, cx| {
+            let next = Notification::info("40%").id::<FooKind>().autohide(false);
+            list.update(cx, |list, cx| list.push(next, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(*closed.borrow(), [20, 30]);
     }
 
     /// A shadow the caller sets replaces the default one, through the animation
