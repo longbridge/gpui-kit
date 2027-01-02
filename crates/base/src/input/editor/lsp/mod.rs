@@ -1,6 +1,7 @@
 use anyhow::Result;
 use gpui::{App, Context, Hsla, SharedString, Task, Window};
 use ropey::Rope;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::input::{EditorMode, InputBaseState, RopeExt};
@@ -190,25 +191,75 @@ impl Lsp {
 
 impl InputBaseState<EditorMode> {
     /// Apply a list of [`lsp_types::TextEdit`] to mutate the text.
+    ///
+    /// As in the protocol, every range is a place in the text before the first
+    /// edit, and edits that insert at one place keep their order. Several edits
+    /// are one undo step. Edits that overlap leave the text unchanged.
     pub fn apply_lsp_edits(
         &mut self,
         text_edits: &Vec<lsp_types::TextEdit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for edit in text_edits {
+        if let [edit] = text_edits.as_slice() {
             let start = self.text.position_to_offset(&edit.range.start);
             let end = self.text.position_to_offset(&edit.range.end);
 
             let range_utf16 = self.range_to_utf16(&(start..end));
             self.replace_text_in_range_silent(Some(range_utf16), &edit.new_text, window, cx);
+            return;
         }
+        if !self.is_editable() {
+            return;
+        }
+
+        let mut edits: Vec<(Range<usize>, String)> = text_edits
+            .iter()
+            .map(|edit| {
+                let start = self.text.position_to_offset(&edit.range.start);
+                let end = self.text.position_to_offset(&edit.range.end);
+                let new_text = self.normalize_input(&edit.new_text).into_owned();
+                (start..end.max(start), new_text)
+            })
+            .collect();
+        edits.sort_by_key(|(range, _)| (range.start, range.end));
+        if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+            return;
+        }
+
+        let changes = |(range, text): &(Range<usize>, String)| {
+            self.text.slice(range.clone()) != text.as_str()
+        };
+        edits.retain(changes);
+        // Inserts at one place, and a replacement that starts there, are one
+        // edit: their texts stay in order, and a cursor in the replaced text
+        // ends up after all of them.
+        edits.dedup_by(|(range, text), (into, into_text)| {
+            let joins = into.start == range.start;
+            if joins {
+                into.end = range.end;
+                into_text.push_str(text);
+            }
+            joins
+        });
+        edits.retain(changes);
+        if edits.is_empty() {
+            return;
+        }
+
+        if self.ime_marked_range.take().is_some() {
+            self.undo_manager.commit_transaction();
+        }
+        self.replace_ranges_in_place(edits, window, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{EditorState, Redo, Undo};
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext, px, size};
+    use lsp_types::{Position, TextEdit};
 
     #[test]
     fn test_lsp_builder() {
@@ -219,5 +270,107 @@ mod tests {
         let replacement: Rc<CompletionHighlighter> = Rc::new(highlight_characters);
         lsp.set_completion_highlighter(replacement.clone());
         assert!(Rc::ptr_eq(lsp.completion_highlighter(), &replacement));
+    }
+
+    #[gpui::test]
+    fn lsp_edits_are_places_in_the_text_before_the_first_one(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut editor = None;
+        let window = cx.open_window(size(px(400.), px(100.)), |window, cx| {
+            editor = Some(cx.new(|cx| EditorState::new(window, cx)));
+            gpui::EmptyView
+        });
+        let editor = editor.unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        let edit = |start: (u32, u32), end: (u32, u32), text: &str| {
+            let start = Position::new(start.0, start.1);
+            let end = Position::new(end.0, end.1);
+            TextEdit::new(lsp_types::Range::new(start, end), text.into())
+        };
+        let parens = vec![edit((0, 0), (0, 0), "("), edit((0, 3), (0, 3), ")")];
+        let cases = [
+            ("foo bar", parens.clone(), "(foo) bar"),
+            ("foo bar", parens.into_iter().rev().collect(), "(foo) bar"),
+            // An edit that adds a line does not move the ones below it.
+            (
+                "use b;\nlet x = y;",
+                vec![edit((0, 0), (0, 0), "use a;\n"), edit((1, 8), (1, 9), "z")],
+                "use a;\nuse b;\nlet x = z;",
+            ),
+            // Edits at one place keep their order.
+            (
+                "x y",
+                vec![
+                    edit((0, 2), (0, 2), "a"),
+                    edit((0, 2), (0, 2), "b"),
+                    edit((0, 2), (0, 3), "c"),
+                ],
+                "x abc",
+            ),
+            (
+                "foo bar",
+                vec![edit((0, 0), (0, 3), "a"), edit((0, 2), (0, 5), "b")],
+                "foo bar",
+            ),
+        ];
+        for (text, edits, expected) in cases {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_value(text, window, cx);
+                let cursor = text.len() - 1;
+                editor.set_selected_range(cursor..cursor, cx);
+                editor.apply_lsp_edits(&edits, window, cx);
+                assert_eq!(editor.value(), expected, "{edits:?}");
+                assert!(editor.selections.is_single());
+
+                if text != expected {
+                    editor.undo(&Undo, window, cx);
+                    assert_eq!(editor.value(), text, "one undo for {edits:?}");
+                    assert_eq!(editor.selected_range(), cursor..cursor);
+                }
+            });
+        }
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_value("foo bar", window, cx);
+            editor.set_selected_range(5..5, cx);
+            let edits = [edit((0, 0), (0, 0), "("), edit((0, 3), (0, 3), ")")];
+            editor.apply_lsp_edits(&edits.to_vec(), window, cx);
+            assert_eq!(editor.selected_range(), 7..7);
+
+            // A cursor in replaced text goes after all that took its place.
+            for cursor in [2, 3] {
+                editor.set_value("foo bar", window, cx);
+                editor.set_selected_range(cursor..cursor, cx);
+                let edits = vec![edit((0, 0), (0, 0), "quux"), edit((0, 0), (0, 3), "")];
+                editor.apply_lsp_edits(&edits, window, cx);
+                assert_eq!(editor.value(), "quux bar");
+                assert_eq!(editor.selected_range(), 4..4, "from {cursor}");
+            }
+
+            // Edits that change nothing leave the step before them alone.
+            for edits in [
+                vec![edit((0, 1), (0, 4), "foo"), edit((0, 5), (0, 8), "bar")],
+                vec![edit((0, 1), (0, 1), "foo"), edit((0, 1), (0, 4), "")],
+            ] {
+                editor.set_value("foo bar", window, cx);
+                editor.set_selected_range(0..0, cx);
+                editor.replace_ranges([(0..0, "(")], window, cx);
+                assert_eq!(editor.selected_range(), 1..1);
+                editor.set_selected_range(6..6, cx);
+                editor.apply_lsp_edits(&edits, window, cx);
+                assert_eq!(editor.value(), "(foo bar");
+                assert_eq!(editor.selected_range(), 6..6);
+                editor.undo(&Undo, window, cx);
+                assert_eq!(editor.value(), "foo bar");
+                editor.redo(&Redo, window, cx);
+                assert_eq!(editor.selected_range(), 1..1, "{edits:?}");
+            }
+
+            editor.set_value("(foo) bar", window, cx);
+            editor.set_disabled(true, cx);
+            editor.apply_lsp_edits(&edits.to_vec(), window, cx);
+            assert_eq!(editor.value(), "(foo) bar");
+        });
     }
 }
