@@ -186,6 +186,9 @@ impl MaskPattern {
                     let ch = mask_text_chars[text_index];
                     if token.is_match(ch) {
                         text_index += 1;
+                    } else if !token.is_sep() {
+                        // Only separators can be filled in by the mask.
+                        return false;
                     }
                 }
                 text_index == mask_text_chars.len()
@@ -667,6 +670,16 @@ mod tests {
         let unmasked_text = mask.unmask(&masked_text);
         assert_eq!(unmasked_text, "123456A(111)");
         assert_eq!(mask.is_valid(&masked_text), true);
+    }
+
+    #[test]
+    fn validation_only_skips_separators() {
+        let mask = MaskPattern::new("AA-99");
+        assert!(!mask.is_valid("12"));
+        assert!(!mask.is_valid("A-12"));
+        assert!(mask.is_valid("A"));
+        assert!(mask.is_valid("AB12"));
+        assert!(mask.is_valid("AB-12"));
     }
 
     #[test]
