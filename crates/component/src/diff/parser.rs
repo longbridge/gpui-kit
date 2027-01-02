@@ -157,6 +157,7 @@ impl File {
 }
 
 pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFile>> {
+    let patch = patch.strip_prefix('\u{feff}').unwrap_or(patch);
     let raw: Vec<&str> = patch
         .split_inclusive('\n')
         .map(|line| line.strip_suffix('\n').unwrap_or(line))
