@@ -336,6 +336,7 @@ impl TextViewSelectionAdapter {
 
     pub(super) fn clear_copy_projections(&self, cx: &App) {
         self.selection.clear_table_cell_selection(cx);
+        self.selection.clear_unit_keys(cx);
         self.frame.borrow_mut().copy_projections.clear();
     }
 
