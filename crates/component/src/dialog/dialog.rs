@@ -17,7 +17,7 @@ use crate::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT, WindowExt as _,
     animation::cubic_bezier,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::{DefaultAction, DialogContent, DialogDispatchAnchor, DialogTitle},
+    dialog::{DefaultAction, DialogContent, DialogDispatchAnchor, DialogId, DialogTitle},
     scroll::ScrollableElement as _,
     styled::FOCUS_RING_WIDTH,
     v_flex,
@@ -656,6 +656,7 @@ impl Dialog {
         self
     }
 
+    #[cfg(test)]
     fn defer_close_dialog(window: &mut Window, cx: &mut App) {
         WindowState::update(window, cx, |root, window, cx| {
             root.defer_close_dialog(window, cx);
@@ -716,6 +717,7 @@ impl RenderOnce for Dialog {
         }
 
         let layer_ix = self.layer_ix;
+        let id = DialogId(window.window_handle().window_id(), self.id);
         let selection_scope = self.selection_scope;
         let on_close = self.button_props.close_handler();
         let on_ok = self.button_props.ok_handler();
@@ -846,10 +848,14 @@ impl RenderOnce for Dialog {
                                 if closing {
                                     return;
                                 }
+                                // By id: the callbacks that ran before this may
+                                // have opened or closed a dialog themselves.
                                 if deferred {
-                                    Self::defer_close_dialog(window, cx);
+                                    WindowState::update(window, cx, |root, window, cx| {
+                                        root.defer_close_dialog_by_id(id, window, cx);
+                                    });
                                 } else {
-                                    window.close_dialog(cx);
+                                    window.close_dialog_by_id(id, cx);
                                 }
                             })
                             .popup(
@@ -2420,6 +2426,53 @@ pub(crate) mod tests {
             1,
             "the dialog confirms when it holds focus"
         );
+    }
+
+    /// A dialog that confirms closes itself, whatever `on_ok` opened or closed
+    /// meanwhile.
+    #[gpui::test]
+    fn confirming_closes_the_confirmed_dialog(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        let titles = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            ["base", "first", "second"]
+                .into_iter()
+                .filter(|title| cx.debug_bounds(title).is_some())
+                .collect::<Vec<_>>()
+        };
+        let body = |name: &'static str| div().debug_selector(move || name.into()).child(name);
+
+        open(cx, move |dialog, _, _| dialog.child(body("base")));
+        // The next question comes up in place of the first.
+        open(cx, move |dialog, _, _| {
+            dialog
+                .close_button(false)
+                .child(body("first"))
+                .on_ok(move |_, window, cx| {
+                    window.open_dialog(cx, move |dialog, _, _| dialog.child(body("second")));
+                    true
+                })
+        });
+        assert_eq!(titles(cx), ["base", "first"]);
+        press_key(cx, "enter");
+        assert_eq!(titles(cx), ["base", "second"]);
+        press_key(cx, "escape");
+        assert_eq!(titles(cx), ["base"]);
+
+        // One that closes itself does not take the dialog below with it.
+        open(cx, move |dialog, _, _| {
+            dialog
+                .close_button(false)
+                .child(body("first"))
+                .on_ok(|_, window, cx| {
+                    window.close_dialog(cx);
+                    true
+                })
+        });
+        press_key(cx, "enter");
+        assert_eq!(titles(cx), ["base"]);
     }
 
     /// Opens a confirm alert, presses `keys` in it, and returns how many times
