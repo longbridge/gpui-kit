@@ -583,6 +583,15 @@ impl TextViewSelectionAdapter {
             + gpui::point(gpui::px(1.), layout.line_height() / 2.)
     }
 
+    /// Where each run of text that `matches` starts, in paint order.
+    #[cfg(test)]
+    pub(super) fn run_starts(&self, matches: impl Fn(&str) -> bool) -> Vec<Point<Pixels>> {
+        let frame = self.frame.borrow();
+        let runs = frame.text_runs.iter().filter(|run| matches(run.text()));
+        runs.filter_map(|run| run.layout().position_for_index(0))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(super) fn first_text_position(&self, index: usize) -> Point<Pixels> {
         let frame = self.frame.borrow();

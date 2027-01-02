@@ -3844,8 +3844,8 @@ impl Paragraph {
 
 /// The element id of a block that needs one, from `kind` and the block's
 /// source start, which is unique across a parsed Markdown document. The HTML
-/// parser records no spans, so its blocks fall back to their index among
-/// their siblings: unique among them, though not across nesting levels.
+/// parser records no spans, so its blocks fall back to `ix`, which is unique
+/// too; see [`NodeRenderOptions::child_ix`].
 fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
     (kind, span.map_or(ix, |span| span.start)).into()
 }
@@ -4442,6 +4442,10 @@ impl BlockNode {
                         }
 
                         for (child_ix, child) in children.iter().enumerate() {
+                            let options = NodeRenderOptions {
+                                ix: options.child_ix(child_ix),
+                                ..options
+                            };
                             match child {
                                 BlockNode::Paragraph { .. } => {
                                     let continuation = child_ix > 0;
@@ -4954,7 +4958,7 @@ impl BlockNode {
                     };
                     node.render_block(
                         NodeRenderOptions {
-                            ix,
+                            ix: options.child_ix(ix),
                             is_first,
                             prev,
                             is_last: options.is_last && ix + 1 == children.len(),
@@ -5049,6 +5053,7 @@ impl BlockNode {
                                 |window| {
                                     c.render_block(
                                         NodeRenderOptions {
+                                            ix: options.child_ix(index),
                                             is_first,
                                             prev,
                                             ..options.is_last(is_last)
@@ -5094,6 +5099,7 @@ impl BlockNode {
                             let (is_first, prev) = flow_position(children, ix);
                             child.render_block(
                                 NodeRenderOptions {
+                                    ix: options.child_ix(ix),
                                     is_first,
                                     prev,
                                     ..options
@@ -5127,7 +5133,7 @@ impl BlockNode {
                             item,
                             item_index,
                             NodeRenderOptions {
-                                ix,
+                                ix: options.child_ix(ix),
                                 ordered: *ordered,
                                 list_start: *start,
                                 ..options
