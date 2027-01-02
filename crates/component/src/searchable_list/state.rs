@@ -360,6 +360,13 @@ where
         let delegate = &self.list.read(cx).delegate().delegate;
         let mut moved = false;
         for (ix, item) in &mut self.selection {
+            // Looking for a value goes through the rows, so first see if it is there.
+            if delegate
+                .item(*ix)
+                .is_some_and(|row| row.value() == item.value())
+            {
+                continue;
+            }
             if let Some(position) = delegate.position(item.value()) {
                 moved |= std::mem::replace(ix, position) != position;
             }

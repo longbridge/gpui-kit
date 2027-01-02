@@ -540,8 +540,9 @@ where
             self.open(window, cx);
             self.state.list.focus_handle(cx).focus(window, cx);
         } else {
-            self.close(window, cx);
+            // Before the close, which clears the search a subscriber may read.
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
+            self.close(window, cx);
             self.focus(window, cx);
         }
 
@@ -2106,6 +2107,34 @@ mod tests {
             let selection = [(IndexPath::new(1), "Vue"), (IndexPath::new(2), "Angular")];
             assert_eq!(state.selection(), selection);
         });
+    }
+
+    /// A subscriber to the event that reports the close can still read what was typed.
+    #[gpui::test]
+    fn test_combo_box_confirm_precedes_clearing_the_search(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["React", "Vue"]);
+            cx.new(|cx| ComboboxState::new(items, vec![], window, cx).searchable(true))
+        });
+        let queries = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let queries = queries.clone();
+            cx.subscribe(&state, move |state, _: &ComboboxEvent<_>, cx| {
+                queries.borrow_mut().push(state.read(cx).query(cx));
+            })
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(true, cx);
+                state.set_query("Svelte", window, cx);
+                state.toggle_menu(&gpui::ClickEvent::default(), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(*queries.borrow(), ["Svelte"]);
+        assert_eq!(state.read_with(cx, |state, cx| state.query(cx)), "");
     }
 
     /// Moving the focus away closes the popup, and closing confirms.
