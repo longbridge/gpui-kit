@@ -217,26 +217,30 @@ fn tab_drag(group: &TabGroupContext, ix: usize, cx: &App) -> Option<DragPanel> {
         .flatten()
 }
 
-/// The left-most, top-most tab group in a container — where a left dock's
-/// collapse affordance goes. Mirrors the old `StackPanel::left_top_tab_panel`.
-fn left_top_group(node: &PaneNode) -> Option<NodeId> {
+/// The left-most, top-most tab group in a container that `is_shown` accepts —
+/// where a left dock's collapse affordance goes. Mirrors the old
+/// `StackPanel::left_top_tab_panel`.
+fn left_top_group(node: &PaneNode, is_shown: &dyn Fn(&[PanelId]) -> bool) -> Option<NodeId> {
     match node.kind() {
-        PaneRef::Tabs { .. } => Some(node.id()),
-        PaneRef::Split { children, .. } => children.first().and_then(left_top_group),
+        PaneRef::Tabs { panels, .. } => is_shown(panels).then(|| node.id()),
+        PaneRef::Split { children, .. } => children
+            .iter()
+            .find_map(|child| left_top_group(child, is_shown)),
     }
 }
 
-/// The right-most, top-most tab group. A vertical split stacks its children,
-/// so its *first* child is the top one; a horizontal split's last child is the
-/// right-most. Mirrors the old `StackPanel::right_top_tab_panel`.
-fn right_top_group(node: &PaneNode) -> Option<NodeId> {
+/// The right-most, top-most tab group that `is_shown` accepts. A vertical
+/// split stacks its children, so its *first* child is the top one; a
+/// horizontal split's last child is the right-most. Mirrors the old
+/// `StackPanel::right_top_tab_panel`.
+fn right_top_group(node: &PaneNode, is_shown: &dyn Fn(&[PanelId]) -> bool) -> Option<NodeId> {
+    let find = |child| right_top_group(child, is_shown);
     match node.kind() {
-        PaneRef::Tabs { .. } => Some(node.id()),
+        PaneRef::Tabs { panels, .. } => is_shown(panels).then(|| node.id()),
         PaneRef::Split { axis, children, .. } => match axis {
-            gpui::Axis::Vertical => children.first(),
-            gpui::Axis::Horizontal => children.last(),
-        }
-        .and_then(right_top_group),
+            gpui::Axis::Vertical => children.iter().find_map(find),
+            gpui::Axis::Horizontal => children.iter().rev().find_map(find),
+        },
     }
 }
 
@@ -322,16 +326,25 @@ impl TabGroupSkin {
             return None;
         }
 
+        // A group whose panels are all hidden is not drawn, so it cannot carry
+        // the button. With nothing shown at all the first group still does.
+        let is_shown = |panels: &[PanelId]| {
+            panels
+                .iter()
+                .any(|id| area.panel(*id).is_some_and(|panel| panel.visible(cx)))
+        };
+        let left_top = |container| {
+            let root = area.layout(container)?.root();
+            left_top_group(root, &is_shown).or_else(|| left_top_group(root, &|_| true))
+        };
+        let right_top = |container| {
+            let root = area.layout(container)?.root();
+            right_top_group(root, &is_shown).or_else(|| right_top_group(root, &|_| true))
+        };
         let designated = match placement {
-            DockPlacement::Left => area
-                .layout(DockPlacement::Center)
-                .and_then(|tree| left_top_group(tree.root())),
-            DockPlacement::Right => area
-                .layout(DockPlacement::Center)
-                .and_then(|tree| right_top_group(tree.root())),
-            DockPlacement::Bottom => area
-                .layout(DockPlacement::Bottom)
-                .and_then(|tree| left_top_group(tree.root())),
+            DockPlacement::Left => left_top(DockPlacement::Center),
+            DockPlacement::Right => right_top(DockPlacement::Center),
+            DockPlacement::Bottom => left_top(DockPlacement::Bottom),
             DockPlacement::Center => None,
         };
         if designated != Some(group.node()) {
@@ -2749,6 +2762,64 @@ mod tests {
             1,
             "a toggle made by code is not reported"
         );
+    }
+
+    /// The buttons that collapse the side docks sit in the center's corner
+    /// groups. When an app hides the panels there, the next group over takes
+    /// the button, or the user could not collapse the dock any more.
+    #[gpui::test]
+    fn the_collapse_buttons_move_off_a_hidden_group(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("toggle", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+        let corners = cx.update(|window, cx| {
+            let corners: [_; 2] =
+                std::array::from_fn(|_| HideableProbe::new(Rc::new(Cell::new(px(0.))), cx));
+            let center = DockLayout::h_split()
+                .child(
+                    DockLayout::tabs().panel_view(panel_handle(corners[0].clone()), cx),
+                    Some(px(200.)),
+                )
+                .child(
+                    DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx),
+                    None,
+                )
+                .child(
+                    DockLayout::tabs().panel_view(panel_handle(corners[1].clone()), cx),
+                    Some(px(200.)),
+                );
+            let left = DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx);
+            let right = DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx);
+            area.update(cx, |area, cx| {
+                area.set_center(center, window, cx);
+                area.set_dock(DockPlacement::Left, left, window, cx);
+                area.set_dock(DockPlacement::Right, right, window, cx);
+            });
+            corners
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        cx.update(|window, cx| {
+            for corner in &corners {
+                corner.update(cx, |corner, cx| corner.set_visible(false, cx));
+            }
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        for placement in [DockPlacement::Left, DockPlacement::Right] {
+            let button = cx
+                .debug_bounds(format!("{DOCK_TOGGLE_SELECTOR}-{placement:?}").leak())
+                .unwrap_or_else(|| panic!("no button collapses the {placement:?} dock"));
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(!cx.read(|cx| area.read(cx).is_dock_open(placement)));
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+        }
     }
 
     /// Clicking a tab on a collapsed bottom dock's strip opens the dock and
